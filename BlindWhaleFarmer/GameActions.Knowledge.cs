@@ -396,7 +396,15 @@ namespace BlindWhaleFarmer
             switch (q)
             {
                 case StardewValley.Quests.ItemDeliveryQuest d when d.target.Value != null:
-                    return $"带着{(d.number.Value > 1 ? $" {d.number.Value} 个" : "")}{Util.ObjectName(d.ItemId.Value)}用 give_gift npc={d.target.Value} 交给{NpcName(d.target.Value)}（会先算交任务，不算送礼；箱子里现成的也行，先 take_items 拿上）";
+                    string delivery = $"带 {d.number.Value} 个{Util.ObjectName(d.ItemId.Value)}用 give_gift npc={d.target.Value} 交给{NpcName(d.target.Value)}（箱子里现成的也可先用 take_items 拿上）";
+                    bool inHand = Player.Items.Any(i => i != null && i.QualifiedItemId == d.ItemId.Value && i.Stack >= d.number.Value);
+                    return WithQuestSource(delivery, inHand ? null : QuestItemSource(d.ItemId.Value));
+                case StardewValley.Quests.CraftingQuest craft when craft.ItemId.Value is string craftId:
+                    return RecipeStep(craftId, cooking: false) ?? RecipeStep(craftId, cooking: true)
+                        ?? "需要亲手制作任务指定物品，查配方和材料后用 craft";
+                case StardewValley.Quests.ItemHarvestQuest harvest when harvest.ItemId.Value is string harvestId:
+                    return WithQuestSource($"按任务目标再新获得 {harvest.Number.Value} 个{(harvestId.StartsWith('-') ? "指定物品" : Util.ObjectName(harvestId))}",
+                        QuestItemSource(harvestId, gatheredOnly: true));
                 case StardewValley.Quests.FishingQuest f when f.target.Value != null:
                     return f.numberFished.Value >= f.numberToFish.Value
                         ? $"已经钓够了，interact npc={f.target.Value} 和{NpcName(f.target.Value)}说话就交了（不用带鱼，也别用 give_gift）"
@@ -411,7 +419,8 @@ namespace BlindWhaleFarmer
                 case StardewValley.Quests.ResourceCollectionQuest r when r.target.Value != null:
                     return r.numberCollected.Value >= r.number.Value
                         ? $"已经收集够了，interact npc={r.target.Value} 和{NpcName(r.target.Value)}说话就交了"
-                        : $"只认接任务以后新采到/挖到的（现在 {r.numberCollected.Value}/{r.number.Value}），从箱子里拿出来的不算。够了 interact npc={r.target.Value} 和{NpcName(r.target.Value)}说话";
+                        : WithQuestSource($"需要接任务后新采到/挖到的（现在 {r.numberCollected.Value}/{r.number.Value}）。够了 interact npc={r.target.Value} 和{NpcName(r.target.Value)}说话",
+                            QuestItemSource(r.ItemId.Value, gatheredOnly: true));
                 case StardewValley.Quests.LostItemQuest l when l.npcName.Value != null:
                     return l.itemFound.Value
                         ? $"东西已经找到了，用 give_gift npc={l.npcName.Value} 把{Util.ObjectName(l.ItemId.Value)}交给{NpcName(l.npcName.Value)}"

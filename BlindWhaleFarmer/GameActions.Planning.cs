@@ -250,7 +250,7 @@ namespace BlindWhaleFarmer
             yield return ActionResult.Success((notes.Count > 0 ? string.Join("；", notes) + "。" : "已更新。") + now + $"（今天是 {DayText(Game1.Date.TotalDays)}）");
         }
 
-        internal static Func<Item, string> ReservedChecker()
+        private static List<(Func<Item, bool> match, int count, string why)> ReserveNeeds()
         {
             var needs = QuestNeeds();
             if (Knowledge.CommunityCenterUnavailable() == null)
@@ -267,16 +267,37 @@ namespace BlindWhaleFarmer
                     }
                 }
             }
+            return needs;
+        }
+
+        private static Func<Item, string> WholeStackReserveChecker()
+        {
             var keepNames = SplitReservedNames(ReservedItems).Concat(SaveReservedNames()).ToArray();
+            return item => WholeStackReserveProblem(item, keepNames);
+        }
+
+        private static string WholeStackReserveProblem(Item item, string[] keepNames)
+        {
+            if (item == null)
+                return null;
+            if (item is SObject o && o.questItem.Value)
+                return "任务物品";
+            // 玩家在设置里点名要留的（名字完全一样才算，免得“草莓”把草莓种子也算进去）
+            if (keepNames.Any(n => item.DisplayName.Equals(n, StringComparison.OrdinalIgnoreCase) || item.Name.Equals(n, StringComparison.OrdinalIgnoreCase)))
+                return PlayerReserved;
+            return null;
+        }
+
+        internal static Func<Item, string> ReservedChecker()
+        {
+            var needs = ReserveNeeds();
+            var wholeStack = WholeStackReserveChecker();
             return item =>
             {
                 if (item == null)
                     return null;
-                if (item is SObject o && o.questItem.Value)
-                    return "任务物品";
-                // 玩家在设置里点名要留的（名字完全一样才算，免得“草莓”把草莓种子也算进去）
-                if (keepNames.Any(n => item.DisplayName.Equals(n, StringComparison.OrdinalIgnoreCase) || item.Name.Equals(n, StringComparison.OrdinalIgnoreCase)))
-                    return PlayerReserved;
+                if (wholeStack(item) is string reason)
+                    return reason;
                 foreach (var (match, count, why) in needs)
                 {
                     try
@@ -646,8 +667,8 @@ namespace BlindWhaleFarmer
             return $"跳过 {total} 格杂草/杂物（背包里缺少：{string.Join("、", parts)}）";
         }
 
-        internal static bool SprinklerClutter(GameLocation loc, Point p) =>
-            loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null
+        internal static bool SprinklerClutter(GameLocation loc, Point p, bool force = false) =>
+            loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && TillSiteAllowed(loc, p, force)
             && SprinklerClutterTool(Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch) != null;
 
         internal static string FormatSprinklerClutterHint(IReadOnlyList<(Point pos, int count)> sprinklers)
@@ -735,8 +756,8 @@ namespace BlindWhaleFarmer
         /// 锄地前 till_area 会自己清掉的杂物（和 clear_area 不带 include_trees 时清的一样）：杂草、长草、小石头、树枝、
         /// 树桩、小树苗、远古斑点。只算能开垦的地面上的（枯死作物在已耕地上，单独提示先 clear_area）。
         /// </summary>
-        internal static bool FieldClutter(GameLocation loc, Point p) =>
-            loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null
+        internal static bool FieldClutter(GameLocation loc, Point p, bool force = false) =>
+            loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && TillSiteAllowed(loc, p, force)
             && Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch is 'w' or '"' or 'o' or '/' or '?' or 't' or 'S';
 
         /// <summary>锄不上的格子是什么挡着（结果里告诉 AI）。</summary>
@@ -753,11 +774,14 @@ namespace BlindWhaleFarmer
             return "走不过去的空地";
         }
 
-        /// <summary>和 till_area 一样的“能直接开垦”判断。姜岛西农场仅含可种植泥土（untitled tile sheet2），不含海滩沙地。</summary>
-        private static bool Tillable(GameLocation loc, Point p) =>
+        /// <summary>姜岛开田以能播种为准。force 允许对沙地等区域做非种植用途的锄地。</summary>
+        internal static bool TillSiteAllowed(GameLocation loc, Point p, bool force = false) =>
+            force || loc is not StardewValley.Locations.IslandWest || loc.CanPlantSeedsHere("472", p.X, p.Y, false, out _);
+
+        private static bool Tillable(GameLocation loc, Point p, bool force = false) =>
             loc.isTileOnMap(p.X, p.Y)
             && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null
-            && (loc is not StardewValley.Locations.IslandWest || loc.CanPlantSeedsHere("472", p.X, p.Y, false, out _))
+            && TillSiteAllowed(loc, p, force)
             && !loc.Objects.ContainsKey(new Vector2(p.X, p.Y))
             && !loc.terrainFeatures.ContainsKey(new Vector2(p.X, p.Y))
             && Pathfinder.IsPassable(loc, p.X, p.Y);
@@ -790,7 +814,7 @@ namespace BlindWhaleFarmer
         /// 挨着一块田往上下左右哪边扩最好：扩出的矩形、方向、里面能开的格数（空地加上 till_area 会先清掉的杂物格）、其中杂物格数。
         /// 能开的多的优先；杂物格要花时间体力清，按 0.7 格算，差不多大时挑杂物少的。
         /// </summary>
-        internal static (Rectangle r, string side, int n, int clutter) BestExpansion(GameLocation loc, Field main, int want)
+        internal static (Rectangle r, string side, int n, int clutter) BestExpansion(GameLocation loc, Field main, int want, bool force = false)
         {
             var b = main.Box;
             int mw = Pathfinder.MapWidth(loc), mh = Pathfinder.MapHeight(loc);
@@ -808,8 +832,8 @@ namespace BlindWhaleFarmer
                     var pts = r.Width > 0 && r.Height > 0
                         ? Enumerable.Range(r.Left, r.Width).SelectMany(x => Enumerable.Range(r.Top, r.Height).Select(y => new Point(x, y))).ToList()
                         : new List<Point>();
-                    int free = pts.Count(p => Tillable(loc, p)), clutter = pts.Count(p => FieldClutter(loc, p));
-                    int spr = pts.Count(p => covered.Contains(new Vector2(p.X, p.Y)) && (Tillable(loc, p) || FieldClutter(loc, p)));
+                    int free = pts.Count(p => Tillable(loc, p, force)), clutter = pts.Count(p => FieldClutter(loc, p, force));
+                    int spr = pts.Count(p => covered.Contains(new Vector2(p.X, p.Y)) && (Tillable(loc, p, force) || FieldClutter(loc, p, force)));
                     return (r, o.side, n: free + clutter, clutter, score: free + 0.7 * clutter + 0.5 * spr);
                 })
                 // 分数差不多时挑让田更方正的一边：扩完以后外框的长宽比越接近 1 越好浇（升级水壶一次浇一片）。
@@ -1006,7 +1030,8 @@ namespace BlindWhaleFarmer
             if (covered.Count == 0 || (loc.IsOutdoors && loc.GetSeason() == Season.Winter))
                 return null;
             var untilled = covered.Select(v => new Point((int)v.X, (int)v.Y)).Where(p => Tillable(loc, p)).ToList();
-            int emptyDirt = covered.Count(v => !loc.Objects.ContainsKey(v) && loc.terrainFeatures.TryGetValue(v, out var f) && f is HoeDirt { crop: null });
+            int emptyDirt = covered.Count(v => !loc.Objects.ContainsKey(v) && loc.terrainFeatures.TryGetValue(v, out var f)
+                && f is HoeDirt { crop: null } && loc.isTileOnMap((int)v.X, (int)v.Y) && TillSiteAllowed(loc, v.ToPoint()));
             if (untilled.Count == 0 && emptyDirt == 0)
                 return null;
             var parts = new List<string>();

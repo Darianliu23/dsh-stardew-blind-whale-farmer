@@ -82,18 +82,21 @@ namespace BlindWhaleFarmer
                 P("times", "integer", "最多使用几次（砍大树约需10次），默认1", false));
 
             Add("interact", "走到目标旁边并按“动作键”：和村民聊天、开门、捡采集品、收获作物、收取机器产物、调节长笛块/鼓块音高、读邮箱、看告示板。传 npc 名字可以自动追着村民走。传 item 可以送礼或投料；只给 item 会在当前地点和农场找空闲的普通机器投料。", 120,
-                j => () => a.Interact(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "npc"), OptStr(j, "item"), OptInt(j, "times") ?? 1),
+                j => () => a.Interact(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "npc"), OptStr(j, "item"), OptInt(j, "times") ?? 1, OptBool(j, "all") ?? false, OptStr(j, "machine")),
                 P("x", "integer", "目标 x", false), P("y", "integer", "目标 y", false),
                 P("npc", "string", "村民名字（英文或中文），与 x,y 二选一", false),
                 P("item", "string", "手里拿的物品（名称或背包序号）；只传 item 自动找机器投料", false),
-                P("times", "integer", "连续交互次数（调长笛块 1~25、鼓块 1~7 用，默认 1）", false));
+                P("times", "integer", "连续交互次数（调长笛块 1~25、鼓块 1~7 用，默认 1）", false),
+                P("all", "boolean", "配合 item 批量投料，装当前地点和农场所有能投的空闲熔炉或种子生产器", false),
+                P("machine", "string", "all=true 时可指定机器名或 ID，如 Furnace、Seed Maker", false));
 
             Add("place_item", "把背包里的物品放到某一格（种单颗种子、施肥、放置箱子/稻草人/机器等）。item 参数就是物品名，中英文都行，如 Chest / 宝箱，也可以写背包序号。x,y 可以不给：不给就在你身边 8 格内找离你最近、符合摆放规矩的一格放下，结果里会说放在了哪。农场上的机器、箱子建议集中放在一片（挨着已有的），不能放在田里、堵在建筑门口；洒水器、稻草人放田里。洒水器要放在没种作物的格子上（空耕地也行），普通款浇上下左右 4 格、优质 3x3、铱制 5x5；位置浇不到耕地或者有明显更好的位置会被拒绝，并告诉你最好的坐标，照着放就行。放箱子时也可以先用 storage_info 查储藏区，然后用 near=\"x,y\" 选定箱子群或新锚点，在它旁边挑一个合规空位。near 和直接放置的 x,y 二选一。拿大箱子/大石箱对着已有普通木箱/石箱的 x,y 放可原地升级（物品保留不用搬），也可另放空位。", 60,
-                j => () => a.PlaceItem(Str(j, "item"), OptInt(j, "x"), OptInt(j, "y"), OptBool(j, "force") ?? false, OptStr(j, "near")),
+                j => () => a.PlaceItem(Str(j, "item"), OptInt(j, "x"), OptInt(j, "y"), OptBool(j, "force") ?? false, OptStr(j, "near"), OptStr(j, "building")),
                 P("item", "string", "物品名称或背包序号"),
                 P("x", "integer", "放在哪格 x（和 y 一起给；都不给就在你身边自动找一格）", false), P("y", "integer", "放在哪格 y", false),
                 P("force", "boolean", "不符合摆放规则也照样放（一般不要用）", false),
-                P("near", "string", "只放箱子用，写当前地图的箱子坐标或锚点 x,y，自动在它旁边放（始终检查空位和通路）", false));
+                P("near", "string", "只放箱子用，写当前地图的箱子坐标或锚点 x,y，自动在它旁边放（始终检查空位和通路）", false),
+                P("building", "string", "放 Heater 用，指定鸡舍/畜棚的室内地图名；省略 x,y 时自动挑安全位置", false));
 
             Add("till_area", "批量用锄头开垦。有洒水器时默认只在洒水器覆盖范围内开（含压力喷嘴，范围外不乱开）；背包有当季种子时按种子数控制开地格数避免多开空地；force=true 才突破限制。不给坐标只给 count 时优先开洒水器范围内，没洒水器则挨着最大的田扩（姜岛无田时在农舍前农田开）。会自动先清杂草、石头、树枝、树桩、小树苗。", 300,
                 j => () =>
@@ -186,9 +189,10 @@ namespace BlindWhaleFarmer
                 P("item", "string", "机器名（中英文），可省略", false));
 
             Add("collect_machines", "一次收完指定地点（或当前地点）所有已做好的机器产物（含蘑菇箱、小桶、罐头瓶、熔炉、采集器等），不自动补料。", 240,
-                j => () => a.CollectMachines(OptStr(j, "location"), OptStr(j, "item")),
-                P("location", "string", "地点内部名（可省略=当前地点）", false),
-                P("item", "string", "按机器名或产物名筛选（可省略）", false));
+                j => () => a.CollectMachines(OptStr(j, "location"), OptStr(j, "item"), OptBool(j, "mushrooms") ?? false),
+                P("location", "string", "地点内部名。蘑菇模式省略时收当前地图、农场和农场山洞", false),
+                P("item", "string", "按机器名或产物名筛选（可省略）", false),
+                P("mushrooms", "boolean", "只收蘑菇箱、蘑菇木、蘑菇树采集器和地上的野生蘑菇", false));
 
             Add("map_info", "查当前地图的出口（走过去就换地图）、桥（会断/要修的桥，写明修没修好）、门（店门、房门、建筑门），每条写名字、格子坐标、通向哪个地点。"
                 + "坐标和 get_state 里“你站在 (x,y)”同一套。按离你远近排，每类最多 " + MapInfo.MaxEntriesPerSection + " 条，要全部传 all=true。"
@@ -221,7 +225,7 @@ namespace BlindWhaleFarmer
                 P("item", "string", "食物名称或背包序号"),
                 P("force", "boolean", "要交的东西也照样吃（一般不要用）", false));
 
-            Add("use_item", "拿起背包里的东西使用（和手持右键一样，用掉一个）：读书（技能书加经验，能力书第一次读有永久加成）、读秘密纸条（直接返回纸条内容）、用图腾（传送图腾回农场/山上/海边/沙漠/姜岛、雨图腾让明天下雨、宝藏图腾）、吹马笛。吃东西用 eat；晶球、神秘盒找克林特用 crack_geodes。", 60,
+            Add("use_item", "拿起背包里的东西使用：读书（技能书加经验，能力书第一次读有永久加成）、读秘密纸条（直接返回纸条内容）、用图腾（传送图腾回农场/山上/海边/沙漠/姜岛、雨图腾让明天下雨、宝藏图腾）、吹马笛、用回程魔杖（不消耗，回农舍门口）。吃东西用 eat；晶球、神秘盒找克林特用 crack_geodes。", 60,
                 j => () => a.UseItem(Str(j, "item"), OptBool(j, "force") ?? false),
                 P("item", "string", "物品名称或背包序号"),
                 P("force", "boolean", "时间还早、走回农场来得及时，传送图腾：农场默认不让用（图腾留到深夜赶不回去时再用）；确实要现在用才传 true", false));
@@ -711,7 +715,9 @@ namespace BlindWhaleFarmer
                     claimed = GameActions.ClaimQuestRewards();
                 };
             }
-            var completed = await main.RunAction(factory, spec.MaxSeconds, InterfaceTools.Contains(name), interruptOnDamage, name,
+            int maxSeconds = name == "interact" && OptBool(args, "all") == true ? 600
+                : name == "place_item" && OptStr(args, "building") != null ? 240 : spec.MaxSeconds;
+            var completed = await main.RunAction(factory, maxSeconds, InterfaceTools.Contains(name), interruptOnDamage, name,
                 !InterfaceTools.Contains(name) && !NoChatInterrupt.Contains(name), stopOnScene, trackInventory, afterAction).ConfigureAwait(false);
             reportInventory(completed.InventoryNote);
             string result = completed.Message;

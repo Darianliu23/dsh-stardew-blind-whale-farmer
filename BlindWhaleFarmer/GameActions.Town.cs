@@ -584,16 +584,14 @@ namespace BlindWhaleFarmer
             if (Game1.getLocationFromName("FarmCave") is not GameLocation cave || Game1.MasterPlayer.caveChoice.Value <= 0)
                 return null;
             int fruit = cave.objects.Values.Count(o => o.IsSpawnedObject);
-            var boxes = cave.objects.Pairs
-                .Where(p => p.Value.QualifiedItemId == "(BC)128" && p.Value.heldObject.Value != null && p.Value.MinutesUntilReady <= 0)
-                .Select(p => $"({(int)p.Key.X},{(int)p.Key.Y})").ToList();
-            if (fruit == 0 && boxes.Count == 0)
+            int boxes = cave.objects.Values.Count(o => o.QualifiedItemId == "(BC)128" && GetMachineState(o) == MachineState.Ready);
+            if (fruit == 0 && boxes == 0)
                 return null;
             var todo = new List<string>();
             if (fruit > 0)
                 todo.Add($"地上有 {fruit} 个果蝠带来的水果，进洞后用 forage 捡");
-            if (boxes.Count > 0)
-                todo.Add($"{boxes.Count} 个蘑菇箱长好了，进洞后对每个 interact：{string.Join(" ", boxes)}");
+            if (boxes > 0)
+                todo.Add($"{boxes} 个蘑菇箱长好了，用 collect_machines mushrooms=true location=FarmCave 一次收完");
             return "农场山洞（FarmCave，农舍北边的洞口）有东西可收：" + string.Join("；", todo) + "。只在看到这条提示时才去收，没这条提示就说明还没长好，别白跑";
         }
 

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using StardewValley;
 using StardewValley.Menus;
+using StardewValley.Tools;
 using SObject = StardewValley.Object;
 
 namespace BlindWhaleFarmer
@@ -10,12 +11,13 @@ namespace BlindWhaleFarmer
     {
         // ───────────────────────── 使用背包里的东西 ─────────────────────────
 
-        /// <summary>拿在手里“使用”就有用的东西：书（技能书、能力书）、秘密纸条、图腾、马笛。吃东西用 eat，晶球和神秘盒找克林特 crack_geodes。</summary>
+        /// <summary>拿在手里“使用”就有用的东西：书（技能书、能力书）、秘密纸条、图腾、马笛、回程魔杖。吃东西用 eat，晶球和神秘盒找克林特 crack_geodes。</summary>
         internal static bool IsUsable(Item item) =>
-            item is SObject o && !o.bigCraftable.Value
-            && (o.Category is SObject.booksCategory or SObject.skillBooksCategory
-                || o.QualifiedItemId is "(O)79" or "(O)842" or "(O)911"
-                || o.Name.Contains("Totem"));
+            item is Wand
+            || item is SObject o && !o.bigCraftable.Value
+               && (o.Category is SObject.booksCategory or SObject.skillBooksCategory
+                   || o.QualifiedItemId is "(O)79" or "(O)842" or "(O)911"
+                   || o.Name.Contains("Totem"));
 
         private static bool IsBook(Item item) => item is SObject { Category: SObject.booksCategory or SObject.skillBooksCategory };
 
@@ -91,8 +93,8 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>
-        /// 拿起背包里的一样东西“使用”，和玩家手持右键一样（Object.performUseAction，成功就消耗一个）：
-        /// 读书、读秘密纸条、用图腾（传送、求雨、宝藏）、吹马笛。秘密纸条的内容直接读出来，信件界面自动关掉。
+        /// 拿起背包里的一样东西“使用”，和玩家手持使用一样：
+        /// 读书、读秘密纸条、用图腾（传送、求雨、宝藏）、吹马笛、用回程魔杖（不消耗，直接回农舍门口）。秘密纸条的内容直接读出来，信件界面自动关掉。
         /// </summary>
         public IEnumerable<object> UseItem(string itemSpec, bool force = false)
         {
@@ -101,7 +103,7 @@ namespace BlindWhaleFarmer
             {
                 var usable = Player.Items.Where(IsUsable).Select(i => i.DisplayName).Distinct().ToList();
                 yield return ActionResult.Fail($"背包里没有能直接使用的“{itemSpec}”。"
-                    + (usable.Count > 0 ? "能用的：" + string.Join("、", usable) : "背包里没有能直接使用的东西（书、秘密纸条、图腾、马笛）")
+                    + (usable.Count > 0 ? "能用的：" + string.Join("、", usable) : "背包里没有能直接使用的东西（书、秘密纸条、图腾、马笛、回程魔杖）")
                     + "。吃东西用 eat，晶球、神秘盒找克林特用 crack_geodes");
                 yield break;
             }
@@ -113,8 +115,36 @@ namespace BlindWhaleFarmer
             foreach (var s in WaitPlayerFree())
                 yield return s;
 
-            var obj = (SObject)Player.Items[idx];
-            string name = obj.DisplayName;
+            var item = Player.Items[idx];
+            string name = item.DisplayName;
+            // 游戏按宽度折行时会在中文中间塞空格（“双倍木 头”），去掉
+            string desc = System.Text.RegularExpressions.Regex.Replace(item.getDescription()?.Replace("\n", " ").Trim() ?? "",
+                @"(?<=\p{IsCJKUnifiedIdeographs})\s+(?=\p{IsCJKUnifiedIdeographs})", "");
+            var locBefore = Loc;
+
+            if (item is Wand wand)
+            {
+                if (Player.isRidingHorse())
+                    foreach (var s in Dismount())
+                        yield return s;
+                if (Game1.eventUp || Game1.isFestival() || Game1.fadeToBlack || Player.swimming.Value || Player.bathingClothes.Value || Player.onBridge.Value || Utility.getHomeOfFarmer(Player) == null)
+                {
+                    yield return ActionResult.Fail($"{name} 现在用不了（可能是在节日、剧情、水里或桥上，或者这里不能用）");
+                    yield break;
+                }
+                Player.CurrentToolIndex = idx;
+                wand.beginUsing(Loc, 0, 0, Player);
+                // 等回程魔杖延迟传送（1000ms）和随后的淡入淡出放完；Wand.DoFunction 会设 displayFarmer=false 和 freezePause=2000，而 Tool.beginUsing 会把 CanMove 改回 true
+                for (int i = 0; i < 600 && (Player.FarmerSprite.PauseForSingleAnimation || Player.UsingTool || Game1.isWarping || Game1.fadeToBlack || !Game1.displayFarmer || Player.freezePause > 0 || !Player.CanMove && Game1.activeClickableMenu == null); i++)
+                    yield return null;
+                foreach (var s in WaitTicks(20))
+                    yield return s;
+                string wandMoved = Loc != locBefore ? $"，现在在 {Loc.DisplayName}（{Loc.Name}）" : $"，已回到农舍门口（{Loc.DisplayName}）";
+                yield return ActionResult.Success($"用了 {name}{wandMoved}。{desc}");
+                yield break;
+            }
+
+            var obj = (SObject)item;
             if (CheckUseBookBlock(obj.Category, obj.ItemId, name, Player.stats.Get(obj.ItemId) != 0, force) is string useBookBlock)
             {
                 yield return ActionResult.Fail(useBookBlock);
@@ -131,15 +161,11 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
             }
-            // 游戏按宽度折行时会在中文中间塞空格（“双倍木 头”），去掉
-            string desc = System.Text.RegularExpressions.Regex.Replace(obj.getDescription()?.Replace("\n", " ").Trim() ?? "",
-                @"(?<=\p{IsCJKUnifiedIdeographs})\s+(?=\p{IsCJKUnifiedIdeographs})", "");
             var bookKind = ClassifyBook(obj.Category, obj.ItemId);
             bool book = bookKind != BookKind.None, note = IsSecretNote(obj);
             bool xpBook = bookKind is BookKind.SkillBook or BookKind.PurpleBook;
             bool firstRead = bookKind == BookKind.PowerBook && Player.stats.Get(obj.ItemId) == 0;
             int notesBefore = Player.secretNotesSeen.Count;
-            var locBefore = Loc;
 
             Player.CurrentToolIndex = idx;
             if (!obj.performUseAction(Loc))

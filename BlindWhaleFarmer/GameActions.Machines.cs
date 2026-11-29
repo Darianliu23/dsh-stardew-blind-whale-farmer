@@ -273,8 +273,15 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>批量收取当前地点（或指定地点）所有已经做好的机器产物（含农场山洞蘑菇箱等），不自动补料。</summary>
-        public IEnumerable<object> CollectMachines(string location, string itemSpec)
+        public IEnumerable<object> CollectMachines(string location, string itemSpec, bool mushrooms = false)
         {
+            if (mushrooms)
+            {
+                foreach (var step in CollectMushrooms(location, itemSpec))
+                    yield return step;
+                yield break;
+            }
+
             var o = new Outcome();
             if (!string.IsNullOrWhiteSpace(location) && !Loc.NameOrUniqueName.Equals(location, StringComparison.OrdinalIgnoreCase))
             {

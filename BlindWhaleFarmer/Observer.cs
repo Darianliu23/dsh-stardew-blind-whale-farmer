@@ -502,6 +502,8 @@ namespace BlindWhaleFarmer
         /// <summary>动物：总体待办（任何地点都显示）+ 当前地点里每只动物的状态。</summary>
         private static void AppendAnimals(StringBuilder sb, GameLocation loc, Point pt)
         {
+            if (Game1.getFarm().IsWinterHere() && GameActions.WinterHeaterHint() is { } heaters)
+                sb.AppendLine(heaters);
             var houses = GameActions.AnimalBuildings();
             var all = houses.SelectMany(h => h.house.animals.Values).Concat(Game1.getFarm().animals.Values).ToList();
             if (all.Count == 0)
@@ -1337,7 +1339,10 @@ namespace BlindWhaleFarmer
                 return;
             sb.AppendLine();
             sb.AppendLine("## 任务");
-            foreach (var q in quests.Take(8))
+            var ranked = quests.Select(q => (q, reminder: GameActions.QuestReminder(q)))
+                .OrderByDescending(e => e.reminder != null && e.q.IsTimedQuest() && e.q.GetDaysLeft() <= 1)
+                .ThenByDescending(e => e.reminder != null);
+            foreach (var (q, reminder) in ranked.Take(8))
             {
                 string obj = "";
                 try
@@ -1353,7 +1358,10 @@ namespace BlindWhaleFarmer
                     : q.id.Value is string id && DataLoader.Quests(Game1.content).ContainsKey(id) ? false : null;
                 string labels = GameActions.QuestLabels(!q.completed.Value && q.IsTimedQuest(), q.GetDaysLeft(), repeatable);
                 string how = q.completed.Value ? null : GameActions.QuestHowTo(q);
-                sb.AppendLine($"- {q.GetName()}{labels}：{obj}{(q.completed.Value ? "（已完成）" : "")}{(how != null ? "。怎么交：" + how : "")}");
+                if (reminder != null)
+                    sb.AppendLine($"- 【任务提醒：{reminder}】{q.GetName()}{labels}：{obj}。下一步：{how ?? "先处理任务目标中能完成的一步"}");
+                else
+                    sb.AppendLine($"- {q.GetName()}{labels}：{obj}{(q.completed.Value ? "（已完成）" : "")}{(how != null ? "。怎么做：" + how : "")}");
             }
             foreach (var order in orders)
             {
@@ -1363,7 +1371,9 @@ namespace BlindWhaleFarmer
                     SpecialOrderStatus.Failed => "（已失败）",
                     _ => ""
                 };
-                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}");
+                bool urgent = order.questState.Value == SpecialOrderStatus.InProgress && order.IsTimedQuest() && order.GetDaysLeft() <= 1;
+                string next = urgent ? "。快到期，先用 special_orders 查剩余目标和投递位置" : "";
+                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{next}");
             }
         }
 

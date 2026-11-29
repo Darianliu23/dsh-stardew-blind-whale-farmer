@@ -667,7 +667,7 @@ partial class Program
         var fmtPlant = tActions.GetMethod("FormatPlantSummary", Any);
         string plantSum = (string)fmtPlant.Invoke(null, new object[]
         {
-            7, "防风草种子", 303, new List<Point> { new(40, 10), new(41, 11) }, 1, 2, 3
+            7, "防风草种子", 303, new List<Point> { new(40, 10), new(41, 11) }, 1, 2, 3, false
         });
         Check(plantSum.Contains("剩余种子 303 颗") && plantSum.Contains("剩余空耕地 2 格")
             && plantSum.Contains("x1=40,y1=10,x2=41,y2=11") && plantSum.Contains("clear_area"),

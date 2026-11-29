@@ -18,7 +18,7 @@ partial class Program
 
     static void Check(bool cond, string what) { Console.WriteLine((cond ? "PASS " : "FAIL ") + what); if (!cond) failures++; }
 
-    static async Task<int> Main()
+    static async Task<int> Main(string[] args)
     {
         var asm = Assembly.Load("BlindWhaleFarmer");
         var tMain = asm.GetType("BlindWhaleFarmer.MainThread");
@@ -50,6 +50,7 @@ partial class Program
         TestMineNodeScoring(tActions, schema);
         TestPrepareFishing(tActions, schema);
         TestPrepareField(tActions, schema);
+        TestPlantingResults(tActions);
 
         var machineParams = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "list_machines")?["function"]?["parameters"];
         Check(machineParams?["properties"] is JsonObject machineProps && machineProps.Count == 1
@@ -121,6 +122,7 @@ partial class Program
         Check(ArgsAccepted(rAutoPlace) && !rAutoPlace.Contains("要一起给"), "place_item 不给 x,y 时参数被接受（进游戏后自动找位置）：" + Shorten(rAutoPlace));
         TestCoopCartGiftDrop(asm, tActions, schema, Run);
         TestMachinesBooksGiftNaming(asm, tActions, schema, readOnly, Run);
+        TestCommunitySuggestions(tActions, actions, schema);
         TestEventRescueAndSprinkler(tActions);
         string rUnknown = await Run("craft", "{\"recipe\":\"Chest\",\"colour\":\"red\"}");
         Check(rUnknown.Contains("不认识参数 colour"), "真不认识的参数照样拒绝：" + Shorten(rUnknown));
@@ -238,6 +240,14 @@ partial class Program
         Check((bool?)parseBool.Invoke(null, new object[] { JsonNode.Parse("\"no\"") }) == false && (bool?)parseBool.Invoke(null, new object[] { JsonNode.Parse("\"maybe\"") }) == null,
             "ParseBool：\"no\" 是 false，\"maybe\" 认不出");
 
+        if (args.Contains("--no-http"))
+        {
+            await TestMcp(asm, tMain, tTools, tActions, tConfig, notes, noHttp: true);
+            TestFruitTreeAndSprinkler(asm, tActions, schema);
+            Console.WriteLine(failures == 0 ? "\n非 HTTP 测试全部通过，已跳过 DeepSeek 和 MCP 的 HTTP 集成测试" : $"\n{failures} 项失败");
+            return failures;
+        }
+
         // ── DeepSeek 客户端：本地假服务器 ──
         var listener = new HttpListener();
         listener.Prefixes.Add("http://127.0.0.1:18765/");
@@ -333,7 +343,7 @@ partial class Program
     }
 
     // ── MCP 服务器：真实启动 HttpListener，用 HTTP 发 JSON-RPC，和 WorkBuddy 等客户端一样 ──
-    static async Task TestMcp(Assembly asm, Type tMain, Type tTools, Type tActions, Type tConfig, Func<string, string> notes)
+    static async Task TestMcp(Assembly asm, Type tMain, Type tTools, Type tActions, Type tConfig, Func<string, string> notes, bool noHttp = false)
     {
         const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var tMod = asm.GetType("BlindWhaleFarmer.ModEntry");
@@ -396,6 +406,13 @@ partial class Program
         string fBad = F("背包,钱包");
         Check(fBad.Contains("0: 锄头") && fBad.Contains("钱包 没有对应的段落"), "section 写错的名字明说：" + Shorten(fBad.Substring(fBad.LastIndexOf('（'))));
         Check(!F("背包").Contains("没有对应的段落"), "section 都对上时不报写错");
+        if (noHttp)
+        {
+            var offlineInstructions = (string)tServer.GetProperty("Instructions", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            int bytes = Encoding.UTF8.GetByteCount("### MCP server: stardew\n\n" + offlineInstructions);
+            Check(bytes <= 32768, $"MCP instructions {bytes} 字节，在 DSH 默认上限 32768 以内");
+            return;
+        }
         var server = Activator.CreateInstance(tServer, all, null, new object[] { mod, port }, null);
         tServer.GetMethod("Start").Invoke(server, null);
 

@@ -98,6 +98,7 @@ namespace BlindWhaleFarmer
                     return;
                 Exits.ClearCache();
                 GameActions.ClearShopTileCache();
+                GameActions.RecordOpenQuests();
                 Session.OnDayStarted();
             };
             helper.Events.Content.AssetsInvalidated += (_, e) =>
@@ -241,6 +242,7 @@ namespace BlindWhaleFarmer
             MainThread.ResetInventory(worldReady: true);
             Observer.ResetScreenHistory();
             GameActions.ResetSocialState();
+            GameActions.RecordOpenQuests();
             var data = Helper.Data.ReadJsonFile<SaveData>(NotesFile) ?? new SaveData();
             Agent.Notes = data.Notes ?? "";
             GameActions.LoadSaveReserved(data.Reserved);

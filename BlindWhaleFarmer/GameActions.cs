@@ -818,10 +818,10 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>till_area 一格都开不了时，数一数区域里都是些什么格子，告诉 AI 下一步该干什么。</summary>
-        private static string WhyNotTillable(GameLocation loc, int x1, int y1, int x2, int y2)
+        private static string WhyNotTillable(GameLocation loc, IEnumerable<Point> scope, bool force)
         {
             int emptyDirt = 0, deadCrops = 0, growingCrops = 0, clutter = 0, obstacles = 0, notDiggable = 0, blocked = 0;
-            foreach (var p in RectTiles(x1, y1, x2, y2, 20000))
+            foreach (var p in scope)
             {
                 var v = new Vector2(p.X, p.Y);
                 if (!loc.isTileOnMap(p.X, p.Y) || loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") == null)
@@ -835,7 +835,7 @@ namespace BlindWhaleFarmer
                     else
                         growingCrops++;
                 }
-                else if (FieldClutter(loc, p))
+                else if (FieldClutter(loc, p, force))
                     clutter++;
                 else if (loc.Objects.ContainsKey(v) || loc.terrainFeatures.ContainsKey(v)
                     || loc.resourceClumps.Any(c => c.occupiesTile(p.X, p.Y))
@@ -1807,8 +1807,20 @@ namespace BlindWhaleFarmer
             yield return o.Ok ? ActionResult.Success(msg) : ActionResult.Fail(msg + "；" + o.Message);
         }
 
-        public IEnumerable<object> Interact(int? x, int? y, string npcName, string itemSpec, int times = 1)
+        public IEnumerable<object> Interact(int? x, int? y, string npcName, string itemSpec, int times = 1, bool all = false, string machineSpec = null)
         {
+            if (all || machineSpec != null)
+            {
+                if (!all || x.HasValue || y.HasValue || !string.IsNullOrWhiteSpace(npcName) || string.IsNullOrWhiteSpace(itemSpec) || times != 1)
+                {
+                    yield return ActionResult.Fail("批量投料需要 all=true 和 item，可选 machine；不要同时传坐标、npc 或多次交互");
+                    yield break;
+                }
+                foreach (var step in LoadIdleMachines(itemSpec, machineSpec))
+                    yield return step;
+                yield break;
+            }
+
             // 冒险家公会的 Gil 不在人物列表里，要点他坐的那几格
             if (IsGilName(npcName) && string.IsNullOrWhiteSpace(itemSpec))
             {
@@ -2326,8 +2338,31 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>place_item 不给坐标：在玩家身边 8 格（3x3 去掉脚下）里找一格放。</summary>
-        public IEnumerable<object> PlaceItem(string itemSpec, int? x, int? y, bool force = false, string near = null)
+        public IEnumerable<object> PlaceItem(string itemSpec, int? x, int? y, bool force = false, string near = null, string building = null)
         {
+            if (building != null || (Loc is AnimalHouse && (IsHeaterName(itemSpec)
+                || Util.FindItemIndex(itemSpec, i => i.QualifiedItemId == HeaterId) >= 0)))
+            {
+                if (near != null || x.HasValue != y.HasValue)
+                {
+                    yield return ActionResult.Fail("放取暖器请同时提供 x,y 或都省略，不用 near");
+                    yield break;
+                }
+                foreach (var step in PlaceAnimalHeater(itemSpec, building, x.HasValue ? new Point(x.Value, y.Value) : null))
+                    yield return step;
+                yield break;
+            }
+            if (IsHeaterName(itemSpec))
+            {
+                int heaterIndex = FindHeaterIndex();
+                if (heaterIndex < 0)
+                {
+                    yield return ActionResult.Fail(HeaterPurchaseHint);
+                    yield break;
+                }
+                itemSpec = heaterIndex.ToString();
+            }
+
             if (near != null)
             {
                 foreach (var s in PlaceChestNear(itemSpec, near, x.HasValue || y.HasValue))
@@ -2415,8 +2450,100 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        private static string CropPlantingLocationProblem(GameLocation loc, string seedId, Point tile, bool isGardenPot = false)
+        {
+            if (!loc.isTileOnMap(tile.X, tile.Y))
+                return $"({tile.X},{tile.Y}) 不在地图内";
+            if (isGardenPot)
+            {
+                // 混合种子由原版交互随机决定作物，并在那时检查地点。
+                if (seedId is "770" or "MixedFlowerSeeds")
+                    return null;
+                // HoeDirt.plant 容许室内盆栽种植，但仍检查作物自己的地点规则。
+                bool indoors = !loc.IsOutdoors;
+                if (!loc.CheckItemPlantRules(seedId, isGardenPot: true,
+                    defaultAllowed: indoors || (loc.GetData()?.CanPlantHere ?? loc.IsFarm), out string potDenied))
+                    return string.IsNullOrWhiteSpace(potDenied) ? "这里的花盆不能种这种庄稼" : potDenied;
+                if (indoors)
+                    return null;
+            }
+            if (loc.CanPlantSeedsHere(seedId, tile.X, tile.Y, isGardenPot, out string denied))
+                return null;
+            if (!string.IsNullOrWhiteSpace(denied))
+                return denied;
+            return loc is IslandWest ? "这格地不能种庄稼（姜岛西侧的沙滩和丛林不属于农田）" : "这里的地不能种这种庄稼";
+        }
+
+        private static string SoilPlantingProblem(GameLocation loc, Point tile, HoeDirt soil, string itemId, bool fertilizing,
+            bool isGardenPot = false)
+        {
+            if (fertilizing)
+            {
+                if (soil.HasFertilizer())
+                    return isGardenPot ? "这个花盆已施过肥" : "这格耕地已施过肥";
+                return soil.CanApplyFertilizer(itemId) ? null : "这格的作物已发芽或不适合施这种肥料";
+            }
+            if (soil.crop != null)
+                return isGardenPot ? "这个花盆里已有作物" : "这格耕地已有作物";
+            return CropPlantingLocationProblem(loc, itemId, tile, isGardenPot);
+        }
+
+        private static string SoilTargetProblem(GameLocation loc, Point tile, string itemId, bool fertilizing, bool allowGardenPot)
+        {
+            if (!loc.isTileOnMap(tile.X, tile.Y))
+                return $"({tile.X},{tile.Y}) 不在地图内";
+            var v = new Vector2(tile.X, tile.Y);
+            if (loc.Objects.TryGetValue(v, out var obj))
+            {
+                if (allowGardenPot && obj is IndoorPot pot)
+                {
+                    if (pot.bush.Value != null)
+                        return "这个花盆里已有灌木";
+                    if (pot.hoeDirt.Value is not HoeDirt potSoil)
+                        return "这个花盆没有可用的盆土";
+                    return SoilPlantingProblem(loc, tile, potSoil, itemId, fertilizing, isGardenPot: true);
+                }
+                return $"这格已有{obj.DisplayName}";
+            }
+            if (!loc.terrainFeatures.TryGetValue(v, out var tf) || tf is not HoeDirt soil)
+                return "这格不是耕地（先用锄头锄地）";
+            return SoilPlantingProblem(loc, tile, soil, itemId, fertilizing);
+        }
+
+        /// <summary>原版放置返回 true 也可能没有落种或施肥。先确认旧状态，再回读实际结果。</summary>
+        internal static string TryPlaceOnSoil(GameLocation loc, Point tile, string itemId, bool fertilizing, Func<bool> place,
+            bool allowGardenPot = false)
+        {
+            if (SoilTargetProblem(loc, tile, itemId, fertilizing, allowGardenPot) is string problem)
+                return problem;
+            place();
+            if (loc.GetHoeDirtAtTile(tile.ToVector2()) is HoeDirt soil
+                && (fertilizing ? soil.HasFertilizer() : soil.crop != null))
+                return null;
+            return fertilizing ? "肥料没有施上" : "种子没有种下（请确认种子当季、格子可用）";
+        }
+
+        private static bool PlaceSoilItem(GameLocation loc, Point tile, SObject item)
+        {
+            if (loc.Objects.TryGetValue(tile.ToVector2(), out var obj) && obj is IndoorPot pot)
+            {
+                // 手动向花盆放入种子或肥料走物品交互，普通放置只会尝试地面耕地。
+                if (!pot.IsPlantableItem(item) || !pot.performObjectDropInAction(item, probe: false, Player, returnFalseIfItemConsumed: true))
+                    return false;
+                if (!Player.ignoreItemConsumptionThisFrame)
+                    Player.reduceActiveItemByOne();
+                return true;
+            }
+            return Utility.tryToPlaceItem(loc, item, tile.X * 64 + 32, tile.Y * 64 + 32);
+        }
+
         /// <summary>种子、肥料：要放在耕地上。</summary>
         private static bool IsSeedLike(Item item) => item is SObject { Category: SObject.SeedsCategory or SObject.fertilizerCategory };
+
+        private static bool IsSoilPlantingItem(SObject item) => IsSeedLike(item) && !item.isSapling();
+
+        private static string SoilPlacementId(SObject item) =>
+            item.Category == SObject.fertilizerCategory ? item.QualifiedItemId : item.ItemId;
 
         /// <summary>
         /// 这一格物理上放不放得下（不管规矩）。种子、肥料要没种东西、也没放东西的耕地；其他东西用游戏自己的
@@ -2437,7 +2564,10 @@ namespace BlindWhaleFarmer
                     return $"{name}要放在耕地上，({t.X},{t.Y}) 不是耕地（先用锄头锄地）";
                 if (dirt.crop != null)
                     return $"({t.X},{t.Y}) 的耕地上已经种着东西，{name}要放在没种东西的耕地上";
-                return null;
+                var material = (SObject)item;
+                return IsSoilPlantingItem(material)
+                    ? SoilPlantingProblem(loc, t, dirt, SoilPlacementId(material), item.Category == SObject.fertilizerCategory)
+                    : null;
             }
             if (!item.isPlaceable())
                 return $"{name}不能放在地上";
@@ -2499,11 +2629,17 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
             }
-            // 和不给坐标时自动找位用同一套判断：先看放不放得下（走过去之前就拦下，省得白跑），再看合不合规矩。
-            // 种子、肥料放不放得下交给游戏判断：肥料能施在已经种了作物的耕地上，自动找位只挑空耕地是保守的做法
-            if (!IsSeedLike(Player.Items[idx]) && PlaceableProblem(Loc, Player.Items[idx], new Point(x, y)) is string full)
+            var target = new Point(x, y);
+            var loc = Loc;
+            var selected = (SObject)Player.Items[idx];
+            bool soilPlacement = IsSoilPlantingItem(selected);
+            bool fertilizing = selected.Category == SObject.fertilizerCategory;
+            // 显式指定施肥位置时允许已有作物，自动找位仍只挑空耕地。
+            string physicalProblem = soilPlacement ? SoilTargetProblem(loc, target, SoilPlacementId(selected), fertilizing, allowGardenPot: true)
+                : IsSeedLike(selected) ? null : PlaceableProblem(loc, selected, target);
+            if (physicalProblem != null)
             {
-                yield return ActionResult.Fail(full);
+                yield return ActionResult.Fail(soilPlacement ? $"不能在 ({x},{y}) 放置 {selected.DisplayName}：{physicalProblem}" : physicalProblem);
                 yield break;
             }
             int sprinklerGain = 0;
@@ -2513,15 +2649,30 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var o = new Outcome();
-            var target = new Point(x, y);
-            var loc = Loc;
-            var selected = Player.Items[idx];
             foreach (var s in GoAdjacent(target, o))
                 yield return s;
             if (!o.Ok)
             {
                 yield return ActionResult.Fail(o.Message);
                 yield break;
+            }
+            if (soilPlacement)
+            {
+                idx = Player.Items.IndexOf(selected);
+                if (Loc != loc || idx < 0 || selected.Stack <= 0)
+                {
+                    yield return ActionResult.Fail("到场后地图或背包发生变化，无法播种或施肥");
+                    yield break;
+                }
+            }
+            if (loc is AnimalHouse && selected.QualifiedItemId == HeaterId)
+            {
+                idx = Player.Items.IndexOf(selected);
+                if (Loc != loc || idx < 0 || HasHeater(loc) || !HeaterPlacementCheck(loc, selected)(target))
+                {
+                    yield return ActionResult.Fail("到场后取暖器、建筑或空位有变化，无法安全摆放");
+                    yield break;
+                }
             }
             if (nearStorage)
             {
@@ -2537,7 +2688,11 @@ namespace BlindWhaleFarmer
             string name = item.DisplayName;
             bool isSprinkler = item.IsSprinkler();
             bool isChest = IsChestItem(item);
-            bool placed = Utility.tryToPlaceItem(Loc, item, x * 64 + 32, y * 64 + 32);
+            string soilProblem = null;
+            bool placed = soilPlacement
+                ? (soilProblem = TryPlaceOnSoil(loc, target, SoilPlacementId(item), fertilizing,
+                    () => PlaceSoilItem(loc, target, item), allowGardenPot: true)) == null
+                : Utility.tryToPlaceItem(Loc, item, x * 64 + 32, y * 64 + 32);
             if (placed && nearStorage)
                 placed = loc.objects.TryGetValue(new Vector2(x, y), out var chest) && IsStorageChest(chest);
             string chestHint = placed && loc is Farm farm && isChest ? ChestDistanceHint(target, PlayerChests(farm).Select(c => c.tile)) : null;
@@ -2545,7 +2700,8 @@ namespace BlindWhaleFarmer
                 yield return s;
             yield return placed
                 ? ActionResult.Success($"已在 ({x},{y}) 放置/种下 {name}" + (isSprinkler ? $"，能浇到 {sprinklerGain} 格耕地" : "") + (chestHint ?? ""))
-                : ActionResult.Fail($"不能在 ({x},{y}) 放置 {name}（种子需要空耕地且当季可种；物品需要空地）");
+                : ActionResult.Fail(soilProblem != null ? $"不能在 ({x},{y}) 放置 {name}：{soilProblem}"
+                    : $"不能在 ({x},{y}) 放置 {name}（种子需要空耕地且当季可种；物品需要空地）");
         }
 
         // ───────────────────────── 批量农活 ─────────────────────────
@@ -2588,7 +2744,7 @@ namespace BlindWhaleFarmer
         /// 每个边长都在门口下方、左右两边、再远一点的位置试，挑能开格数最多、离门口近的。
         /// 门口正下方两格留给进出，不开。能开格数还不到 MinGoodFirstField 就接着缩小，缩到 2x2 才罢休。找不到返回 null。
         /// </summary>
-        private static Rectangle? FirstFieldNearDoor(GameLocation loc, Point door, int want)
+        private static Rectangle? FirstFieldNearDoor(GameLocation loc, Point door, int want, bool force = false)
         {
             int biggest = Math.Clamp((int)Math.Ceiling(Math.Sqrt(want)), 6, 8);
             Rectangle? fallback = null;
@@ -2597,7 +2753,7 @@ namespace BlindWhaleFarmer
             {
                 var options = FieldCandidates(door, side);
                 var scored = options
-                    .Select(r => (r, n: RectTiles(r.Left, r.Top, r.Right - 1, r.Bottom - 1, 20000).Count(p => Tillable(loc, p) || FieldClutter(loc, p))))
+                    .Select(r => (r, n: RectTiles(r.Left, r.Top, r.Right - 1, r.Bottom - 1, 20000).Count(p => Tillable(loc, p, force) || FieldClutter(loc, p, force))))
                     .Where(t => t.n >= 4)
                     .OrderByDescending(t => t.n).ThenBy(t => Math.Abs(t.r.Center.X - door.X) + Math.Abs(t.r.Center.Y - door.Y))
                     .ToList();
@@ -2677,7 +2833,9 @@ namespace BlindWhaleFarmer
             var coveredAll = SprinklerCovered(loc).Select(v => new Point((int)v.X, (int)v.Y)).ToHashSet();
             int invSeeds = CountPlantableSeeds(loc);
             int CountEmptyDirt(Func<Point, bool> pred) => loc.terrainFeatures.Pairs
-                .Count(p => p.Value is HoeDirt hd && hd.crop == null && !loc.Objects.ContainsKey(p.Key) && pred(new Point((int)p.Key.X, (int)p.Key.Y)));
+                .Where(p => p.Value is HoeDirt { crop: null } && !loc.Objects.ContainsKey(p.Key))
+                .Select(p => p.Key.ToPoint())
+                .Count(p => loc.isTileOnMap(p.X, p.Y) && TillSiteAllowed(loc, p, force) && pred(p));
 
             if (x1.HasValue && y1.HasValue && x2.HasValue && y2.HasValue)
             {
@@ -2696,7 +2854,9 @@ namespace BlindWhaleFarmer
                         int needOpen = inRectSpr.Count(p => Tillable(loc, p) || SprinklerClutter(loc, p));
                         if (needOpen == 0)
                         {
-                            yield return ActionResult.Fail("指定区域内洒水器覆盖的格子已全部开垦完，范围外不乱开地；要扩田请先放更多洒水器，或传 force=true 强制在范围外开垦");
+                            yield return ActionResult.Fail(inRectSpr.All(p => !TillSiteAllowed(loc, p))
+                                ? $"指定区域内洒水器覆盖的地不能种庄稼。{ForceHint}"
+                                : "指定区域内洒水器覆盖的格子已全部开垦完，范围外不乱开地；要扩田请先放更多洒水器，或传 force=true 强制在范围外开垦");
                             yield break;
                         }
                         prefix = "区域内已有洒水器，只在洒水器覆盖范围内开垦。";
@@ -2719,7 +2879,7 @@ namespace BlindWhaleFarmer
                     }
                 }
                 string noSprHint = NoSprinklerHint(loc);
-                foreach (var s in TillAreaCore(x1.Value, y1.Value, x2.Value, y2.Value, allowed, batchCap, null, sprinklerMode: sprMode))
+                foreach (var s in TillAreaCore(x1.Value, y1.Value, x2.Value, y2.Value, allowed, batchCap, null, sprinklerMode: sprMode, force: force))
                     yield return s is ActionResult { Ok: true } r ? ActionResult.Success(prefix + StripResultPrefix(r.Message) + noSprHint)
                         : s is ActionResult { Ok: false } f ? ActionResult.Fail(prefix + StripResultPrefix(f.Message))
                         : s;
@@ -2754,11 +2914,11 @@ namespace BlindWhaleFarmer
                 sprinklersInScope++;
                 foreach (var v in kv.Value.GetSprinklerTiles())
                 {
-                    if (NoSprinklers(loc, v))
-                        continue;
                     var pt = new Point((int)v.X, (int)v.Y);
+                    if (!loc.isTileOnMap(pt.X, pt.Y) || NoSprinklers(loc, v))
+                        continue;
                     sprinklerScope.Add(pt);
-                    if (Tillable(loc, pt) || SprinklerClutter(loc, pt))
+                    if (Tillable(loc, pt, force) || SprinklerClutter(loc, pt, force))
                         sprinklerPool.Add(pt);
                 }
             }
@@ -2783,7 +2943,7 @@ namespace BlindWhaleFarmer
                     int sx1 = chosen.Min(p => p.X), sy1 = chosen.Min(p => p.Y);
                     int sx2 = chosen.Max(p => p.X), sy2 = chosen.Max(p => p.Y);
                     string sprNote = $"没给坐标，发现已有洒水器覆盖范围内还有 {sprinklerPool.Count} 格未开垦，只在洒水器范围内开垦{seedNote}";
-                    foreach (var s in TillAreaCore(sx1, sy1, sx2, sy2, chosen, cappedWant, sprinklerPool.Count, sprinklerMode: true))
+                    foreach (var s in TillAreaCore(sx1, sy1, sx2, sy2, chosen, cappedWant, sprinklerPool.Count, sprinklerMode: true, force: force))
                         yield return s is ActionResult { Ok: true } r ? ActionResult.Success(sprNote + "。" + StripResultPrefix(r.Message))
                             : s is ActionResult { Ok: false } f ? ActionResult.Fail(sprNote + "。" + StripResultPrefix(f.Message))
                             : s;
@@ -2808,14 +2968,14 @@ namespace BlindWhaleFarmer
             if (cabinDoor is Point door && main == null)
             {
                 // 门口还没有田：在门口附近开第一块
-                var first = FirstFieldNearDoor(loc, door, want);
+                var first = FirstFieldNearDoor(loc, door, want, force);
                 if (first is not Rectangle r)
                 {
                     yield return ActionResult.Fail($"你小屋门口 ({door.X},{door.Y}) {OwnFieldRadius} 格内找不到能开的空地（都是树、石头、建筑或者路）：给坐标 x1,y1,x2,y2 另挑地方，或者先 clear_area 清一片。要扩全农场最大的那块田就传 shared=true");
                     yield break;
                 }
                 string plan0 = $"没给坐标，你是农场工人，门口 ({door.X},{door.Y}) 附近还没有田，在门口旁边开第一块整田（{r.Width}x{r.Height}）：({r.Left},{r.Top})-({r.Right - 1},{r.Bottom - 1}){seedCapNote}。门口 {OwnFieldRadius} 格只是判断哪块算你的田、不限制田有多大，田不够再 till_area 往外扩（要扩全农场最大的田传 shared=true）";
-                foreach (var s in TillAreaCore(r.Left, r.Top, r.Right - 1, r.Bottom - 1, null, want))
+                foreach (var s in TillAreaCore(r.Left, r.Top, r.Right - 1, r.Bottom - 1, null, want, force: force))
                     yield return s is ActionResult { Ok: true } ok ? ActionResult.Success(plan0 + "。" + StripResultPrefix(ok.Message) + sprHint)
                         : s is ActionResult { Ok: false } bad ? ActionResult.Fail(plan0 + "。" + StripResultPrefix(bad.Message))
                         : s;
@@ -2824,11 +2984,11 @@ namespace BlindWhaleFarmer
             if (main == null && loc is IslandWest)
             {
                 // 姜岛农场还没有成片的田：在农舍前农田自动挑第一块可开垦空地
-                var firstIsland = FirstFieldNearDoor(loc, IslandWestDefaultSpot, want);
+                var firstIsland = FirstFieldNearDoor(loc, IslandWestDefaultSpot, want, force);
                 if (firstIsland is Rectangle ir)
                 {
                     string planIw = $"没给坐标，姜岛农舍前 ({IslandWestDefaultSpot.X},{IslandWestDefaultSpot.Y}) 附近还没有田，在农田里开第一块（{ir.Width}x{ir.Height}）：({ir.Left},{ir.Top})-({ir.Right - 1},{ir.Bottom - 1}){seedCapNote}";
-                    foreach (var s in TillAreaCore(ir.Left, ir.Top, ir.Right - 1, ir.Bottom - 1, null, want))
+                    foreach (var s in TillAreaCore(ir.Left, ir.Top, ir.Right - 1, ir.Bottom - 1, null, want, force: force))
                         yield return s is ActionResult { Ok: true } ok ? ActionResult.Success(planIw + "。" + StripResultPrefix(ok.Message) + sprHint)
                             : s is ActionResult { Ok: false } bad ? ActionResult.Fail(planIw + "。" + StripResultPrefix(bad.Message))
                             : s;
@@ -2840,7 +3000,7 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail("这里还没有成片的田，没法“挨着扩”：第一块田要给坐标 x1,y1,x2,y2（挑离家、出货箱近，方方正正的空地）" + sprHint);
                 yield break;
             }
-            var best = BestExpansion(loc, main, want);
+            var best = BestExpansion(loc, main, want, force);
             if (best.n == 0)
             {
                 yield return ActionResult.Fail($"最大的田 {main.Describe()}，四周都是树、大树桩大石头或者不能开垦的地面，没法挨着扩：给坐标另挑地方开一块");
@@ -2851,7 +3011,7 @@ namespace BlindWhaleFarmer
             string plan = $"没给坐标，以{anchorName} ({mb.Left},{mb.Top})-({mb.Right - 1},{mb.Bottom - 1})（{main.Tiles.Count} 格耕地）为锚点，"
                 + $"往{best.side}扩 {(best.side is "上" or "下" ? best.r.Height + " 行" : best.r.Width + " 列")}，"
                 + $"区域 ({best.r.Left},{best.r.Top})-({best.r.Right - 1},{best.r.Bottom - 1})，能开约 {best.n} 格（要的是 {want} 格）{seedCapNote}";
-            foreach (var s in TillAreaCore(best.r.Left, best.r.Top, best.r.Right - 1, best.r.Bottom - 1, null, want))
+            foreach (var s in TillAreaCore(best.r.Left, best.r.Top, best.r.Right - 1, best.r.Bottom - 1, null, want, force: force))
                 yield return s is ActionResult { Ok: true } r ? ActionResult.Success(plan + "。" + StripResultPrefix(r.Message) + sprHint)
                     : s is ActionResult { Ok: false } f ? ActionResult.Fail(plan + "。" + StripResultPrefix(f.Message))
                     : s;
@@ -2859,7 +3019,7 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> TillArea(int x1, int y1, int x2, int y2) => TillAreaCore(x1, y1, x2, y2);
 
-        private IEnumerable<object> TillAreaCore(int x1, int y1, int x2, int y2, HashSet<Point> allowed = null, int maxBatch = 80, int? totalOverride = null, bool sprinklerMode = false)
+        private IEnumerable<object> TillAreaCore(int x1, int y1, int x2, int y2, HashSet<Point> allowed = null, int maxBatch = 80, int? totalOverride = null, bool sprinklerMode = false, bool force = false)
         {
             int hoe = Util.FindTool<Hoe>();
             if (hoe < 0)
@@ -2876,17 +3036,27 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var rectAll = RectTiles(cx1, cy1, cx2, cy2, 20000);
-            var scopeTiles = allowed == null ? rectAll : rectAll.Where(allowed.Contains).ToList();
-            var scopeSet = new HashSet<Point>(scopeTiles);
+            var requested = allowed == null ? rectAll : rectAll.Where(allowed.Contains).ToList();
+            var scopeTiles = requested.Where(p => TillSiteAllowed(loc, p, force)).ToList();
+            var scopeSet = scopeTiles.ToHashSet();
+            int rejected = requested.Count(p => !scopeSet.Contains(p) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null);
+            string skipNote = rejected > 0 ? $"跳过 {rejected} 格能锄但不能种庄稼的地（姜岛西侧的沙滩和丛林）。" : "";
+            if (scopeTiles.Count == 0)
+            {
+                yield return ActionResult.Fail(rejected > 0 ? skipNote + ForceHint
+                    : "区域内没有可以开垦的空地：" + WhyNotTillable(loc, requested, force));
+                yield break;
+            }
             var coveredPts = SprinklerCovered(loc).Select(v => new Point((int)v.X, (int)v.Y)).ToHashSet();
-            bool HasClearableClutter(Point p) => (sprinklerMode || coveredPts.Contains(p)) ? SprinklerClutter(loc, p) : FieldClutter(loc, p);
+            bool HasClearableClutter(Point p) => (sprinklerMode || coveredPts.Contains(p))
+                ? SprinklerClutter(loc, p, force) : FieldClutter(loc, p, force);
 
             // 先把区域里的杂草、长草、小石头、树枝清掉（洒水器覆盖范围内严格按杂草/草→镰刀、小石头→镐、树枝→斧，不动树桩/大石头/作物/果树/玩家物件）
             string clearNote = null;
             if (scopeTiles.Any(HasClearableClutter))
             {
                 ActionResult cleared = null;
-                foreach (var s in ClearArea(cx1, cy1, cx2, cy2, includeTrees: false, wholeMap: false, onlyTiles: allowed, sprinklerTiles: coveredPts, sprinklerOnly: sprinklerMode, strictSprinklerRules: true))
+                foreach (var s in ClearArea(cx1, cy1, cx2, cy2, includeTrees: false, wholeMap: false, onlyTiles: scopeSet, sprinklerTiles: coveredPts, sprinklerOnly: sprinklerMode, strictSprinklerRules: true))
                 {
                     if (s is ActionResult r)
                         cleared = r;
@@ -2913,10 +3083,10 @@ namespace BlindWhaleFarmer
             }
             bool IsTilled(Point t) => loc.terrainFeatures.TryGetValue(new Vector2(t.X, t.Y), out var f) && f is HoeDirt;
             var beforeTilled = scopeTiles.Where(IsTilled).ToHashSet();
-            var allTillable = scopeTiles.Where(p => Tillable(loc, p)).ToList();
+            var allTillable = scopeTiles.Where(p => Tillable(loc, p, force)).ToList();
             if (allTillable.Count == 0)
             {
-                yield return ActionResult.Fail(clearNote + "区域内没有可以开垦的空地：" + WhyNotTillable(loc, cx1, cy1, cx2, cy2));
+                yield return ActionResult.Fail(skipNote + clearNote + "区域内没有可以开垦的空地：" + WhyNotTillable(loc, scopeTiles, force));
                 yield break;
             }
             int cap = Math.Clamp(maxBatch, 1, 80);
@@ -2925,9 +3095,10 @@ namespace BlindWhaleFarmer
             string err = null;
             var o = new Outcome();
             // 蓄力时会多锄到的格子：能开垦、却不在这次要开垦的范围里的空地，不能碰
-            bool WouldTillOutside(Point t) => !scopeSet.Contains(t) && !IsTilled(t)
+            bool WouldTillOutside(Point t) => !scopeSet.Contains(t) && loc.isTileOnMap(t.X, t.Y) && !IsTilled(t)
                 && loc.doesTileHaveProperty(t.X, t.Y, "Diggable", "Back") != null
-                && !loc.Objects.ContainsKey(new Vector2(t.X, t.Y)) && !loc.terrainFeatures.ContainsKey(new Vector2(t.X, t.Y));
+                && (!TillSiteAllowed(loc, t, force)
+                    || !loc.Objects.ContainsKey(new Vector2(t.X, t.Y)) && !loc.terrainFeatures.ContainsKey(new Vector2(t.X, t.Y)));
             int charged = 0;
             foreach (var p in tiles)
             {
@@ -2944,7 +3115,7 @@ namespace BlindWhaleFarmer
                 }
                 // 升级过的锄头蓄力，一次开一排或一片
                 int power = Player.Items[hoe] is Hoe h && h.UpgradeLevel > 0
-                    ? BestToolPower(h, p, t => scopeSet.Contains(t) && !IsTilled(t) && Tillable(loc, t), WouldTillOutside, 4) : 0;
+                    ? BestToolPower(h, p, t => scopeSet.Contains(t) && !IsTilled(t) && Tillable(loc, t, force), WouldTillOutside, 4) : 0;
                 if (power > 0)
                     charged++;
                 foreach (var s in UseToolOnce(hoe, p, o, power))
@@ -2957,7 +3128,7 @@ namespace BlindWhaleFarmer
             }
             var tilledNow = scopeTiles.Where(p => IsTilled(p) && !beforeTilled.Contains(p)).ToList();
             int opened = tilledNow.Count;
-            var remTillable = scopeTiles.Where(p => Tillable(loc, p)).ToList();
+            var remTillable = scopeTiles.Where(p => Tillable(loc, p, force)).ToList();
             int remClutter = scopeTiles.Count(HasClearableClutter);
             int remaining = remTillable.Count + remClutter;
             if (totalOverride is int extraTotal)
@@ -2967,14 +3138,14 @@ namespace BlindWhaleFarmer
             string remNote = remaining > 0 && remTillable.Count > 0
                 ? $"（剩余未开范围 ({remTillable.Min(t => t.X)},{remTillable.Min(t => t.Y)})-({remTillable.Max(t => t.X)},{remTillable.Max(t => t.Y)})）"
                 : "";
-            string msg = clearNote + $"开垦了 {opened} 格，还差 {remaining} 格{remNote}{range}{(charged > 0 ? $"（蓄力 {charged} 次）" : "")}，剩余体力 {(int)Player.Stamina}";
+            string msg = skipNote + clearNote + $"开垦了 {opened} 格，还差 {remaining} 格{remNote}{range}{(charged > 0 ? $"（蓄力 {charged} 次）" : "")}，剩余体力 {(int)Player.Stamina}";
             int deadInRect = scopeTiles.Count(p => loc.terrainFeatures.TryGetValue(new Vector2(p.X, p.Y), out var dtf) && dtf is HoeDirt dhd && dhd.crop != null && dhd.crop.dead.Value);
             if (deadInRect > 0)
                 msg += $"；区域内另有 {deadInRect} 格枯死作物，先用 clear_area 清掉即可直接 plant_seeds";
             // 区域里还有永久挡住没法锄上的格子（树、大树桩、大石头、走不到的）：说清楚在哪、为什么，免得 AI 以为整块都开好了
             var holes = scopeTiles
                 .Where(p => loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && !IsTilled(p)
-                    && !Tillable(loc, p) && !FieldClutter(loc, p)
+                    && !Tillable(loc, p, force) && !FieldClutter(loc, p, force)
                     // 洒水器、稻草人、箱子、小路、果树是故意放的，不算洞
                     && Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch is not ('X' or '&' or '_' or 'F'))
                 .Select(p => (p, what: HoleName(loc, p))).ToList();
@@ -3030,9 +3201,11 @@ namespace BlindWhaleFarmer
             return (order, otherCrop, scattered);
         }
 
-        internal static string FormatPlantSummary(int done, string seedName, int seedsLeft, IReadOnlyList<Point> emptyLeft, int plantedOtherCrop, int plantedScattered, int deadCount)
+        internal static string FormatPlantSummary(int done, string seedName, int seedsLeft, IReadOnlyList<Point> emptyLeft,
+            int plantedOtherCrop, int plantedScattered, int deadCount, bool fertilizing)
         {
-            string msg = $"种下了 {done} 格 {seedName}，剩余种子 {seedsLeft} 颗，剩余空耕地 {emptyLeft.Count} 格";
+            string msg = fertilizing ? $"施肥了 {done} 格（{seedName}），剩余肥料 {seedsLeft} 份，剩余可施肥空耕地 {emptyLeft.Count} 格"
+                : $"种下了 {done} 格 {seedName}，剩余种子 {seedsLeft} 颗，剩余空耕地 {emptyLeft.Count} 格";
             if (emptyLeft.Count > 0)
             {
                 int rx1 = emptyLeft.Min(p => p.X), ry1 = emptyLeft.Min(p => p.Y);
@@ -3051,42 +3224,73 @@ namespace BlindWhaleFarmer
             return msg;
         }
 
+        internal static bool CanPlantSeedCandidate(GameLocation loc, HoeDirt soil, string itemId)
+        {
+            if (soil.crop != null)
+                return false;
+            string resolved = Crop.ResolveSeedId(itemId, loc);
+            if (!Crop.TryGetData(resolved, out var data) || data.Seasons is not { Count: > 0 })
+                return false;
+            if (!loc.IsOutdoors || loc.SeedsIgnoreSeasonsHere() || data.Seasons.Contains(loc.GetSeason()))
+                return true;
+            return resolved is "309" or "310" or "311";
+        }
+
+        internal static List<Point> FindPlantableTiles(GameLocation loc, string itemId, bool fertilizing,
+            Func<Vector2, bool> inScope, out string rejection)
+        {
+            var tiles = new List<Point>();
+            rejection = null;
+            foreach (var (v, feature) in loc.terrainFeatures.Pairs)
+            {
+                if (feature is not HoeDirt { crop: null } soil || loc.Objects.ContainsKey(v) || !inScope(v))
+                    continue;
+                var tile = new Point((int)v.X, (int)v.Y);
+                if (!loc.isTileOnMap(tile.X, tile.Y))
+                    continue;
+                string problem = SoilPlantingProblem(loc, tile, soil, itemId, fertilizing);
+                if (problem != null)
+                {
+                    rejection = $"({tile.X},{tile.Y}) {problem}";
+                    continue;
+                }
+                if (!fertilizing && !CanPlantSeedCandidate(loc, soil, itemId))
+                {
+                    rejection ??= $"({tile.X},{tile.Y}) 这格不能种这种种子（请确认是当季作物种子）";
+                    continue;
+                }
+                tiles.Add(tile);
+            }
+            return tiles;
+        }
+
         public IEnumerable<object> PlantSeeds(string seedSpec, int? x1, int? y1, int? x2, int? y2, int max, bool shared = false)
         {
-            int idx = Util.FindItemIndex(seedSpec, i => i is SObject);
+            int idx = Util.FindItemIndex(seedSpec, IsSeedLike);
             if (idx < 0)
             {
-                yield return ActionResult.Fail($"背包里没有“{seedSpec}”" + Util.NotFoundHint(seedSpec, i => i is SObject));
+                yield return ActionResult.Fail($"背包里没有种子或肥料“{seedSpec}”" + Util.NotFoundHint(seedSpec, IsSeedLike));
                 yield break;
             }
-            var seed = Player.Items[idx];
+            var seed = (SObject)Player.Items[idx];
             string seedName = seed.DisplayName;
             string seedId = seed.ItemId;
             string seedQid = seed.QualifiedItemId;
             bool isSeed = seed.Category == SObject.SeedsCategory;
+            bool fertilizing = !isSeed;
+            string placementId = SoilPlacementId(seed);
             var loc = Loc;
+            int MaterialsLeft() => Player.Items.Where(it => it != null && it.QualifiedItemId == seedQid).Sum(it => it.Stack);
             bool InRect(Vector2 v) => !x1.HasValue || (v.X >= Math.Min(x1.Value, x2 ?? x1.Value) && v.X <= Math.Max(x1.Value, x2 ?? x1.Value)
                                                        && v.Y >= Math.Min(y1 ?? 0, y2 ?? y1 ?? 0) && v.Y <= Math.Max(y1 ?? 0, y2 ?? y1 ?? 0));
-            List<Point> FindPlantableTiles() => loc.terrainFeatures.Pairs
-                .Where(p => p.Value is HoeDirt hd && hd.crop == null && !loc.Objects.ContainsKey(p.Key) && InRect(p.Key))
-                .Where(p => !isSeed || ((HoeDirt)p.Value).canPlantThisSeedHere(seedId))
-                .Select(p => new Point((int)p.Key.X, (int)p.Key.Y))
-                .ToList();
-
-            var tiles = FindPlantableTiles();
+            var tiles = FindPlantableTiles(loc, placementId, fertilizing, InRect, out string rejection);
             int deadInScope = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop != null && hd.crop.dead.Value);
             if (tiles.Count == 0)
             {
-                if (deadInScope > 0)
-                    yield return ActionResult.Fail($"没有可播种的空耕地，区域内有 {deadInScope} 格被枯死作物占着：先用 clear_area 清除枯死作物，再调用 plant_seeds");
-                else
-                {
-                    int rawEmpty = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop == null && !loc.Objects.ContainsKey(p.Key));
-                    if (rawEmpty > 0 && isSeed)
-                        yield return ActionResult.Fail($"有 {rawEmpty} 格空耕地，但 {seedName} 不能种在这里（可能不对当前季节，或地面已有冲突的肥料）");
-                    else
-                        yield return ActionResult.Fail("没有可以播种的空耕地（先用 till_area 开垦；注意种子要当季）");
-                }
+                string summary = FormatPlantSummary(0, seedName, MaterialsLeft(), tiles, 0, 0, deadInScope, fertilizing);
+                string reason = rejection ?? (deadInScope > 0 ? "可用空耕地为 0 格"
+                    : "没有可用的空耕地（先用 till_area 开垦）");
+                yield return ActionResult.Fail(summary + "；" + reason);
                 yield break;
             }
             if (ReservedChecker()(seed) == PlayerReserved)
@@ -3159,7 +3363,7 @@ namespace BlindWhaleFarmer
                     }
                     if (nextIdx < 0)
                     {
-                        err = "种子用完了";
+                        err = fertilizing ? "肥料用完了" : "种子用完了";
                         break;
                     }
                     idx = nextIdx;
@@ -3173,8 +3377,22 @@ namespace BlindWhaleFarmer
                         break;
                     continue;
                 }
+                if (Loc != loc || Player.Items[idx] is not SObject item || item.QualifiedItemId != seedQid
+                    || item.Stack <= 0 || ReservedChecker()(item) == PlayerReserved)
+                {
+                    err = "到场后地图或背包发生变化，无法继续播种或施肥";
+                    break;
+                }
+                if (!fertilizing && loc.terrainFeatures.TryGetValue(p.ToVector2(), out var tf) && tf is HoeDirt soilNow
+                    && !soilNow.canPlantThisSeedHere(placementId))
+                {
+                    err = $"({p.X},{p.Y}) 这格不能种这种种子（请确认是当季作物种子，棚架下没有站人）";
+                    continue;
+                }
                 Player.CurrentToolIndex = idx;
-                if (Utility.tryToPlaceItem(loc, (SObject)Player.Items[idx], p.X * 64 + 32, p.Y * 64 + 32))
+                string problem = TryPlaceOnSoil(loc, p, placementId, fertilizing,
+                    () => Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32));
+                if (problem == null)
                 {
                     done++;
                     if (otherCropSet != null && otherCropSet.Contains(p))
@@ -3183,12 +3401,12 @@ namespace BlindWhaleFarmer
                         plantedScattered++;
                 }
                 else
-                    err = $"({p.X},{p.Y}) 种不下去（可能不是当季种子）";
+                    err = $"({p.X},{p.Y}) {problem}";
                 foreach (var s in WaitTicks(4))
                     yield return s;
             }
-            int seedsLeft = Player.Items.Where(it => it != null && it.QualifiedItemId == seedQid).Sum(it => it.Stack);
-            var emptyLeft = FindPlantableTiles();
+            int seedsLeft = MaterialsLeft();
+            var emptyLeft = FindPlantableTiles(loc, placementId, fertilizing, InRect, out _);
             if (!x1.HasValue && isSeed && !shared && loc is Farm && MyCabinDoor() is Point farmDoor)
             {
                 var ownTiles = Fields(loc).Where(f => FieldDistance(f, farmDoor) <= OwnFieldRadius).SelectMany(f => f.Tiles).ToHashSet();
@@ -3202,14 +3420,14 @@ namespace BlindWhaleFarmer
                 emptyLeft = inSprLeft;
             }
             int deadNow = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop != null && hd.crop.dead.Value);
-            string msg = FormatPlantSummary(done, seedName, seedsLeft, emptyLeft, plantedOtherCrop, plantedScattered, deadNow);
+            string msg = FormatPlantSummary(done, seedName, seedsLeft, emptyLeft, plantedOtherCrop, plantedScattered, deadNow, fertilizing);
             if (outsideEmptyLeft > 0)
                 msg += $"（另有 {outsideEmptyLeft} 格空耕地在洒水器范围外已忽略）";
             if (isSeed && coveredPts.Count == 0 && done > 0)
                 msg += NoSprinklerHint(loc);
             // 新种下的当天也要浇水才算长了一天：AI 常常早上浇完一轮、下午买了种子种下就不管了
             int thirsty = loc.terrainFeatures.Pairs.Count(p => p.Value is HoeDirt hd && Observer.NeedsWater(hd));
-            if (done > 0 && thirsty > 0)
+            if (isSeed && done > 0 && thirsty > 0)
                 msg += $"。这里有 {thirsty} 株没浇水（包括刚种的），今天浇了才算长一天：water_crops";
             if (done == 0 && err == null)
                 err = "没有能种的耕地" + (loc is Farm && SuggestFieldExpansion(loc) is string ext ? "，" + ext : "");

@@ -180,5 +180,15 @@ partial class Program
             "农场和温室即使暂时没机器也照常扫描");
         Check(!ScanDirect(true, false, false, true, false, 1, true) && !ScanDirect(false, true, false, true, false, 1, true),
             "临时地图和后台 WarpRoom 不参与机器扫描");
+
+        // ── 6. use_item 识别回程魔杖（Wand） ──
+        var isUsable = tActions.GetMethod("IsUsable", Any);
+        Check((bool)isUsable.Invoke(null, new object[] { new StardewValley.Tools.Wand() }),
+            "IsUsable 识别回程魔杖（Wand）");
+        Check(!(bool)isUsable.Invoke(null, new object[] { new StardewValley.Tools.Pickaxe() }),
+            "IsUsable 不把普通工具（十字镐）当作可直接 use_item 的物品");
+        var useItemSchema = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "use_item");
+        string useItemDesc = useItemSchema?["function"]?["description"]?.GetValue<string>() ?? "";
+        Check(useItemDesc.Contains("回程魔杖"), "use_item 工具说明包含回程魔杖");
     }
 }

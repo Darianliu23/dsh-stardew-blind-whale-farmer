@@ -447,7 +447,7 @@ namespace BlindWhaleFarmer
                     || sprinkler != "none" && NoSprinklers(loc, p.ToVector2()))
                     continue;
                 string surface = FieldSurface(loc, p);
-                if (surface is "crop" or "blocked" || !loc.CanPlantSeedsHere(seed ?? "472", p.X, p.Y, false, out _))
+                if (surface is "crop" or "blocked" || CropPlantingLocationProblem(loc, seed ?? "472", p) != null)
                     continue;
                 usable.Add(p);
                 walk.Add(p);
@@ -668,6 +668,12 @@ namespace BlindWhaleFarmer
         private IEnumerable<object> WorkFieldTile(GameLocation loc, FieldPlan plan, FieldJob job, Outcome result)
         {
             Point p = job.Tile;
+            if (job.Task is "clear" or "hoe" or "seed" && plan.Plants.Contains(p)
+                && CropPlantingLocationProblem(loc, plan.Seed ?? "472", p) is string denied)
+            {
+                result.Fail(denied);
+                yield break;
+            }
             var stands = Pathfinder.AdjacentStandTiles(loc, p).Where(t => !Pathfinder.IsTouchWarp(loc, t.X, t.Y)).ToList();
             // 放设备、种棚架时从永久可走的一侧操作，最后一颗种子也不会把自己关在田中间。
             if (job.Task is "sprinkler" or "crow" || job.Task == "seed" && plan.Raised)
@@ -746,8 +752,7 @@ namespace BlindWhaleFarmer
                     if (reason == null && job.Task == "seed")
                     {
                         var dirt = (HoeDirt)loc.terrainFeatures[p.ToVector2()];
-                        if (!Crop.IsInSeason(loc, plan.Seed) || !loc.CanPlantSeedsHere(plan.Seed, p.X, p.Y, false, out _)
-                            || !dirt.canPlantThisSeedHere(plan.Seed) || SeedWontRipen(item, loc, out _, out _))
+                        if (!Crop.IsInSeason(loc, plan.Seed) || !dirt.canPlantThisSeedHere(plan.Seed) || SeedWontRipen(item, loc, out _, out _))
                             reason = "此处或本季不适合播种，或季末前来不及成熟";
                     }
                     if (reason != null)
@@ -756,7 +761,18 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                     Player.CurrentToolIndex = Player.Items.IndexOf(item);
-                    Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32);
+                    if (job.Task == "seed")
+                    {
+                        string problem = TryPlaceOnSoil(loc, p, item.ItemId, fertilizing: false,
+                            () => Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32));
+                        if (problem != null)
+                        {
+                            result.Fail(problem);
+                            yield break;
+                        }
+                    }
+                    else
+                        Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32);
                 }
                 foreach (var tick in WaitTicks(12))
                     yield return tick;

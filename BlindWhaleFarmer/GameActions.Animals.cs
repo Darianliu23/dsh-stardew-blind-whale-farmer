@@ -18,7 +18,7 @@ namespace BlindWhaleFarmer
     internal sealed partial class GameActions
     {
         /// <summary>农场上（以及模组额外可建建筑的农场地图上）所有住着动物的建筑。</summary>
-        public static List<(Building building, AnimalHouse house)> AnimalBuildings()
+        public static List<(Building building, AnimalHouse house)> AnimalBuildings(bool includeEmpty = false)
         {
             var list = new List<(Building, AnimalHouse)>();
             var seen = new HashSet<AnimalHouse>();
@@ -30,7 +30,7 @@ namespace BlindWhaleFarmer
                 {
                     if (b.isUnderConstruction() || b.GetIndoors() is not AnimalHouse house)
                         continue;
-                    if (house.animalsThatLiveHere.Count > 0 && seen.Add(house))
+                    if ((includeEmpty || house.animalsThatLiveHere.Count > 0) && seen.Add(house))
                         list.Add((b, house));
                 }
                 return true;
