@@ -1215,7 +1215,10 @@ namespace BlindWhaleFarmer
                 }
                 if (route == null || route.Count == 0)
                 {
-                    o.Fail(blockedWhy != null ? $"{blockedWhy}；试过的其他路线也走不通" : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线");
+                    if (Exits.BugLandBlockedReason(targetName, Player.mailReceived.Contains("krobusUnseal"), Player.hasQuest("28"), Player.hasRustyKey) is string sealReason)
+                        o.Fail(sealReason);
+                    else
+                        o.Fail(blockedWhy != null ? $"{blockedWhy}；试过的其他路线也走不通" : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线");
                     yield break;
                 }
                 // 如果规划的路线要从 Forest 进 Woods，且该出口附近有大原木（602）挡着：
@@ -1524,7 +1527,14 @@ namespace BlindWhaleFarmer
                     foreach (var s in Dismount())
                         yield return s;
                     Face(e.Tile);
-                    Loc.checkAction(new xLocation(e.Tile.X, e.Tile.Y), Game1.viewport, Player);
+                    bool hadOpenedSewer = Player.mailReceived.Contains("OpenedSewer");
+                    TriggerDoorExit(Loc, e);
+                    if (IsFirstTimeSewerUnlock(e.Kind, e.Target, hadOpenedSewer, Player.mailReceived.Contains("OpenedSewer")))
+                    {
+                        if (Game1.activeClickableMenu is DialogueBox sewerDb)
+                            sewerDb.closeDialogue();
+                        TriggerDoorExit(Loc, e);
+                    }
                     break;
                 }
                 case ExitKind.BuildingDoor:
@@ -1659,6 +1669,40 @@ namespace BlindWhaleFarmer
                 }
             }
             o.Fail($"没能进入 {e.Target}（门可能锁着或者还没开门）");
+        }
+
+        /// <summary>
+        /// 是否直接走 GameLocation.performAction 触发门类出口，绕开 GameLocation.checkAction 里对门正南格 (x, y+1)
+        /// 上 NPC/马 的优先拦截（骑马到门口下马后马正好停在 (x, y+1)，checkAction 会触发 horse.checkAction 重新上马，
+        /// 导致永远进不去铁匠铺/杂货店等门，且失败后再次下马留在门口形成死循环）。
+        /// 法师塔未解锁（Forest.checkAction 拦截 901 号瓦片）与废墟 Joja 门（Town.checkAction 拦截 2000-2033）保留走 checkAction。
+        /// </summary>
+        internal static bool ShouldUsePerformActionForDoor(string action, bool isLockedWizardTower, bool isDestroyedJojaDoor)
+            => !string.IsNullOrEmpty(action) && !isLockedWizardTower && !isDestroyedJojaDoor;
+
+        /// <summary>
+        /// 第一次用生锈的钥匙开下水道井盖时（GameLocation.performAction 的 EnterSewer），
+        /// 原版只弹提示框并加上 OpenedSewer 邮件、不传送；第二次触发才进入下水道。
+        /// </summary>
+        internal static bool IsFirstTimeSewerUnlock(ExitKind kind, string target, bool hadOpenedSewerBefore, bool hasOpenedSewerAfter)
+            => kind == ExitKind.Door
+               && string.Equals(target, "Sewer", StringComparison.OrdinalIgnoreCase)
+               && !hadOpenedSewerBefore
+               && hasOpenedSewerAfter;
+
+        private static void TriggerDoorExit(GameLocation loc, Exit e)
+        {
+            var tile = new xLocation(e.Tile.X, e.Tile.Y);
+            string action = loc.doesTileHaveProperty(e.Tile.X, e.Tile.Y, "Action", "Buildings");
+            bool isLockedWizardTower = loc is Forest forest
+                && forest.getTileIndexAt(tile, "Buildings", "outdoors") == 901
+                && !Forest.isWizardHouseUnlocked();
+            bool isDestroyedJojaDoor = loc is Town town
+                && town.getTileIndexAt(tile, "Buildings", "Town") is 2000 or 2001 or 2032 or 2033;
+            if (ShouldUsePerformActionForDoor(action, isLockedWizardTower, isDestroyedJojaDoor))
+                loc.performAction(action, Player, tile);
+            else
+                loc.checkAction(tile, Game1.viewport, Player);
         }
 
         // ───────────────────────── 工具和交互 ─────────────────────────

@@ -106,6 +106,7 @@ namespace BlindWhaleFarmer
                         continue;
                 }
                 if (w.npcOnly.Value || ModSupport.IsWarpRoom(target)
+                    || !IsSewerToBugLandUnlocked(loc.Name, target, Game1.player.mailReceived.Contains("krobusUnseal"))
                     || (!StardewValley.Locations.VolcanoDungeon.IsGeneratedLevel(target) && Game1.getLocationFromName(target) == null))
                     continue;
                 list.Add(new Exit { Kind = ExitKind.Warp, Tile = new Point(w.X, w.Y), Target = target, TargetTile = new Point(w.TargetX, w.TargetY) });
@@ -114,12 +115,14 @@ namespace BlindWhaleFarmer
             // 去沙漠的巴士要等金库收集包（或 Joja 的巴士项目）完成、巴士修好以后才有
             // 威利的后屋（船坞）要收到威利的邀请信才进得去；去姜岛的船要修好才开
             // 下水道入口（Town / SVE 蓝月葡萄园的 EnterSewer）需要生锈的钥匙
+            // 下水道去虫穴（BugLand）的出口需要科罗布斯解封（krobusUnseal）
             list.AddRange(GetTileExits(loc).Where(e =>
                 (e.Kind != ExitKind.Bus || e.Target != "Desert" || BusRepaired)
                 && (e.Target != "BoatTunnel" || e.Kind != ExitKind.Door || Game1.player.mailReceived.Contains("willyBackRoomInvitation"))
                 && (e.Kind != ExitKind.Bus || e.Target != "IslandSouth" || BoatRepaired)
                 && (e.Target != "QiNutRoom" || StardewValley.Locations.IslandWest.IsQiWalnutRoomDoorUnlocked(out _))
                 && (e.Target != "Sewer" || e.Kind != ExitKind.Door || Game1.player.hasRustyKey)
+                && IsSewerToBugLandUnlocked(loc.Name, e.Target, Game1.player.mailReceived.Contains("krobusUnseal"))
                 && (e.Kind != ExitKind.Minecart || MinecartUsable(loc, e))));
 
             foreach (var b in loc.buildings)
@@ -208,6 +211,24 @@ namespace BlindWhaleFarmer
 
         /// <summary>这个“巴士”类出口其实是威利的船（去姜岛、从姜岛回来）。</summary>
         public static bool IsBoat(Exit e) => e.Kind == ExitKind.Bus && e.Target is "IslandSouth" or "BoatTunnel";
+
+        /// <summary>下水道去突变虫穴（BugLand）的路被科罗布斯的魔法封印挡着，拿到 krobusUnseal 邮件后才通（GameLocation.cs MagicalSeal）。</summary>
+        internal static bool IsSewerToBugLandUnlocked(string fromName, string targetName, bool krobusUnseal) =>
+            !(string.Equals(fromName, "Sewer", StringComparison.OrdinalIgnoreCase)
+              && string.Equals(targetName, "BugLand", StringComparison.OrdinalIgnoreCase)
+              && !krobusUnseal);
+
+        /// <summary>目标为 BugLand 且尚未解除科罗布斯魔法封印时，给出明确原因与下一步；否则返回 null。</summary>
+        internal static string BugLandBlockedReason(string targetName, bool krobusUnseal, bool hasQuest28, bool hasRustyKey)
+        {
+            if (!string.Equals(targetName, "BugLand", StringComparison.OrdinalIgnoreCase) || krobusUnseal)
+                return null;
+            if (!hasRustyKey)
+                return "下水道去虫穴（BugLand）的路被科罗布斯封住了：需要先拿到生锈的钥匙（博物馆捐 60 件）进 Sewer，接到暗黑护身符任务后找科罗布斯说话（第一次是打招呼，要再说一次）才能解封";
+            if (hasQuest28)
+                return "下水道去虫穴（BugLand）的路被科罗布斯封住了：先去 Sewer 找科罗布斯说话解封（第一次见面是打招呼，要再说一次）";
+            return "下水道去虫穴（BugLand）的路被科罗布斯封住了：接到暗黑护身符任务后去 Sewer 找科罗布斯说话（第一次是打招呼，要再说一次）";
+        }
 
         private static List<Exit> GetTileExits(GameLocation loc)
         {

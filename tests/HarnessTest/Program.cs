@@ -65,6 +65,8 @@ partial class Program
         TestGiftInfoReverse(tActions, schema, readOnly);
         TestSveCompat(asm);
         TestVolcanoTravel(asm);
+        TestDoorExitTrigger(tActions);
+        TestDarkTalismanQuestLine(asm, tActions);
 
         var exec = tTools.GetMethod("Execute");
         string r1 = await (Task<string>)exec.Invoke(tools, new object[] { "update_notes", "{\"notes\":\"种防风草\"}" });
@@ -584,5 +586,24 @@ partial class Program
         stop.Cancel();
         await pump;
         ((IDisposable)server).Dispose();
+    }
+
+    static void TestDoorExitTrigger(Type tActions)
+    {
+        var m = tActions.GetMethod("ShouldUsePerformActionForDoor", BindingFlags.NonPublic | BindingFlags.Static);
+        Check(m != null, "GameActions.ShouldUsePerformActionForDoor 存在");
+        bool Call(string action, bool lockedWizard, bool destroyedJoja)
+            => (bool)m.Invoke(null, new object[] { action, lockedWizard, destroyedJoja });
+
+        Check(Call("LockedDoorWarp 5 19 Blacksmith 900 1600", false, false),
+            "铁匠铺门直接走 performAction（不被门口停着的马/NPC 抢走 checkAction）");
+        Check(Call("LockedDoorWarp 6 29 SeedShop 900 2100", false, false),
+            "皮埃尔杂货店门直接走 performAction");
+        Check(!Call(null, false, false) && !Call("", false, false),
+            "无 Action 属性的门（如齐先生核桃房）回退 checkAction");
+        Check(!Call("Warp 8 24 WizardHouse", true, false),
+            "未解锁的法师塔门保留走 Forest.checkAction");
+        Check(!Call("LockedDoorWarp 13 29 JojaMart 900 2300", false, true),
+            "废墟 Joja 门保留走 Town.checkAction");
     }
 }

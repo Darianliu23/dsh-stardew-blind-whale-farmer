@@ -194,6 +194,8 @@ namespace BlindWhaleFarmer
                     sb.AppendLine(giftHint);
                 if (GameActions.UnreadItemsHint() is string unread)
                     sb.AppendLine(unread);
+                if (WitchStatueHint(player) is string witchStatue)
+                    sb.AppendLine(witchStatue);
                 if (GameActions.IslandHint() is string island)
                     sb.AppendLine(island);
                 if (GameActions.AffordableParrotsHint() is string parrots)
@@ -641,6 +643,38 @@ namespace BlindWhaleFarmer
         /// <summary>“你的小屋：农场 (74,44)，门口 (76,47)；你的田算门口 10 格内……”。只给联机时的农场工人。</summary>
         internal static string CabinLine(int x, int y, Point door, int radius) =>
             $"你的小屋：农场 ({x},{y})（左上角），门口 ({door.X},{door.Y})。联机时你的田算门口 {radius} 格以内：till_area、plant_seeds 不给坐标就开在、种在这一片，不碰主机和别人的田（要用全农场的田传 shared=true）";
+
+        /// <summary>有暗黑护身符且铁路女巫雕像还在时的提示。纯逻辑，便于单测。</summary>
+        internal static string FormatWitchStatueHint(bool hasDarkTalisman, bool statueGone, Point? statueTile)
+        {
+            if (!hasDarkTalisman || statueGone || statueTile is not Point p)
+                return null;
+            return $"女巫雕像：带着暗黑护身符去 Railroad ({p.X},{p.Y}) 用 interact 解除封印";
+        }
+
+        private static Point? FindWitchStatueTile(Railroad railroad)
+        {
+            if (railroad?.Map == null)
+                return null;
+            int w = Pathfinder.MapWidth(railroad), h = Pathfinder.MapHeight(railroad);
+            for (int x = 0; x < w; x++)
+                for (int y = 0; y < h; y++)
+                    if (railroad.getTileIndexAt(x, y, "Buildings", "untitled tile sheet") == 287)
+                        return new Point(x, y);
+            return null;
+        }
+
+        private static string WitchStatueHint(Farmer player)
+        {
+            if (player == null || !player.hasDarkTalisman)
+                return null;
+            if (Game1.MasterPlayer?.mailReceived.Contains("witchStatueGone") == true
+                || player.mailReceived.Contains("witchStatueGone"))
+                return null;
+            if (Game1.getLocationFromName("Railroad") is not Railroad railroad || railroad.witchStatueGone.Value)
+                return null;
+            return FormatWitchStatueHint(hasDarkTalisman: true, statueGone: false, FindWitchStatueTile(railroad));
+        }
 
         /// <summary>旅行货车（猪车）的可见提示：周五/周日在森林营业至 20:00。纯逻辑，便于单测。</summary>
         internal static string FormatTravelingCartHint(bool isCartDay, int timeOfDay, bool inForest, Point counterTile)
