@@ -31,6 +31,22 @@ namespace BlindWhaleFarmer
             return found.Count == 0 ? null : string.Join("、", found);
         }
 
+        /// <summary>统计所有玩家箱子里满足条件的物品总数。</summary>
+        internal static int CountInChests(Func<Item, bool> match)
+        {
+            int total = 0;
+            StardewValley.Utility.ForEachLocation(loc =>
+            {
+                foreach (var p in loc.objects.Pairs)
+                    if (p.Value is StardewValley.Objects.Chest c && c.playerChest.Value && !GameActions.IsOffMapChest(loc, p.Key, c))
+                        foreach (var i in c.GetItemsForPlayer())
+                            if (i != null && match(i))
+                                total += i.Stack;
+                return true;
+            });
+            return total;
+        }
+
         public static string Season => SeasonName(Game1.currentSeason);
 
         public static string SeasonName(string season) => season?.ToLowerInvariant() switch

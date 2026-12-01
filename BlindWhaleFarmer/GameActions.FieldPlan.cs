@@ -481,7 +481,8 @@ namespace BlindWhaleFarmer
             // 其他未完计划的预留覆盖不能当作现有水源，也不能再放重叠的喷头。
             var futureWater = occupied.SelectMany(f => f.Sprinklers.SelectMany(p => Footprint(p, f.TemplateAt(p)).Append(p))).ToHashSet();
             var crows = loc.objects.Pairs.Where(k => k.Value.IsScarecrow()).ToDictionary(k => k.Key.ToPoint(), k => k.Value.GetRadiusForScarecrow());
-            var crow = scarecrow ? Player.Items.OfType<SObject>().Where(i => i.IsScarecrow() && !reservedItems(i))
+            bool useCrow = scarecrow && NeedsScarecrow(loc);
+            var crow = useCrow ? Player.Items.OfType<SObject>().Where(i => i.IsScarecrow() && !reservedItems(i))
                 .OrderBy(i => i.GetRadiusForScarecrow()).FirstOrDefault() ?? ItemRegistry.Create<SObject>("(BC)8") : null;
             int radius = crow?.GetRadiusForScarecrow() ?? 0;
             if (offsets.Count > 0)
@@ -524,7 +525,82 @@ namespace BlindWhaleFarmer
             return plan;
         }
 
-        private static string DrawField(FieldPlan plan)
+        internal static bool NeedsScarecrowLocation(bool isFarm, bool isOutdoors) => isFarm && isOutdoors;
+
+        internal static bool NeedsScarecrow(GameLocation loc) =>
+            loc != null && NeedsScarecrowLocation(loc is Farm, loc.IsOutdoors);
+
+        internal static string FormatPreviewRipenessWarning(bool inSeason, bool wontRipen, int growDays, int daysLeft)
+        {
+            if (!inSeason)
+                return "。当前季节不适合播种";
+            if (wontRipen)
+                return $"。警告：需要 {growDays} 天成熟，本季只剩 {daysLeft} 天，季末前长不熟（execute 时播种会被拦截）";
+            return "";
+        }
+
+        internal static string FormatPreviewSupplies(
+            string seedLabel, int needSeeds, int bagSeeds, int chestSeeds,
+            string sprinklerLabel, int needSprinklers, int bagSprinklers, int chestSprinklers,
+            int needCrows, int bagCrows, int chestCrows)
+        {
+            var parts = new List<string>();
+            void Add(string label, int need, int bag, int chest)
+            {
+                if (need <= 0)
+                    return;
+                int lack = Math.Max(0, need - bag - chest);
+                string tail = lack > 0 ? $"，缺 {lack}" : "，够用";
+                parts.Add($"{label}需 {need}（身上 {bag}/箱子 {chest}{tail}）");
+            }
+            Add(seedLabel ?? "种子", needSeeds, bagSeeds, chestSeeds);
+            Add(sprinklerLabel ?? "洒水器", needSprinklers, bagSprinklers, chestSprinklers);
+            Add("稻草人", needCrows, bagCrows, chestCrows);
+            return parts.Count == 0 ? null : "物资盘点：" + string.Join("；", parts);
+        }
+
+        private static string PreviewSupplies(FieldPlan plan)
+        {
+            var reserved = FieldReserved();
+            int needSeeds = plan.Seed != null ? plan.Jobs.Count(j => j.Task == "seed") : 0;
+            int bagSeeds = 0, chestSeeds = 0;
+            string seedLabel = "种子";
+            if (needSeeds > 0)
+            {
+                seedLabel = ItemRegistry.GetData("(O)" + plan.Seed)?.DisplayName ?? "种子";
+                bagSeeds = Player.Items.OfType<SObject>()
+                    .Where(i => !reserved(i) && i.ItemId == plan.Seed && i.Category == SObject.SeedsCategory)
+                    .Sum(i => i.Stack);
+                chestSeeds = Util.CountInChests(i => i is SObject o && !reserved(o) && o.ItemId == plan.Seed && o.Category == SObject.SeedsCategory);
+            }
+
+            int needSprinklers = plan.Sprinkler != "none" ? plan.Sprinklers.Count : 0;
+            int bagSprinklers = 0, chestSprinklers = 0;
+            if (needSprinklers > 0 && FieldSprinklerIds[plan.Sprinkler] is string sprId)
+            {
+                bagSprinklers = Player.Items.OfType<SObject>()
+                    .Where(i => !reserved(i) && i.QualifiedItemId == sprId)
+                    .Sum(i => i.Stack);
+                chestSprinklers = Util.CountInChests(i => i is SObject o && !reserved(o) && o.QualifiedItemId == sprId);
+            }
+
+            int needCrows = plan.Crows.Count;
+            int bagCrows = 0, chestCrows = 0;
+            if (needCrows > 0)
+            {
+                bagCrows = Player.Items.OfType<SObject>()
+                    .Where(i => !reserved(i) && i.IsScarecrow() && i.GetRadiusForScarecrow() >= plan.CrowRadius)
+                    .Sum(i => i.Stack);
+                chestCrows = Util.CountInChests(i => i is SObject o && !reserved(o) && o.IsScarecrow() && o.GetRadiusForScarecrow() >= plan.CrowRadius);
+            }
+
+            return FormatPreviewSupplies(
+                seedLabel, needSeeds, bagSeeds, chestSeeds,
+                SprinklerName(plan.Sprinkler), needSprinklers, bagSprinklers, chestSprinklers,
+                needCrows, bagCrows, chestCrows);
+        }
+
+        private static string DrawField(FieldPlan plan, bool crowNotNeeded = false)
         {
             var map = new StringBuilder();
             var box = plan.Area;
@@ -542,7 +618,8 @@ namespace BlindWhaleFarmer
             return $"左上角 ({box.Left},{box.Top})，向右为东、向下为南。E 入口，= 走道，+ 种植，S 喷头，C 稻草人，. 保持原状\n{map}"
                 + $"种植 {plan.Plants.Count}/{plan.Target} 格；{SprinklerName(plan.Sprinkler)}"
                 + (plan.Sprinkler == "none" ? "，需逐日浇水" : $"预留 {plan.Sprinklers.Count} 个，其中带增压喷头 {plan.BoostedSites.Count} 个，含已有设备预计浇到全部种植格")
-                + $"；稻草人预留 {plan.Crows.Count} 个" + (plan.CrowRadius > 0 ? $"（半径 {plan.CrowRadius}），含已有稻草人预计全部受保护" : "")
+                + (crowNotNeeded ? "；这里不用稻草人"
+                    : $"；稻草人预留 {plan.Crows.Count} 个" + (plan.CrowRadius > 0 ? $"（半径 {plan.CrowRadius}），含已有稻草人预计全部受保护" : ""))
                 + $"；走道 {plan.Paths.Count} 格，清障 {plan.Jobs.Count(j => j.Task == "clear")} 格";
         }
 
@@ -1010,8 +1087,20 @@ namespace BlindWhaleFarmer
             {
                 previewFieldKey = key;
                 previewField = plan;
-                yield return ActionResult.Success("开田预览（同参数 execute 使用这份图）\n" + DrawField(plan) + sizing
-                    + (seed != null && !Crop.IsInSeason(loc, seed) ? "。当前季节不适合播种" : ""));
+                bool crowNotNeeded = scarecrow && !NeedsScarecrow(loc);
+                string seasonNote = "";
+                if (seed != null)
+                {
+                    bool inSeason = Crop.IsInSeason(loc, seed);
+                    bool wontRipen = false;
+                    int grow = 0, daysLeft = 0;
+                    if (inSeason && ItemRegistry.Create("(O)" + seed) is SObject seedObj)
+                        wontRipen = SeedWontRipen(seedObj, loc, out grow, out daysLeft);
+                    seasonNote = FormatPreviewRipenessWarning(inSeason, wontRipen, grow, daysLeft);
+                }
+                string supplies = PreviewSupplies(plan);
+                yield return ActionResult.Success("开田预览（同参数 execute 使用这份图）\n" + DrawField(plan, crowNotNeeded) + sizing + seasonNote
+                    + (supplies != null ? "\n" + supplies : ""));
                 yield break;
             }
             if (FieldConflict(loc, plan) is string changed)

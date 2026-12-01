@@ -671,18 +671,6 @@ namespace BlindWhaleFarmer
             loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && TillSiteAllowed(loc, p, force)
             && SprinklerClutterTool(Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch) != null;
 
-        internal static string FormatSprinklerClutterHint(IReadOnlyList<(Point pos, int count)> sprinklers)
-        {
-            if (sprinklers == null || sprinklers.Count == 0)
-                return null;
-            if (sprinklers.Count == 1)
-                return $"洒水器 ({sprinklers[0].pos.X},{sprinklers[0].pos.Y}) 范围里有 {sprinklers[0].count} 格被杂草/杂物占着，till_area 会顺手清掉";
-            string list = string.Join("；", sprinklers.Take(5).Select(s => $"洒水器 ({s.pos.X},{s.pos.Y}) 范围里有 {s.count} 格被杂草/杂物占着"));
-            if (sprinklers.Count > 5)
-                list += $" 等共 {sprinklers.Count} 个洒水器";
-            return list + "，till_area 会顺手清掉";
-        }
-
         /// <summary>农场有洒水器且覆盖范围里有杂草/小杂物/草占着格子时，提示 AI 用 till_area 顺手清掉。</summary>
         internal static string FormatUncoveredBySprinklerHint(int uncoveredCrops, int uncoveredEmptyDirt, bool isRaining)
         {
@@ -726,30 +714,73 @@ namespace BlindWhaleFarmer
             return FormatUncoveredBySprinklerHint(crops, empty, raining);
         }
 
+        internal static bool SupportsSprinklerCoverageHint(GameLocation loc) =>
+            loc is Farm || loc?.IsGreenhouse == true || loc is StardewValley.Locations.IslandWest;
+
+        internal static bool IsSprinklerWinterClutterOnly(bool isOutdoors, bool isGreenhouse, bool seedsIgnoreSeasons, bool isWinter) =>
+            isOutdoors && !isGreenhouse && !seedsIgnoreSeasons && isWinter;
+
+        internal static string FormatSprinklerCoverageHint(int sprinklerCount, int bareOrClutter, int emptyDirt, bool clutterOnly = false)
+        {
+            if (sprinklerCount <= 0)
+                return null;
+            if (clutterOnly)
+                return bareOrClutter >= 5
+                    ? $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格杂物，可先 clear_area 清掉"
+                    : null;
+            if (bareOrClutter + emptyDirt < 5)
+                return null;
+            if (bareOrClutter > 0 && emptyDirt > 0)
+                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物、{emptyDirt} 格空耕地，可先 till_area / plant_seeds 补满";
+            if (bareOrClutter > 0)
+                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物，可先 till_area 补满";
+            return $"已有 {sprinklerCount} 台洒水器范围里还有 {emptyDirt} 格空耕地，可先 plant_seeds 补满";
+        }
+
         internal static string SprinklerClutterHint(GameLocation loc)
         {
-            if (loc == null)
+            if (!SupportsSprinklerCoverageHint(loc))
                 return null;
-            var list = new List<(Point pos, int count)>();
+            bool clutterOnly = IsSprinklerWinterClutterOnly(loc.IsOutdoors, loc.IsGreenhouse, loc.SeedsIgnoreSeasonsHere(), Game1.season == Season.Winter);
+            var seen = new HashSet<Point>();
+            int sprinklersWithGaps = 0, bareOrClutter = 0, emptyDirt = 0;
             foreach (var kv in loc.objects.Pairs)
             {
                 if (!kv.Value.IsSprinkler())
                     continue;
-                int count = 0;
+                bool hasGap = false;
                 foreach (var v in kv.Value.GetSprinklerTiles())
                 {
-                    if (NoSprinklers(loc, v))
+                    var p = new Point((int)v.X, (int)v.Y);
+                    if (!seen.Add(p) || NoSprinklers(loc, v) || !loc.isTileOnMap(p.X, p.Y))
                         continue;
-                    if (SprinklerClutter(loc, new Point((int)v.X, (int)v.Y)))
-                        count++;
+                    if (clutterOnly)
+                    {
+                        if (SprinklerClutter(loc, p))
+                        {
+                            bareOrClutter++;
+                            hasGap = true;
+                        }
+                        continue;
+                    }
+                    if (loc.terrainFeatures.TryGetValue(v, out var tf) && tf is HoeDirt hd)
+                    {
+                        if (hd.crop == null && !loc.Objects.ContainsKey(v) && TillSiteAllowed(loc, p))
+                        {
+                            emptyDirt++;
+                            hasGap = true;
+                        }
+                    }
+                    else if (Tillable(loc, p) || SprinklerClutter(loc, p))
+                    {
+                        bareOrClutter++;
+                        hasGap = true;
+                    }
                 }
-                if (count > 0)
-                    list.Add((new Point((int)kv.Key.X, (int)kv.Key.Y), count));
+                if (hasGap)
+                    sprinklersWithGaps++;
             }
-            if (list.Count == 0)
-                return null;
-            list.Sort((a, b) => b.count != a.count ? b.count.CompareTo(a.count) : a.pos.X != b.pos.X ? a.pos.X.CompareTo(b.pos.X) : a.pos.Y.CompareTo(b.pos.Y));
-            return FormatSprinklerClutterHint(list);
+            return FormatSprinklerCoverageHint(sprinklersWithGaps, bareOrClutter, emptyDirt, clutterOnly);
         }
 
         /// <summary>

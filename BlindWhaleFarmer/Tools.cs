@@ -167,7 +167,7 @@ namespace BlindWhaleFarmer
             Add("festival", "参加节日：enter 走去节日地点并入场（节日开放时间内）；greet 和在场的村民挨个打招呼（节日上说话也加好感）；"
                 + "start 自动玩这个节日的小游戏（找彩蛋、夏威夷宴会放汤、花舞节邀舞伴需传 partner、冬日星盛宴送神秘礼物、万灵节迷宫宝箱、冰钓比赛、展览会展示柜评比），再找刘易斯开始主活动并等它结束（结束后游戏把你送回农场）；leave 中途离开。节日当天先 get_guide 读“节日”专题。联机时只有主机能开始主活动：你是农场工人时 start 会先做好准备、说一声，等主机开始后自动参加（已经开始了就直接加入）；展览会的共用展示柜要问过主机再用 grange 摆。", 620,
                 j => () => a.Festival(Str(j, "action"), OptStr(j, "partner")),
-                P("action", "string", "enter / greet / start / leave / grange", true),
+                P("action", "string", "enter / greet / shop / start / leave / grange", true),
                 P("partner", "string", "花舞节 start 时要邀请的舞伴名字（不传会列出可邀请的人；不邀传 none）", false));
 
             Add("tidy_backpack", "整理背包：每类工具只留最好的一把，用不上的东西存箱子，一个满了换下一个；这里没箱子会先回农场。出门前先想好今天要干的所有事，一起写进 purpose，只要有一件事用得上就留。今天会用到但规则不带的东西（比如去镇上也想带剑、要送的礼物）写进 keep。还会提醒这次该带却没带的东西。", 300,
@@ -231,7 +231,7 @@ namespace BlindWhaleFarmer
                 P("force", "boolean", "时间还早、走回农场来得及时，传送图腾：农场默认不让用（图腾留到深夜赶不回去时再用）；确实要现在用才传 true", false));
 
             Add("open_shop", "在商店所在地点打开商店界面（店主要在场、在营业时间）。不传 shop_id 就自动判断：SeedShop→杂货店，Blacksmith→铁匠，ScienceHouse→木匠，FishShop→鱼店，Saloon→酒吧，"
-                + "Forest→旅行货车（周五、周日），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。", 20,
+                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。", 20,
                 j => () => a.OpenShop(OptStr(j, "shop_id")),
                 P("shop_id", "string", "商店ID，可省略", false));
 

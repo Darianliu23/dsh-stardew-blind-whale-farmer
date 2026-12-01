@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using Microsoft.Xna.Framework;
 
 partial class Program
 {
@@ -52,5 +54,20 @@ partial class Program
         Check(Score("46", "descent") > 0 && Score("765", "descent") > 0
             && Score("751", "descent") == 0 && Score("BasicCoalNode0", "descent") == 0,
             "下楼目标：只有少数高价值节点得分");
+
+        var isGrabbable = actions.GetMethod("IsGrabbable", flags);
+        var dragonTooth = new StardewValley.Object { ItemId = "852", Name = "Dragon Tooth", IsSpawnedObject = true };
+        var notSpawnedTooth = new StardewValley.Object { ItemId = "852", Name = "Dragon Tooth", IsSpawnedObject = false };
+        Check((bool)isGrabbable.Invoke(null, new object[] { dragonTooth })
+            && !(bool)isGrabbable.Invoke(null, new object[] { notSpawnedTooth }),
+            "火山地上刷出的龙牙 (O)852 算可徒手捡起，非刷出物不算");
+
+        var volcanoStep = actions.GetMethod("VolcanoStepWaypoint", flags);
+        var longPath = Enumerable.Range(0, 20).Select(x => new Point(x, 0)).ToList();
+        var shortPath = Enumerable.Range(0, 6).Select(x => new Point(x, 0)).ToList();
+        Check((Point?)volcanoStep.Invoke(null, new object[] { longPath, Goal("ore"), 8 }) == new Point(8, 0)
+            && (Point?)volcanoStep.Invoke(null, new object[] { longPath, Goal("descent"), 8 }) == null
+            && (Point?)volcanoStep.Invoke(null, new object[] { shortPath, Goal("ore"), 8 }) == null,
+            "火山非赶楼层目标去出口按段推进，赶楼层或近出口直接走到底");
     }
 }

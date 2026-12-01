@@ -134,10 +134,10 @@ namespace BlindWhaleFarmer
         /// 只要求前两格内有水面，确认真的站在岸边/栈桥边，而不是隔着一片陆地往远处的水里抛。
         /// 最少飞 2 格（力度再小游戏也按 128 像素算），所以从 2 开始。
         /// </summary>
-        private static FishingSpot BestCast(GameLocation loc, Point stand, int dir)
+        private static FishingSpot BestCast(GameLocation loc, Point stand, int dir, bool allowOverLand = false)
         {
             var d = DirVec[dir];
-            if (!loc.isWaterTile(stand.X + d.X, stand.Y + d.Y) && !loc.isWaterTile(stand.X + d.X * 2, stand.Y + d.Y * 2))
+            if (!allowOverLand && !loc.isWaterTile(stand.X + d.X, stand.Y + d.Y) && !loc.isWaterTile(stand.X + d.X * 2, stand.Y + d.Y * 2))
                 return null;
             FishingSpot best = null;
             for (int k = 2; k <= MaxCastDistance(Player, dir); k++)
@@ -275,7 +275,7 @@ namespace BlindWhaleFarmer
                 IEnumerable<int> dirs = string.IsNullOrEmpty(direction) ? Enumerable.Range(0, 4) : new[] { Util.ParseDir(direction) };
                 foreach (int dir in dirs.Where(d => d >= 0))
                 {
-                    if (BestCast(loc, stand, dir) is { } cast && (spot == null || cast.Clear > spot.Clear))
+                    if (BestCast(loc, stand, dir, allowOverLand: true) is { } cast && (spot == null || cast.Clear > spot.Clear))
                         spot = cast;
                 }
                 if (spot == null)

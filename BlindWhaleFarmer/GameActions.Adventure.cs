@@ -998,6 +998,8 @@ namespace BlindWhaleFarmer
             var candidates = stones.Where(t => t.score > 0).ToList();
             if (goal == MineGoal.Descent)
             {
+                if (route == null)
+                    return null;
                 foreach (var stand in route)
                 {
                     var node = candidates.Where(t => Util.Manhattan(t.pt, stand) == 1).OrderByDescending(t => t.score).FirstOrDefault();
@@ -1154,6 +1156,43 @@ namespace BlindWhaleFarmer
             o.Succeed();
         }
 
+        /// <summary>判断是否是可以自动关掉的矿洞/火山纯提示/奖励对话框（非剧情、非NPC对话、非选择题）。</summary>
+        internal static bool ShouldAutoDismissMineNotice(bool hasEvent, bool hasSpeaker, bool isDialogueBox, bool isQuestion)
+            => !hasEvent && !hasSpeaker && isDialogueBox && !isQuestion;
+
+        /// <summary>
+        /// 自动关掉矿洞/火山里弹出的纯提示/奖励对话框（例如拿到五彩碎片、金核桃、骷髅钥匙等），
+        /// 不关需要玩家选择或 NPC 对话的菜单；把提示内容记入 dismissedNotices 随动作结果返回。
+        /// </summary>
+        private IEnumerable<object> DismissMineRewardDialogues(List<string> dismissedNotices, bool waitAnimation = false)
+        {
+            if (waitAnimation && !Game1.eventUp && Game1.CurrentEvent == null && Game1.activeClickableMenu == null
+                && (!Player.CanMove || Player.freezePause > 0) && Player.FarmerSprite?.CurrentAnimation != null)
+            {
+                for (int t = 0; t < 210 && !Game1.eventUp && Game1.CurrentEvent == null && Game1.activeClickableMenu == null
+                    && (!Player.CanMove || Player.freezePause > 0); t++)
+                    yield return null;
+            }
+            for (int page = 0; page < 6; page++)
+            {
+                if (!ShouldAutoDismissMineNotice(
+                    Game1.CurrentEvent != null || Game1.eventUp,
+                    Game1.currentSpeaker != null,
+                    Game1.activeClickableMenu is DialogueBox,
+                    Game1.activeClickableMenu is DialogueBox { isQuestion: true }))
+                    break;
+                if (Game1.activeClickableMenu is DialogueBox db)
+                {
+                    string text = string.Join(" ", (db.getCurrentString() ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)).Trim();
+                    if (!string.IsNullOrEmpty(text) && !dismissedNotices.Contains(text))
+                        dismissedNotices.Add(text);
+                }
+                foreach (var s in Dialogue(null))
+                    if (s is not ActionResult)
+                        yield return s;
+            }
+        }
+
         public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null)
         {
             if (ParseMineGoal(goal) is not MineGoal miningGoal)
@@ -1250,7 +1289,7 @@ namespace BlindWhaleFarmer
                     yield return s;
                 if (Loc is not MineShaft)
                 {
-                    yield return ActionResult.Fail("没能进入骷髅洞穴");
+                    yield return ActionResult.Fail("没能进入骷髅洞穴，先 get_state 确认当前位置和背包里的骷髅钥匙再重试");
                     yield break;
                 }
             }
@@ -1313,7 +1352,7 @@ namespace BlindWhaleFarmer
                     yield return s;
                 if (Loc is not MineShaft)
                 {
-                    yield return ActionResult.Fail("没能进入矿洞");
+                    yield return ActionResult.Fail("没能进入矿洞，先 get_state 看门口情况或是否有剧情对话框再重试");
                     yield break;
                 }
             }
@@ -1327,7 +1366,7 @@ namespace BlindWhaleFarmer
             int pick = Util.FindTool<Pickaxe>();
             if (pick < 0)
             {
-                yield return ActionResult.Fail("没有镐子，没法在矿洞里敲石头");
+                yield return ActionResult.Fail("没有镐子，没法在矿洞里敲石头。先用 take_items 从箱子拿镐子（或去铁匠铺取回升级中的镐子）");
                 yield break;
             }
 
@@ -1335,6 +1374,7 @@ namespace BlindWhaleFarmer
             int lastHp = Player.health;
             var loot = new List<string>();
             var chestNotes = new List<string>();
+            var rewardNotices = new List<string>();
             var skippedChests = new HashSet<Point>();
             var skippedBoulders = new HashSet<Point>();
             // 走不到的石头（隔着岩浆、水、墙）：记下来不再试，接着试更远的，别因为最近几块够不着就停下
@@ -1369,6 +1409,13 @@ namespace BlindWhaleFarmer
                         yield return s;
                     continue;
                 }
+                if (ShouldAutoDismissMineNotice(Game1.CurrentEvent != null || Game1.eventUp, Game1.currentSpeaker != null,
+                    Game1.activeClickableMenu is DialogueBox, Game1.activeClickableMenu is DialogueBox { isQuestion: true }))
+                {
+                    foreach (var s in DismissMineRewardDialogues(rewardNotices))
+                        yield return s;
+                    continue;
+                }
                 if (Blocked(out string why))
                 {
                     // 宝箱、对话等：交给 AI 处理
@@ -1377,7 +1424,7 @@ namespace BlindWhaleFarmer
                 }
                 if (Player.Stamina < 15)
                 {
-                    stop = "体力不够了";
+                    stop = "体力不够了，先 eat 吃东西回体力，或 travel_to 回家睡觉";
                     break;
                 }
                 // 背包满了：敲出来的矿石、宝石捡不起来，再往下走就丢在这一层了
@@ -1670,6 +1717,9 @@ namespace BlindWhaleFarmer
                 break;
             }
 
+            foreach (var s in DismissMineRewardDialogues(rewardNotices, waitAnimation: true))
+                yield return s;
+
             int now = Loc is MineShaft m2 ? m2.mineLevel : 0;
             string nodeSummary = minedNodes.Summary(miningGoal);
             string msg = $"从{MineLevelName(startLvl)}下到{(now > 0 ? MineLevelName(now) : "第 ? 层")}（下了 {descended} 层{(shaftJumps > 0 ? $"，其中跳了 {shaftJumps} 次竖井" : "")}），敲了 {minedNodes.Rocks} 块石头，打倒 {st.Kills} 只怪，吃了 {st.Eaten} 次东西；生命 {Player.health}/{Player.maxHealth}，体力 {(int)Player.Stamina}";
@@ -1692,6 +1742,8 @@ namespace BlindWhaleFarmer
                 msg += "；开宝箱拿到：" + string.Join("、", loot);
             if (chestNotes.Count > 0)
                 msg += "；" + string.Join("；", chestNotes);
+            if (rewardNotices.Count > 0)
+                msg += "；已自动关掉提示框：" + string.Join("；", rewardNotices);
             if (st.Notes.Count > 0)
                 msg += "；" + string.Join("；", st.Notes.Distinct());
             if (stop != null)

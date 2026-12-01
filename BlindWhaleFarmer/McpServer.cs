@@ -27,8 +27,8 @@ namespace BlindWhaleFarmer
         /// <summary>只读取信息、不在游戏里执行动作的工具：不走 Tools、不记 transcript、结果不算“失败”。</summary>
         private static readonly HashSet<string> InfoTools = new() { "get_state", "get_guide" };
 
-        /// <summary>只有 MCP 有的控制工具（无人值守用）：开关内置 AI、在标题画面读档。内置 AI 自己用不着。</summary>
-        private static readonly HashSet<string> ControlTools = new() { "toggle_ai", "load_save" };
+        /// <summary>只有 MCP 有的控制工具（无人值守用）：开关内置 AI、列出存档、在标题画面读档。内置 AI 自己用不着。</summary>
+        private static readonly HashSet<string> ControlTools = new() { "toggle_ai", "list_saves", "load_save" };
 
         private const string McpNotes = @"
 
@@ -40,7 +40,7 @@ namespace BlindWhaleFarmer
 - 一个工具执行完会返回结果文字；动作执行期间游戏时间照常流逝，你思考时游戏时间是冻结的。
 - 长动作（fish、water_crops、wait 等）可能要几十秒到几分钟，fish 一次建议 casts 不超过 5。
 - “内置 AI”是模组自带的另一个 AI：玩家在游戏里按 F8 启动，它会自己接管游戏，花的是玩家自己的 API 额度。你就是在玩游戏的 AI，不需要、也不要去启动它。它和你不能同时操作：它运行时你只能查信息（get_state、get_guide、gift_info、bundle_info），其他工具会返回“内置 AI 正在运行”。玩家让你来玩时，用 toggle_ai 传 on=false 停掉它，或请玩家按 F8。
-- get_state 说游戏还在标题画面时，用 load_save 读取存档（不传参数读最近玩的那个）。
+- get_state 说游戏还在标题画面时，先用 list_saves 看存档（标出 AI 的存档），再用 load_save 读档（不传参数优先读 AI 的存档）。
 - 玩家让你玩一段时间（“玩半小时”“玩 4 个游戏日”）时，先用 play_for 记下（现实时间传 minutes，游戏日传 days），然后一件事做完直接接着做下一件、一天做完就 sleep 醒来接着玩，玩够之前不要停下来汇报或问玩家下一步；每个动作结果后面会写还剩多少。";
 
         private readonly ModEntry mod;
@@ -388,14 +388,24 @@ namespace BlindWhaleFarmer
                 },
                 new JsonObject
                 {
+                    ["name"] = "list_saves",
+                    ["description"] = "列出全部星露谷存档，标出 AI 玩过的存档和最近一次 AI 玩的存档。标题画面和进游戏后都能用。",
+                    ["inputSchema"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject()
+                    }
+                },
+                new JsonObject
+                {
                     ["name"] = "load_save",
-                    ["description"] = "游戏停在标题画面时读取存档（单人）。不传 save 读最近玩的那个；读档要十几秒，之后用 get_state 确认进了游戏。",
+                    ["description"] = "游戏停在标题画面时读取存档（单人）。不传 save 优先读 AI 自己的存档（无记录时读最近玩的）；传 save 按名字匹配。先用 list_saves 可查看全部存档。读档要十几秒，之后用 get_state 确认进了游戏。",
                     ["inputSchema"] = new JsonObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["save"] = new JsonObject { ["type"] = "string", ["description"] = "存档名（农夫名字，或存档文件夹名的一部分），不传读最近玩的" }
+                            ["save"] = new JsonObject { ["type"] = "string", ["description"] = "存档名（农夫名字，或存档文件夹名的一部分），不传优先读 AI 的存档" }
                         }
                     }
                 }
@@ -422,7 +432,12 @@ namespace BlindWhaleFarmer
                 string done;
                 try
                 {
-                    done = await mod.MainThread.Invoke(() => name == "toggle_ai" ? ToggleAi(args?["on"]) : LoadSave(args?["save"]?.ToString())).ConfigureAwait(false);
+                    done = await mod.MainThread.Invoke(() => name switch
+                    {
+                        "toggle_ai" => ToggleAi(args?["on"]),
+                        "list_saves" => ListSaves(),
+                        _ => LoadSave(args?["save"]?.ToString())
+                    }).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -501,6 +516,8 @@ namespace BlindWhaleFarmer
                 }
                 else
                 {
+                    if (!Tools.ReadOnlyTools.Contains(name))
+                        mod.NoteAiPlayedCurrentSave();
                     mod.Hud.SetAction($"[MCP] {name} {argText}");
                     var exec = mod.Tools.Execute(name, argText);
                     // 不走 SSE 的客户端常见 60 秒就超时，超时后动作在游戏里接着跑、结果却丢了：
@@ -558,40 +575,125 @@ namespace BlindWhaleFarmer
                 : "失败：内置 AI 没启动起来（多半是没有配置 API Key：Mods/BlindWhaleFarmer/config.json 的 ApiKey）";
         }
 
-        /// <summary>load_save：在标题画面读档，和在“读取游戏”里点存档一样（LoadGameMenu 的 SaveFileSlot.Activate）。在主线程上调用。</summary>
-        private string LoadSave(string want)
+        internal readonly record struct SaveEntry(string Slot, DateTime Played);
+
+        /// <summary>扫描游戏存档目录，按最后修改时间倒序返回。</summary>
+        private static List<SaveEntry> ScanSaves()
         {
-            if (Context.IsWorldReady)
-                return $"成功：已经在存档里了（{Game1.player.Name} 的{Game1.player.farmName.Value}农场），不用读档";
-            if (Game1.activeClickableMenu is not TitleMenu || Game1.gameMode != Game1.titleScreenGameMode)
-                return "失败：现在不在标题画面（游戏正在启动或正在读档），等 10 秒再用 get_state 看看";
-            // 标题菜单在 ticksUntilLanguageLoad 从 0 变为 -1 时才应用启动语言。
-            if (TitleMenu.ticksUntilLanguageLoad >= 0)
-                return "失败：游戏还在启动（正在加载语言设置），等 2 秒再读档，不然进去会是英文界面";
-            var saves = new List<(string Slot, DateTime Played)>();
+            var saves = new List<SaveEntry>();
             if (Directory.Exists(Constants.SavesPath))
                 foreach (string dir in Directory.GetDirectories(Constants.SavesPath))
                 {
                     string slot = Path.GetFileName(dir);
                     string file = Path.Combine(dir, slot);
                     if (File.Exists(file))
-                        saves.Add((slot, File.GetLastWriteTime(file)));
+                        saves.Add(new SaveEntry(slot, File.GetLastWriteTime(file)));
                 }
             saves.Sort((a, b) => b.Played.CompareTo(a.Played));
-            if (saves.Count == 0)
-                return "失败：没有找到任何存档，请玩家先在游戏里新建一个";
-            string list = string.Join("、", saves.ConvertAll(s => $"{s.Slot}（{s.Played:MM-dd HH:mm}）"));
-            var pick = saves[0];
+            return saves;
+        }
+
+        /// <summary>格式化存档列表，标出 AI 玩过的存档、最近一次 AI 玩的存档与当前已加载存档。纯逻辑，便于单测。</summary>
+        internal static string FormatSaveList(IReadOnlyList<SaveEntry> saves, string lastAiSave, IReadOnlyCollection<string> aiSaves, string currentSlot = null)
+        {
+            var aiSet = new HashSet<string>(aiSaves ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(lastAiSave))
+                aiSet.Add(lastAiSave);
+            return string.Join("、", saves.Select(s =>
+            {
+                var tags = new List<string>();
+                if (!string.IsNullOrWhiteSpace(currentSlot) && s.Slot.Equals(currentSlot, StringComparison.OrdinalIgnoreCase))
+                    tags.Add("当前");
+                if (!string.IsNullOrWhiteSpace(lastAiSave) && s.Slot.Equals(lastAiSave, StringComparison.OrdinalIgnoreCase))
+                    tags.Add("AI 的存档·最近游玩");
+                else if (aiSet.Contains(s.Slot))
+                    tags.Add("AI 的存档");
+                string tag = tags.Count > 0 ? $"【{string.Join("，", tags)}】" : "";
+                return $"{s.Slot}{tag}（{s.Played:MM-dd HH:mm}）";
+            }));
+        }
+
+        /// <summary>
+        /// 按规则选出要读的存档：明确传 want 时严格按名字匹配（不改变原有行为）；不传 want 时优先读 AI 最近游玩的存档，
+        /// 其次读最近玩过的 AI 存档，都没有记录才回退到最近玩的存档。纯逻辑，便于单测。
+        /// </summary>
+        internal static (SaveEntry? Pick, string Reason, bool IsAiSave, string Error) SelectSaveSlot(
+            IReadOnlyList<SaveEntry> saves, string want, string lastAiSave, IReadOnlyCollection<string> aiSaves)
+        {
+            if (saves == null || saves.Count == 0)
+                return (null, null, false, "失败：没有找到任何存档，请玩家先在游戏里新建一个");
+
+            var aiSet = new HashSet<string>(aiSaves ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(lastAiSave))
+                aiSet.Add(lastAiSave);
+
             if (!string.IsNullOrWhiteSpace(want))
             {
-                int i = saves.FindIndex(s => s.Slot.Contains(want.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (i < 0)
-                    return $"失败：没有名字里带“{want}”的存档。现有存档：{list}";
-                pick = saves[i];
+                string trimmed = want.Trim();
+                int idx = -1;
+                for (int i = 0; i < saves.Count; i++)
+                {
+                    if (saves[i].Slot.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0)
+                    return (null, null, false, $"失败：没有名字里带“{want}”的存档。现有存档：{FormatSaveList(saves, lastAiSave, aiSet)}");
+                var chosen = saves[idx];
+                return (chosen, "指定存档", aiSet.Contains(chosen.Slot), null);
             }
+
+            if (!string.IsNullOrWhiteSpace(lastAiSave))
+            {
+                for (int i = 0; i < saves.Count; i++)
+                {
+                    if (saves[i].Slot.Equals(lastAiSave, StringComparison.OrdinalIgnoreCase))
+                        return (saves[i], "AI 最近游玩的存档", true, null);
+                }
+            }
+            for (int i = 0; i < saves.Count; i++)
+            {
+                if (aiSet.Contains(saves[i].Slot))
+                    return (saves[i], "AI 的存档", true, null);
+            }
+            return (saves[0], "尚无 AI 存档记录，已读最近玩的存档", false, null);
+        }
+
+        /// <summary>list_saves：列出全部存档并标出 AI 玩过的存档。标题画面和进游戏后都能用。</summary>
+        private string ListSaves()
+        {
+            var saves = ScanSaves();
+            if (saves.Count == 0)
+                return "成功：没有找到任何存档，请玩家先在游戏里新建一个";
+            var reg = mod.ReadAiSaves();
+            string cur = Context.IsWorldReady ? Constants.SaveFolderName : null;
+            string head = cur != null ? $"当前已在存档 {cur} 中。" : "当前在标题画面。";
+            string list = FormatSaveList(saves, reg.LastAiSave, reg.AiSaves, cur);
+            return $"成功：{head}共有 {saves.Count} 个存档：{list}。不传 save 调用 load_save 会优先读取 AI 的存档；要读指定存档请传 save 参数";
+        }
+
+        /// <summary>load_save：在标题画面读档，和在“读取游戏”里点存档一样（LoadGameMenu 的 SaveFileSlot.Activate）。在主线程上调用。</summary>
+        private string LoadSave(string want)
+        {
+            if (Context.IsWorldReady)
+                return $"成功：已经在存档里了（{Game1.player.Name} 的{Game1.player.farmName.Value}农场，存档 {Constants.SaveFolderName}），不用读档";
+            if (Game1.activeClickableMenu is not TitleMenu || Game1.gameMode != Game1.titleScreenGameMode)
+                return "失败：现在不在标题画面（游戏正在启动或正在读档），等 10 秒再用 get_state 看看";
+            // 标题菜单在 ticksUntilLanguageLoad 从 0 变为 -1 时才应用启动语言。
+            if (TitleMenu.ticksUntilLanguageLoad >= 0)
+                return "失败：游戏还在启动（正在加载语言设置），等 2 秒再读档，不然进去会是英文界面";
+            var saves = ScanSaves();
+            var reg = mod.ReadAiSaves();
+            var (picked, reason, isAiSave, error) = SelectSaveSlot(saves, want, reg.LastAiSave, reg.AiSaves);
+            if (error != null || picked is not SaveEntry pick)
+                return error ?? "失败：没有找到可读取的存档";
             SaveGame.Load(pick.Slot);
             Game1.exitActiveMenu();
-            return $"成功：正在读取存档 {pick.Slot}（上次游玩 {pick.Played:MM-dd HH:mm}），要十几秒。等 15 秒后用 get_state 确认进了游戏";
+            if (!string.IsNullOrWhiteSpace(want) || isAiSave)
+                mod.RecordAiSave(pick.Slot);
+            return $"成功：正在读取存档 {pick.Slot}（{reason}，上次游玩 {pick.Played:MM-dd HH:mm}），要十几秒。等 15 秒后用 get_state 确认进了游戏";
         }
 
         private static string Shorten(string s, int n)

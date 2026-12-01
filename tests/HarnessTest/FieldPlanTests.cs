@@ -140,5 +140,56 @@ partial class Program
         Check(((IList)Prop(Call("RestoredFields", removed, 13), "Plans")).Count == 0, "过夜存档后不恢复已完工的田");
         Check(((IList)Prop(removed, "Plans")).Count == 0 && (int)Prop(removed, "NextId") == 2
             && ((IList)Prop(added, "Plans")).Count == 1, "完工移除待办，编号不回收");
+
+        // ── 稻草人地点判断（仅农场户外需要）──
+        Check((bool)Call("NeedsScarecrowLocation", true, true), "农场户外需要稻草人");
+        Check(!(bool)Call("NeedsScarecrowLocation", false, false), "温室等室内地点不用稻草人");
+        Check(!(bool)Call("NeedsScarecrowLocation", false, true), "姜岛等非农场户外地点不用稻草人");
+        Check(!(bool)Call("NeedsScarecrowLocation", true, false), "非户外地点不用稻草人");
+
+        // ── 预览季末成熟度警告 ──
+        var offSeason = (string)Call("FormatPreviewRipenessWarning", false, false, 0, 10);
+        Check(offSeason.Contains("当前季节不适合播种"), "非当季提示不适合播种：" + offSeason);
+        var wontRipen = (string)Call("FormatPreviewRipenessWarning", true, true, 6, 3);
+        Check(wontRipen.Contains("警告") && wontRipen.Contains("6 天") && wontRipen.Contains("3 天") && wontRipen.Contains("长不熟"),
+            "季末长不熟给明确警告：" + wontRipen);
+        Check((string)Call("FormatPreviewRipenessWarning", true, false, 4, 10) == "", "能长熟不给警告");
+
+        // ── 预览物资盘点行 ──
+        Check(Call("FormatPreviewSupplies", "防风草种子", 0, 0, 0, "优质洒水器", 0, 0, 0, 0, 0, 0) == null,
+            "不需要任何物资时不输出物资行");
+        var supFull = (string)Call("FormatPreviewSupplies", "防风草种子", 20, 12, 5, "优质洒水器", 3, 1, 2, 1, 0, 0);
+        Check(supFull != null
+            && supFull.Contains("防风草种子需 20（身上 12/箱子 5，缺 3）")
+            && supFull.Contains("优质洒水器需 3（身上 1/箱子 2，够用）")
+            && supFull.Contains("稻草人需 1（身上 0/箱子 0，缺 1）"),
+            "物资盘点正确列出种子/洒水器/稻草人身上、箱子与缺口：" + supFull);
+        var supNoCrow = (string)Call("FormatPreviewSupplies", "防风草种子", 8, 8, 0, "优质洒水器", 1, 1, 0, 0, 0, 0);
+        Check(supNoCrow != null && !supNoCrow.Contains("稻草人") && supNoCrow.Contains("防风草种子需 8（身上 8/箱子 0，够用）"),
+            "不需要稻草人时物资盘点不列稻草人：" + supNoCrow);
+
+        // ── get_state 洒水器覆盖荒地/空耕地提示阈值（>=5 格才提示）与冬天户外仅统计杂物 ──
+        Check((bool)Call("IsSprinklerWinterClutterOnly", true, false, false, true), "冬天户外农场仅统计杂物");
+        Check(!(bool)Call("IsSprinklerWinterClutterOnly", true, false, false, false), "非冬天户外农场正常统计荒地和空耕地");
+        Check(!(bool)Call("IsSprinklerWinterClutterOnly", false, true, true, true), "冬天温室不限杂物");
+        Check(!(bool)Call("IsSprinklerWinterClutterOnly", true, false, true, true), "冬天姜岛（无视季节）不限杂物");
+
+        Check(Call("FormatSprinklerCoverageHint", 0, 10, 10, false) == null, "无洒水器不提示");
+        Check(Call("FormatSprinklerCoverageHint", 2, 2, 2, false) == null, "荒地+空耕地共 4 格低于阈值 5 不提示");
+        var covBoth = (string)Call("FormatSprinklerCoverageHint", 2, 3, 2, false);
+        Check(covBoth != null && covBoth.Contains("2 台洒水器") && covBoth.Contains("3 格荒地/杂物")
+            && covBoth.Contains("2 格空耕地") && covBoth.Contains("till_area / plant_seeds"),
+            "荒地+空耕地达 5 格给出汇总提示：" + covBoth);
+        var covBare = (string)Call("FormatSprinklerCoverageHint", 1, 5, 0, false);
+        Check(covBare != null && covBare.Contains("5 格荒地/杂物") && covBare.Contains("till_area") && !covBare.Contains("空耕地"),
+            "仅有荒地/杂物达阈值提示 till_area：" + covBare);
+        var covEmpty = (string)Call("FormatSprinklerCoverageHint", 3, 0, 6, false);
+        Check(covEmpty != null && covEmpty.Contains("6 格空耕地") && covEmpty.Contains("plant_seeds") && !covEmpty.Contains("荒地"),
+            "仅有空耕地达阈值提示 plant_seeds：" + covEmpty);
+        Check(Call("FormatSprinklerCoverageHint", 2, 4, 10, true) == null, "冬天户外杂物不足 5 格不提示（忽略空耕地）");
+        var covWinter = (string)Call("FormatSprinklerCoverageHint", 2, 5, 0, true);
+        Check(covWinter != null && covWinter.Contains("2 台洒水器") && covWinter.Contains("5 格杂物")
+            && covWinter.Contains("clear_area") && !covWinter.Contains("荒地") && !covWinter.Contains("空耕地") && !covWinter.Contains("plant_seeds"),
+            "冬天户外杂物达 5 格只提示清杂物：" + covWinter);
     }
 }

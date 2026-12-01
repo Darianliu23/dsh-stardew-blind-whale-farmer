@@ -570,11 +570,52 @@ namespace BlindWhaleFarmer
             return $"\n⚠ 背包现在只剩 {freeSlots} 个空位，出发下矿前请先 tidy_backpack purpose=mine 整理背包（或直接用 explore_mine，出发前会自动先回农场整理）";
         }
 
+        internal enum LongTravelBagPlan
+        {
+            None,
+            AutoTidyMine,
+            AutoTidySkull,
+            AutoTidyVolcano,
+            ReturnHomeRemind
+        }
+
         /// <summary>
-        /// 下矿（含骷髅洞穴、火山）或前往 SkullCave 出发前，检查背包空位与可存物品：
+        /// 判断 travel_to 是否属于需要出发前检查背包的长途行程：
+        /// 去矿洞/沙漠/姜岛火山前按现有下矿整理逻辑处理；从姜岛/火山/沙漠/矿洞回主大陆时只提醒不折返；
+        /// 普通短距离移动（农场↔小镇/森林/海滩/商店、姜岛内部移动等）返回 None。
+        /// </summary>
+        internal static LongTravelBagPlan ClassifyLongTravelBagCheck(
+            string fromLoc, bool fromMineShaft, bool fromVolcanoOrCaldera, bool fromDesert, bool fromIsland,
+            string targetLoc, bool targetIsIsland, bool targetIsVolcanoOrCaldera)
+        {
+            if (string.IsNullOrWhiteSpace(targetLoc))
+                return LongTravelBagPlan.None;
+            bool targetDesert = targetLoc.Equals("SkullCave", StringComparison.OrdinalIgnoreCase)
+                || targetLoc.Equals("Desert", StringComparison.OrdinalIgnoreCase)
+                || targetLoc.Equals("DesertFestival", StringComparison.OrdinalIgnoreCase);
+            bool targetMine = targetLoc.Equals("Mine", StringComparison.OrdinalIgnoreCase);
+
+            if (targetMine && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: false, volcano: false))
+                return LongTravelBagPlan.AutoTidyMine;
+            if (targetDesert && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: true, volcano: false))
+                return LongTravelBagPlan.AutoTidySkull;
+            if ((targetIsVolcanoOrCaldera || targetIsIsland)
+                && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: false, volcano: true))
+                return LongTravelBagPlan.AutoTidyVolcano;
+
+            bool fromRemote = fromIsland || fromVolcanoOrCaldera || fromDesert || fromMineShaft;
+            bool targetRemote = targetIsIsland || targetIsVolcanoOrCaldera || targetDesert || targetMine;
+            if (fromRemote && !targetRemote)
+                return LongTravelBagPlan.ReturnHomeRemind;
+
+            return LongTravelBagPlan.None;
+        }
+
+        /// <summary>
+        /// 下矿（含骷髅洞穴、火山）或长途前往矿洞/沙漠/姜岛出发前，检查背包空位与可存物品：
         /// 需要整理且当前地点或农场有空位箱子时，先自动执行一次 tidy_backpack purpose=mine 再出发，避免到了沙漠/矿洞才发现装不下折返。
         /// </summary>
-        private IEnumerable<object> TryAutoTidyBeforeMine(bool skull, bool volcano, Action<string> onTidied)
+        private IEnumerable<object> TryAutoTidyBeforeMine(bool skull, bool volcano, Action<string> onTidied, bool remindIfNoChestRoom = false)
         {
             if (Loc == null)
                 yield break;
@@ -582,16 +623,25 @@ namespace BlindWhaleFarmer
             if (!ShouldAutoTidyBeforeMineLocation(Loc.Name, Loc is MineShaft, Loc is VolcanoDungeon or Caldera,
                     inDesert, Loc.InIslandContext(), skull, volcano))
                 yield break;
+            int free = Player.freeSpotsInInventory();
             Func<Item, bool> keepExtra = volcano ? (i => i is WateringCan) : null;
             var keepSet = ItemsToKeep(keepExtra ?? (_ => false), new[] { "mine" });
             var toStore = Player.Items.Where(i => i != null && !keepSet.Contains(i)).ToList();
             if (toStore.Count == 0)
+            {
+                if (remindIfNoChestRoom && free <= 4)
+                    onTidied?.Invoke($"⚠ 出发前背包只剩 {free} 个空位，路上可能装不下，记得先存箱子或 tidy_backpack");
                 yield break;
+            }
             var chestLoc = PlayerChests(Loc).Any() ? Loc : Game1.getFarm();
             bool hasChestRoom = chestLoc != null
                 && PlayerChests(chestLoc).Any(c => toStore.Any(item => ChestHasRoomFor(c.chest, item)));
-            if (!NeedsMinePreTidy(Player.freeSpotsInInventory(), toStore.Count, hasChestRoom))
+            if (!NeedsMinePreTidy(free, toStore.Count, hasChestRoom))
+            {
+                if (remindIfNoChestRoom && free <= 4 && !hasChestRoom)
+                    onTidied?.Invoke($"⚠ 出发前背包只剩 {free} 个空位（没有空余箱子可自动整理），路上可能装不下，记得先 store_items 或 tidy_backpack");
                 yield break;
+            }
 
             ActionResult tidied = null;
             foreach (var s in TidyBackpack("", "mine", keepExtra))

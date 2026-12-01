@@ -76,7 +76,7 @@ namespace BlindWhaleFarmer
             }
             if (Game1.eventUp)
             {
-                why = Game1.CurrentEvent is { isFestival: true } ? "正在参加节日（节日里用 festival 工具：greet 打招呼、start 开始主活动、leave 离开）"
+                why = Game1.CurrentEvent is { isFestival: true } ? "正在参加节日（节日里用 festival 工具：greet 打招呼、shop/open_shop 逛摊位、start 开始主活动、leave 离开）"
                     : Game1.CurrentEvent == null ? StuckEventHint
                     : "正在播放剧情事件";
                 return true;
@@ -216,6 +216,7 @@ namespace BlindWhaleFarmer
                 if (fieldWork && (WorkLimit(loc) != null || !nextPassable))
                 {
                     Player.Halt();
+                    Player.FarmerSprite.StopAnimation();
                     o.Fail(WorkLimit(loc) ?? "去田里的路被新障碍挡住了");
                     yield break;
                 }
@@ -278,11 +279,14 @@ namespace BlindWhaleFarmer
                     if (Blocked(out string why))
                     {
                         Player.Halt();
+                        Player.FarmerSprite.StopAnimation();
                         o.Fail("移动被打断：" + why);
                         yield break;
                     }
                     if (Game1.currentLocation != loc)
                     {
+                        Player.Halt();
+                        Player.FarmerSprite.StopAnimation();
                         o.Fail("移动途中地点发生了变化");
                         yield break;
                     }
@@ -1032,14 +1036,38 @@ namespace BlindWhaleFarmer
         private IEnumerable<object> TravelTo(string name, bool detour, bool walkToDefaultSpot)
         {
             string tidyNote = null;
-            if (!Blocked(out _) && ResolveLocation(name)?.NameOrUniqueName == "SkullCave")
+            LongTravelBagPlan bagPlan = LongTravelBagPlan.None;
+            if (!Blocked(out _))
             {
-                foreach (var s in TryAutoTidyBeforeMine(skull: true, volcano: false, msg => tidyNote = msg))
-                    yield return s;
-                if (Blocked(out string afterTidyWhy))
+                var targetLoc = IsAiHomeAlias(name)
+                    ? (name.Trim() == "回家" ? ResolveSleepHome().house : ResolveAiHome().house)
+                    : ResolveLocation(name);
+                if (targetLoc != null)
                 {
-                    yield return ActionResult.Fail(afterTidyWhy);
-                    yield break;
+                    bagPlan = ClassifyLongTravelBagCheck(
+                        Loc?.NameOrUniqueName,
+                        Loc is MineShaft,
+                        Loc is VolcanoDungeon or Caldera,
+                        Loc is Desert or DesertFestival,
+                        Loc?.InIslandContext() == true,
+                        targetLoc.NameOrUniqueName,
+                        targetLoc.InIslandContext(),
+                        targetLoc is VolcanoDungeon or Caldera);
+                    if (bagPlan is LongTravelBagPlan.AutoTidyMine or LongTravelBagPlan.AutoTidySkull or LongTravelBagPlan.AutoTidyVolcano
+                        && Loc != null && Exits.PlanRoute(Loc, targetLoc.NameOrUniqueName) != null)
+                    {
+                        foreach (var s in TryAutoTidyBeforeMine(
+                            skull: bagPlan == LongTravelBagPlan.AutoTidySkull,
+                            volcano: bagPlan == LongTravelBagPlan.AutoTidyVolcano,
+                            msg => tidyNote = msg,
+                            remindIfNoChestRoom: true))
+                            yield return s;
+                        if (Blocked(out string afterTidyWhy))
+                        {
+                            yield return ActionResult.Fail(afterTidyWhy);
+                            yield break;
+                        }
+                    }
                 }
             }
             var o = new Outcome();
@@ -1062,9 +1090,16 @@ namespace BlindWhaleFarmer
                 }
             }
             // 回到农场：背包快满或者战利品攒多了，顺手收进箱子（收了什么由 Tools 接在结果后面）
+            int storedBefore = storedLootNotes.Count;
             if (o.Ok)
                 foreach (var s in StoreLootHere(storedLootNotes))
                     yield return s;
+            if (bagPlan == LongTravelBagPlan.ReturnHomeRemind && tidyNote == null && storedLootNotes.Count == storedBefore)
+            {
+                int freeNow = Player.freeSpotsInInventory();
+                if (freeNow <= 2)
+                    tidyNote = $"⚠ 背包只剩 {freeNow} 个空位，记得先 tidy_backpack 或 store_items 腾出空间";
+            }
             string msg = o.Message;
             if (tidyNote != null)
                 msg = string.IsNullOrEmpty(msg) ? tidyNote : msg + "。" + tidyNote;
@@ -1218,7 +1253,9 @@ namespace BlindWhaleFarmer
                     if (Exits.BugLandBlockedReason(targetName, Player.mailReceived.Contains("krobusUnseal"), Player.hasQuest("28"), Player.hasRustyKey) is string sealReason)
                         o.Fail(sealReason);
                     else
-                        o.Fail(blockedWhy != null ? $"{blockedWhy}；试过的其他路线也走不通" : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线");
+                        o.Fail(blockedWhy != null
+                            ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
+                            : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线，先 get_state 看当前位置和出口，或确认目的地是否已解锁");
                     yield break;
                 }
                 // 如果规划的路线要从 Forest 进 Woods，且该出口附近有大原木（602）挡着：
@@ -1310,7 +1347,7 @@ namespace BlindWhaleFarmer
                 if (!o.Ok)
                     yield break;
             }
-            o.Fail("路线太长，没有走到");
+            o.Fail("路线太长，没有走到。可以先 travel_to 到中间地点再继续，或用 get_state 看当前位置");
         }
 
         /// <summary>
@@ -1386,7 +1423,7 @@ namespace BlindWhaleFarmer
                 yield return s;
             if (!o.Ok)
             {
-                o.Fail($"走不到矿洞第 {mine.mineLevel} 层的出口梯子 ({ladder.X},{ladder.Y})：{o.Message}");
+                o.Fail($"走不到矿洞第 {mine.mineLevel} 层的出口梯子 ({ladder.X},{ladder.Y})：{o.Message}。先用 fight 清怪或 use_tool 敲开挡路石头，再 travel_to 出去");
                 yield break;
             }
             mine.checkAction(new xLocation(ladder.X, ladder.Y), Game1.viewport, Player);
@@ -1436,7 +1473,7 @@ namespace BlindWhaleFarmer
                         : Pathfinder.NearestStandTiles(Loc, clamped, onMap ? 1 : 2);
                     if (goals.Count == 0)
                     {
-                        o.Fail($"找不到通往去 {e.Target} 的出口的路（出口 ({tile.X},{tile.Y}) 附近不可通行）");
+                        o.Fail($"找不到通往去 {e.Target} 的出口的路（出口 ({tile.X},{tile.Y}) 附近不可通行）。先用 clear_area 清开挡路障碍，或 travel_to 传 detour=true 绕路");
                         yield break;
                     }
                     foreach (var s in GoToAny(goals, o, $"去 {e.Target} 的出口"))
@@ -1482,7 +1519,7 @@ namespace BlindWhaleFarmer
                         int maxDist = onMap ? 1 : 2;
                         if (cheb > maxDist || Pathfinder.IsBlockedByLocationSpecial(Loc, Pathfinder.FarmerTileBox(clamped.X, clamped.Y)))
                         {
-                            o.Fail($"走到了 ({me.X},{me.Y})，仍够不到去 {e.Target} 的出口 ({tile.X},{tile.Y})，不能穿过去");
+                            o.Fail($"走到了 ({me.X},{me.Y})，仍够不到去 {e.Target} 的出口 ({tile.X},{tile.Y})，不能穿过去。先用 clear_area 清开挡路障碍再重试");
                             yield break;
                         }
                         Game1.warpFarmer(e.Target, e.TargetTile.X, e.TargetTile.Y, Player.FacingDirection);
@@ -1664,11 +1701,11 @@ namespace BlindWhaleFarmer
                 {
                     string text = observer.DescribeMenu().Trim();
                     Game1.activeClickableMenu.exitThisMenu(playSound: false);
-                    o.Fail($"进不去 {e.Target}，门口弹出了：{text}");
+                    o.Fail($"进不去 {e.Target}，门口弹出了：{text}。按提示处理后再重试");
                     yield break;
                 }
             }
-            o.Fail($"没能进入 {e.Target}（门可能锁着或者还没开门）");
+            o.Fail($"没能进入 {e.Target}（门可能锁着或者还没开门）。用 get_state 看时间和门口情况，或 wait 等开门后再试");
         }
 
         /// <summary>
@@ -4745,6 +4782,8 @@ namespace BlindWhaleFarmer
 
         private (string shopId, string why)? SpecialShopHere()
         {
+            if (Game1.isFestival())
+                return null;
             switch (Loc)
             {
                 case Forest forest:
@@ -4752,8 +4791,6 @@ namespace BlindWhaleFarmer
                     var (open, why) = TravelingMerchantOpenState(forest.travelingMerchantDay, forest.ShouldTravelingMerchantVisitToday(), Game1.timeOfDay);
                     return open ? ("Traveler", null) : (null, why);
                 }
-                case BeachNightMarket:
-                    return ("Traveler", null);
                 case Sewer:
                     return ("ShadowShop", null);
                 case Club:
@@ -4820,6 +4857,7 @@ namespace BlindWhaleFarmer
         private static readonly Dictionary<string, string> SpecialShopWhere = new(StringComparer.OrdinalIgnoreCase)
         {
             ["Traveler"] = "森林 Forest（周五、周日；夜市在沙滩，沙漠节在沙漠）",
+            ["HatMouse"] = "煤矿森林 Forest 西南角废弃小屋（达成任意 1 个成就后全天营业，卖帽子）",
             ["ShadowShop"] = "下水道 Sewer（科罗布斯，要生锈钥匙）",
             ["Casino"] = "沙漠赌场 Club（要会员卡）",
             ["IslandTrade"] = "姜岛北边 IslandNorth",
@@ -4831,14 +4869,27 @@ namespace BlindWhaleFarmer
         };
         private static readonly ICollection<string> SpecialShopIds = SpecialShopWhere.Keys;
 
+        /// <summary>把常见中文/口语店名归一成标准 shop_id（目前用于帽子店）。纯逻辑，便于单测。</summary>
+        internal static string NormalizeShopAlias(string shopId)
+        {
+            if (string.IsNullOrWhiteSpace(shopId))
+                return shopId;
+            string s = shopId.Trim();
+            return s.ToLowerInvariant() switch
+            {
+                "帽子店" or "帽子鼠" or "帽子老鼠" or "hat mouse" or "hatshop" or "hat shop" => "HatMouse",
+                _ => s
+            };
+        }
+
         /// <summary>
         /// 判定特殊商店（旅行货车/科罗布斯/沙漠商人等）与同地图上其他 OpenShop 柜台的优先级，
-        /// 避免旅行货车未营业时抢先报错、挡住同一张图（如 Forest）里其他模组摊位。纯逻辑，便于单测。
+        /// 避免旅行货车未营业时抢先报错、挡住同一张图（如 Forest）里帽子店或其他模组摊位。纯逻辑，便于单测。
         /// </summary>
         internal static (string openSpecial, string failMsg, bool fallThrough) ResolveSpecialShopChoice(
             string requestedId, (string id, string why)? special, IReadOnlyList<string> otherShopIds)
         {
-            string req = requestedId?.Trim() ?? "";
+            string req = NormalizeShopAlias(requestedId)?.Trim() ?? "";
             bool hasReq = req.Length > 0;
             bool reqIsSpecial = hasReq && SpecialShopIds.Contains(req);
             bool hasOthers = otherShopIds != null && otherShopIds.Count > 0;
@@ -4849,6 +4900,8 @@ namespace BlindWhaleFarmer
 
             if (specialId == null)
             {
+                if (reqMatchesOther)
+                    return (null, null, true);
                 // 特殊商店今天未开：只有明确点名特殊店，或本地没有其他 OpenShop 时才报错；否则交给后面的 OpenShop 流程
                 if (reqIsSpecial || (!hasReq && !hasOthers))
                     return (null, specialWhy, false);
@@ -4876,9 +4929,30 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> OpenShop(string shopId)
         {
+            bool prevFestWalk = festivalWalk;
+            if (Game1.CurrentEvent is { isFestival: true } festEv)
+            {
+                if (FestivalMainRunning(festEv))
+                {
+                    yield return ActionResult.Fail("节日主活动正在进行，现在不能逛商店，先 festival start 参加主活动");
+                    yield break;
+                }
+                if (FestivalFreeRoam())
+                    festivalWalk = true;
+            }
+            try
+            {
             if (Blocked(out string blockedWhy))
             {
                 yield return ActionResult.Fail(blockedWhy);
+                yield break;
+            }
+            shopId = NormalizeShopAlias(shopId);
+            if (Loc is Forest && !string.IsNullOrWhiteSpace(shopId)
+                && shopId.Equals("HatMouse", StringComparison.OrdinalIgnoreCase)
+                && Player.achievements.Count == 0)
+            {
+                yield return ActionResult.Fail("帽子店（HatMouse）在煤矿森林西南角废弃小屋，达成任意 1 个成就后才会开门");
                 yield break;
             }
             // 这张地图上的店：原版表里的 + 地图上 Action OpenShop 的柜台（SVE 这类模组的店都是这么挂的）
@@ -4904,7 +4978,9 @@ namespace BlindWhaleFarmer
                 yield return so.Ok ? ActionResult.Success("已打开商店：\n" + observer.DescribeMenu()) : ActionResult.Fail(so.Message);
                 yield break;
             }
-            if (Loc is not DesertFestival && !string.IsNullOrWhiteSpace(shopId) && SpecialShopWhere.TryGetValue(shopId.Trim(), out string shopWhere))
+            if (Loc is not DesertFestival && !string.IsNullOrWhiteSpace(shopId)
+                && !here.Any(s => s.Id.Equals(shopId.Trim(), StringComparison.OrdinalIgnoreCase))
+                && SpecialShopWhere.TryGetValue(shopId.Trim(), out string shopWhere))
             {
                 yield return ActionResult.Fail($"{shopId} 在{shopWhere}，先 travel_to 过去再 open_shop");
                 yield break;
@@ -4995,6 +5071,11 @@ namespace BlindWhaleFarmer
                     yield return s;
             }
             yield return ActionResult.Fail(tries.Count > 1 ? $"{shopId} 的 {tries.Count} 处柜台都试了，没开：{lastWhy}" : lastWhy);
+            }
+            finally
+            {
+                festivalWalk = prevFestWalk;
+            }
         }
 
         /// <summary>
@@ -5096,10 +5177,12 @@ namespace BlindWhaleFarmer
             }
             for (int t = 0; t < 60 && Game1.activeClickableMenu == null; t++)
                 yield return null;
-            // 罗宾、克林特、玛妮这类柜台会先问“买东西 / 升级 / 离开”：选买东西那一项
+            // 罗宾、克林特、玛妮这类柜台会先问“买东西 / 升级 / 离开”：选买东西那一项；展览会星星币兑换摊位是“是 / 否”
             if (Game1.activeClickableMenu is DialogueBox { isQuestion: true } ask && ask.responses != null)
             {
-                int shop = Array.FindIndex(ask.responses, r => r.responseKey is "Shop" or "Supplies" or "Buy" or "Purchase");
+                bool inFest = Game1.CurrentEvent is { isFestival: true };
+                int shop = Array.FindIndex(ask.responses, r => r.responseKey is "Shop" or "Supplies" or "Buy" or "Purchase"
+                    || (inFest && r.responseKey is "Yes" or "yes"));
                 if (shop >= 0)
                 {
                     for (int t = 0; t < 60 && (ask.transitioning || ask.safetyTimer > 0); t++)
@@ -5127,6 +5210,8 @@ namespace BlindWhaleFarmer
                 string text = db.getCurrentString();
                 o.Fail($"{what}没开：{text}");
             }
+            else if (what == "Festival_StardewValleyFair_StarTokens")
+                o.Fail($"{what}没开：星星币兑换摊位的奖品可能已经全部换完");
             else
                 o.Fail($"{what}没开：对着柜台 ({counter.X},{counter.Y}) 按了动作键，没弹出商店（店主不在柜台或者不在营业时间）");
         }
@@ -5150,8 +5235,9 @@ namespace BlindWhaleFarmer
             if (loc?.Map == null)
                 return list;
             var shops = DataLoader.Shops(Game1.content);
+            var festEv = Game1.CurrentEvent is { isFestival: true } ev && loc == Game1.currentLocation ? ev : null;
             // 地图上挂了 Action OpenShop 的柜台先算：模组改过的原版店（SVE 的 JojaMart 柜台是 “OpenShop Joja …”，没有原版的 JojaShop）也能找到柜台
-            var tiles = ShopTiles(loc).AsEnumerable();
+            var tiles = ShopTiles(loc, festEv).AsEnumerable();
             if (loc is DesertFestival)
             {
                 bool open = Utility.IsPassiveFestivalOpen("DesertFestival");
@@ -5165,10 +5251,17 @@ namespace BlindWhaleFarmer
                     _ => t.id
                 }, t.tile)).Where(t => t.id != null);
             }
+            if (loc is BeachNightMarket bnm)
+            {
+                int day = bnm.getDayOfNightMarket();
+                tiles = tiles.Select(t => (id: t.id == "NightMarket_MagicBoat" ? $"Festival_NightMarket_MagicBoat_Day{day}" : t.id, t.tile));
+            }
+            if (loc is Forest && festEv == null)
+                tiles = tiles.Where(t => !t.id.Equals("HatMouse", StringComparison.OrdinalIgnoreCase) || Game1.player?.achievements.Count > 0);
             foreach (var grp in tiles.GroupBy(t => t.id, StringComparer.OrdinalIgnoreCase))
-                if (shops.ContainsKey(grp.Key))
+                if (shops.ContainsKey(grp.Key) || festEv != null)
                     list.Add(new ShopSpot(grp.Key, grp.First().tile, ShopDisplayName(grp.Key)) { Counters = grp.Select(g => g.tile).ToList() });
-            if (ShopByLocation.TryGetValue(loc.Name, out string vanilla) && shops.ContainsKey(vanilla)
+            if (festEv == null && ShopByLocation.TryGetValue(loc.Name, out string vanilla) && shops.ContainsKey(vanilla)
                 && !list.Any(s => s.Id.Equals(vanilla, StringComparison.OrdinalIgnoreCase)))
                 list.Add(new ShopSpot(vanilla, null, null));
             return list;
@@ -5178,10 +5271,11 @@ namespace BlindWhaleFarmer
 
         public static void ClearShopTileCache() => shopTileCache.Clear();
 
-        /// <summary>记录 Buildings 层的商店柜台格。沙漠节摊位先记动作，店 id 在 ShopsHere 里按实际摊主解析。</summary>
-        private static List<(string id, Point tile)> ShopTiles(GameLocation loc)
+        /// <summary>记录 Buildings 层的商店柜台格。节日地图、夜市商船与沙漠节摊位都在这里登记。</summary>
+        private static List<(string id, Point tile)> ShopTiles(GameLocation loc, Event festEv = null)
         {
-            string key = loc.NameOrUniqueName + "#" + Pathfinder.MapWidth(loc) + "x" + Pathfinder.MapHeight(loc);
+            string key = loc.NameOrUniqueName + "#" + Pathfinder.MapWidth(loc) + "x" + Pathfinder.MapHeight(loc)
+                + (festEv != null ? "@" + festEv.id : "");
             if (shopTileCache.TryGetValue(key, out var cached))
                 return cached;
             var found = new List<(string, Point)>();
@@ -5191,9 +5285,32 @@ namespace BlindWhaleFarmer
                     for (int y = 0; y < layer.LayerHeight; y++)
                     {
                         string action = loc.doesTileHaveProperty(x, y, "Action", "Buildings");
-                        string id = action?.StartsWith("OpenShop ") == true
-                            ? action.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) : null;
-                        if (loc is DesertFestival)
+                        string id = null;
+                        if (action != null)
+                        {
+                            string[] parts = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                            if (parts.Length >= 2 && parts[0].Equals("OpenShop", StringComparison.OrdinalIgnoreCase))
+                                id = festEv != null ? ResolveFestivalShopId(festEv.id, parts[1]) : parts[1];
+                            else if (festEv != null && parts.Length >= 2 && parts[0].Equals("Shop", StringComparison.OrdinalIgnoreCase))
+                                id = ResolveFestivalShopId(festEv.id, parts[1]);
+                        }
+                        if (festEv != null && id == null && festEv.isSpecificFestival("fall16")
+                            && loc.getTileIndexAt(new xLocation(x, y), "Buildings", "untitled tile sheet") is 510 or 511)
+                            id = "Festival_StardewValleyFair_StarTokens";
+                        if (festEv == null && loc is Forest && id == null && loc.getTileIndexAt(new xLocation(x, y), "Buildings", "outdoors") == 1972)
+                            id = "HatMouse";
+                        if (festEv == null && loc is BeachNightMarket && id == null)
+                        {
+                            int nmTile = loc.getTileIndexAt(new xLocation(x, y), "Buildings", "night market");
+                            id = nmTile switch
+                            {
+                                595 => "Festival_NightMarket_DecorationBoat",
+                                399 => "Traveler",
+                                70 => "NightMarket_MagicBoat",
+                                _ => null
+                            };
+                        }
+                        if (festEv == null && loc is DesertFestival)
                         {
                             if (action is "DesertVendor" or "DesertEggShop")
                                 id = action;
@@ -5213,6 +5330,18 @@ namespace BlindWhaleFarmer
         /// <summary>店主的名字（比如 SVE 的“HighlandsDwarf”换成村民显示名），拿不到就返回 null。</summary>
         private static string ShopDisplayName(string id)
         {
+            if (id.Equals("HatMouse", StringComparison.OrdinalIgnoreCase))
+                return "帽子店";
+            if (id.Equals("Festival_StardewValleyFair_StarTokens", StringComparison.OrdinalIgnoreCase))
+                return "星星币兑换摊位";
+            if (id.Equals("Festival_FestivalOfIce_TravelingMerchant", StringComparison.OrdinalIgnoreCase))
+                return "旅行货车摊位";
+            if (id.Equals("Festival_NightMarket_DecorationBoat", StringComparison.OrdinalIgnoreCase))
+                return "装饰船";
+            if (id.StartsWith("Festival_NightMarket_MagicBoat", StringComparison.OrdinalIgnoreCase))
+                return "魔法商船";
+            if (id.StartsWith("Festival_", StringComparison.OrdinalIgnoreCase) && id.EndsWith("_Pierre", StringComparison.OrdinalIgnoreCase))
+                return "皮埃尔节日摊位";
             try
             {
                 var owner = DataLoader.Shops(Game1.content)[id].Owners?.FirstOrDefault(o => o.Name is not ("AnyOrNone" or "Any" or "None"));
@@ -5337,13 +5466,15 @@ namespace BlindWhaleFarmer
                 }
                 craftNote = $"（提示：你会做{recipe.DisplayName}，每个要 {need}，以后材料够就用 craft 自己做，比买省钱）";
             }
-            int moneyBefore = Player.Money;
+            string unit = ShopCurrencyUnit(shop.currency);
+            string curName = ShopCurrencyName(shop.currency);
+            int moneyBefore = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
             if (info.Price * count > moneyBefore && info.Price > 0)
             {
                 count = moneyBefore / info.Price;
                 if (count <= 0)
                 {
-                    yield return ActionResult.Fail($"钱不够（单价 {info.Price}g，你只有 {moneyBefore}g）");
+                    yield return ActionResult.Fail($"{curName}不够（单价 {info.Price}{unit}，你只有 {moneyBefore}{unit}）");
                     yield break;
                 }
             }
@@ -5361,10 +5492,11 @@ namespace BlindWhaleFarmer
                 shop.heldItem = null;
             }
             yield return null;
-            int spent = moneyBefore - Player.Money;
+            int moneyAfter = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
+            int spent = moneyBefore - moneyAfter;
             yield return spent > 0 || info.Price == 0
-                ? ActionResult.Success($"买了 {count} 个 {name}，花费 {spent}g，剩余 {Player.Money}g{craftNote}")
-                : ActionResult.Fail($"没买成 {name}（钱或交换物不够，或者不能购买）");
+                ? ActionResult.Success($"买了 {count} 个 {name}，花费 {spent}{unit}，剩余 {moneyAfter}{unit}{craftNote}")
+                : ActionResult.Fail($"没买成 {name}（{curName}或交换物不够，或者不能购买）");
         }
 
         public IEnumerable<object> Sell(string itemSpec, int? count, bool force = false)
@@ -6111,10 +6243,15 @@ namespace BlindWhaleFarmer
                 var route = Exits.PlanRoute(from, home.NameOrUniqueName);
                 if (route == null)
                     return null;
+                string curLocName = from.NameOrUniqueName;
                 foreach (var e in route)
                 {
                     tiles += Util.Manhattan(cur, e.Tile);
-                    cur = e.TargetTile;
+                    var dest = Game1.getLocationFromName(e.Target);
+                    cur = Exits.RouteArrivalTile(curLocName, dest, e.TargetTile);
+                    if (cur == Point.Zero && e.Target.Equals("BoatTunnel", StringComparison.OrdinalIgnoreCase))
+                        cur = new Point(6, 12);
+                    curLocName = e.Target;
                     hops++;
                 }
             }
@@ -6145,13 +6282,26 @@ namespace BlindWhaleFarmer
                 : null;
         }
 
-        /// <summary>走 tiles 格、切 hops 次地图大约要多少游戏分钟（向上取整到 10 分钟）。算法见 EstimateMinutesToBed。</summary>
+        /// <summary>
+        /// 按常态跑步速度估算走 tiles 格、切 hops 次地图大约要多少游戏分钟（向上取整到 10 分钟）。
+        /// 不用 Farmer.getMovementSpeed()：它会受挥工具(2f)、斜走(×0.707)、短时减速 debuff 与单帧 ElapsedGameTime 波动影响，
+        /// 在火山等长距离估时会把正常 ~300 分钟放大到 700~1060 分钟。
+        /// </summary>
+        internal static int EstimateWalkMinutes(double tiles, int hops, float sustainedSpeed, int msPerGameMinute = 700)
+        {
+            float speed = Math.Clamp(sustainedSpeed, 2f, 10f);
+            double tilesPerGameMinute = speed * 0.066 * Math.Max(100, msPerGameMinute) / 64.0;
+            int minutes = (int)Math.Ceiling(Math.Max(0, tiles) * 1.3 / tilesPerGameMinute) + Math.Max(0, hops) * 2;
+            return (minutes + 9) / 10 * 10;
+        }
+
+        /// <summary>走 tiles 格、切 hops 次地图大约要多少游戏分钟（向上取整到 10 分钟）。算法见 EstimateWalkMinutes。</summary>
         private static int WalkMinutes(double tiles, int hops)
         {
-            float speed = Math.Clamp(Player.getMovementSpeed(), 2f, 10f);
-            double tilesPerGameMinute = speed * 60 / 64 * Game1.realMilliSecondsPerGameMinute / 1000.0;
-            int minutes = (int)Math.Ceiling(tiles * 1.3 / tilesPerGameMinute) + hops * 2;
-            return (minutes + 9) / 10 * 10;
+            float sustainedSpeed = Player.Stamina <= 0
+                ? 2f
+                : Math.Clamp(Math.Max(Player.speed, 5) + Math.Max(0f, Player.addedSpeed), 2f, 10f);
+            return EstimateWalkMinutes(tiles, hops, sustainedSpeed, Game1.realMilliSecondsPerGameMinute);
         }
 
         /// <summary>沿路线从现在的位置走到第 upTo 个出口（含）门前大约要多少游戏分钟。</summary>

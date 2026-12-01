@@ -65,6 +65,7 @@ partial class Program
         TestGiftInfoReverse(tActions, schema, readOnly);
         TestSveCompat(asm);
         TestVolcanoTravel(asm);
+        TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);
         TestDarkTalismanQuestLine(asm, tActions);
 
@@ -408,6 +409,7 @@ partial class Program
         string fBad = F("背包,钱包");
         Check(fBad.Contains("0: 锄头") && fBad.Contains("钱包 没有对应的段落"), "section 写错的名字明说：" + Shorten(fBad.Substring(fBad.LastIndexOf('（'))));
         Check(!F("背包").Contains("没有对应的段落"), "section 都对上时不报写错");
+        FestivalAndSaveTests.Run(asm, Check);
         if (noHttp)
         {
             var offlineInstructions = (string)tServer.GetProperty("Instructions", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);

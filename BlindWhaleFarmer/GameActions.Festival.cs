@@ -88,6 +88,10 @@ namespace BlindWhaleFarmer
                         foreach (var s in LeaveFestival())
                             yield return s;
                         break;
+                    case "shop":
+                        foreach (var s in OpenShop(null))
+                            yield return s;
+                        break;
                     case "grange":
                         if (Game1.CurrentEvent is { isFestival: true } fair && fair.isSpecificFestival("fall16"))
                         {
@@ -100,7 +104,7 @@ namespace BlindWhaleFarmer
                             yield return ActionResult.Fail("只有星露谷展览会才有展示柜");
                         break;
                     default:
-                        yield return ActionResult.Fail("action 只能是 enter（进入）、greet（和大家打招呼）、start（找刘易斯开始主活动）、leave（离开）");
+                        yield return ActionResult.Fail("action 只能是 enter（进入）、greet（和大家打招呼）、shop（逛节日商店）、start（找刘易斯开始主活动）、leave（离开）");
                         break;
                 }
             }
@@ -152,9 +156,71 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"没能进入{fest.Name}：{(o.Ok ? "节日没有开始" : o.Message)}");
                 yield break;
             }
-            yield return ActionResult.Success($"进入了{fest.Name}。节日里时间不走。{FestivalPeople()}"
-                + "接下来：festival greet 和大家打招呼（加好感），再 festival start 找刘易斯开始主活动；不想参加主活动就 festival leave");
+            var festShops = ShopsHere(Loc);
+            string shopNote = festShops.Count > 0
+                ? $"场内商店：{string.Join("、", festShops.Select(s => s.Describe()))}（用 open_shop 或 festival shop 打开，buy 购买）。"
+                : "";
+            yield return ActionResult.Success($"进入了{fest.Name}。节日里时间不走。{FestivalPeople()}{shopNote}"
+                + "接下来：festival greet 和大家打招呼（加好感），open_shop 逛摊位，再 festival start 找刘易斯开始主活动；不想参加主活动就 festival leave");
         }
+
+        /// <summary>按原版 Event.checkAction 规则解析节日地图 Buildings 层的 Shop / OpenShop 动作对应的 shop_id。纯逻辑，便于单测。</summary>
+        internal static string ResolveFestivalShopId(string festivalId, string actionArg)
+        {
+            if (string.IsNullOrWhiteSpace(actionArg))
+                return null;
+            string arg = actionArg.Trim();
+            if (!arg.Equals("shop", StringComparison.OrdinalIgnoreCase))
+                return arg;
+            return (festivalId ?? "").Trim().ToLowerInvariant() switch
+            {
+                "festival_spring13" => "Festival_EggFestival_Pierre",
+                "festival_spring24" => "Festival_FlowerDance_Pierre",
+                "festival_summer11" => "Festival_Luau_Pierre",
+                "festival_summer28" => "Festival_DanceOfTheMoonlightJellies_Pierre",
+                "festival_fall27" => "Festival_SpiritsEve_Pierre",
+                "festival_winter8" => "Festival_FestivalOfIce_TravelingMerchant",
+                "festival_winter25" => "Festival_FeastOfTheWinterStar_Pierre",
+                _ => null
+            };
+        }
+
+        /// <summary>原版节日当天的场内商店简述（供 get_state 提示用）。纯逻辑，便于单测。</summary>
+        internal static string FestivalShopHintForDay(string season, int dayOfMonth)
+        {
+            return ((season ?? "").Trim().ToLowerInvariant(), dayOfMonth) switch
+            {
+                ("spring", 13) => "皮埃尔摊位（草莓种子 100g 等）",
+                ("spring", 24) => "皮埃尔摊位（花盆配方、珍奇乌鸦等）",
+                ("summer", 11) => "皮埃尔摊位（杨桃、装饰等）",
+                ("summer", 28) => "皮埃尔摊位（海泡布丁、装饰等）",
+                ("fall", 16) => "星星币兑换摊位（星星币换星之果实 2000 币、珍奇乌鸦等）",
+                ("fall", 27) => "皮埃尔摊位（南瓜灯配方、珍奇乌鸦等）",
+                ("winter", 8) => "旅行货车摊位（珍奇乌鸦、装饰等）",
+                ("winter", 25) => "皮埃尔摊位（装饰、食谱等）",
+                _ => null
+            };
+        }
+
+        /// <summary>ShopMenu.currency 对应的价格单位文字（0=g、1=星星币、2=齐币、4=齐钻）。纯逻辑，便于单测。</summary>
+        internal static string ShopCurrencyUnit(int currency) => currency switch
+        {
+            0 => "g",
+            1 => " 星星币",
+            2 => " 齐币",
+            4 => " 齐钻",
+            _ => ""
+        };
+
+        /// <summary>ShopMenu.currency 对应的货币名称。纯逻辑，便于单测。</summary>
+        internal static string ShopCurrencyName(int currency) => currency switch
+        {
+            0 => "钱",
+            1 => "星星币",
+            2 => "齐币",
+            4 => "齐钻",
+            _ => "货币"
+        };
 
         /// <summary>节日上有哪些村民（Event.actors）。</summary>
         private static string FestivalPeople()

@@ -251,6 +251,77 @@ namespace BlindWhaleFarmer
             return $"{name} x{ing.stack}{quality}";
         }
 
+        internal readonly record struct FishSpawnSummary(
+            string LocationName,
+            string Label,
+            bool IgnoreFishData,
+            string Season,
+            Microsoft.Xna.Framework.Rectangle? BobberPosition,
+            bool CanUseTrainingRod);
+
+        /// <summary>纯逻辑格式化鱼的季节/时间/天气/地点，支持 Data/Locations 的 IgnoreFishDataRequirements 与 BobberPosition。</summary>
+        internal static string FormatFishWhereWhen(string fishRaw, IReadOnlyList<FishSpawnSummary> spawns)
+        {
+            if (string.IsNullOrEmpty(fishRaw))
+                return null;
+            string[] f = fishRaw.Split("/");
+            if (f.Length > 1 && f[1] == "trap")
+                return "蟹笼：" + (f.Length > 4 && f[4] == "ocean" ? "放海里" : "放淡水（河、湖）里");
+            bool allIgnoreFishData = spawns != null && spawns.Count > 0 && spawns.All(s => s.IgnoreFishData);
+            var parts = new List<string>();
+            if (allIgnoreFishData)
+            {
+                var locSeasons = spawns.Select(s => s.Season).Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+                parts.Add(locSeasons.Count == 0 || locSeasons.Count >= 4
+                    ? "四季"
+                    : string.Join("", locSeasons.Select(s => s switch
+                        { "spring" => "春", "summer" => "夏", "fall" => "秋", "winter" => "冬", _ => s })) + "季");
+                parts.Add("全天");
+            }
+            else
+            {
+                if (f.Length > 6)
+                {
+                    var seasons = ArgUtility.SplitBySpace(f[6]);
+                    parts.Add(seasons.Length >= 4 ? "四季" : string.Join("", seasons.Select(s => s switch
+                        { "spring" => "春", "summer" => "夏", "fall" => "秋", "winter" => "冬", _ => s })) + "季");
+                }
+                if (f.Length > 7 && f[7] != "both")
+                    parts.Add(f[7] == "rainy" ? "雨天" : "晴天");
+                if (f.Length > 5)
+                {
+                    var hours = ArgUtility.SplitBySpace(f[5]);
+                    var spans = new List<string>();
+                    for (int i = 0; i + 1 < hours.Length; i += 2)
+                        if (int.TryParse(hours[i], out int a) && int.TryParse(hours[i + 1], out int b) && !(a <= 600 && b >= 2600))
+                            spans.Add($"{Util.TimeString(a)}-{Util.TimeString(Math.Min(b, 2600))}");
+                    parts.Add(spans.Count > 0 ? string.Join("、", spans) : "全天");
+                }
+            }
+            var where = new List<string>();
+            if (spawns != null)
+            {
+                foreach (var sp in spawns)
+                {
+                    string label = sp.Label;
+                    if (sp.BobberPosition is { } r)
+                    {
+                        if (sp.LocationName == "Forest" && r.X == 51 && r.Y == 100)
+                            label += "南边瀑布底水潭(浮漂落 x=51..65, y≥100)";
+                        else
+                            label += $"(浮漂落 x={r.Left}..{r.Right - 1}, y={r.Top}..{r.Bottom - 1})";
+                    }
+                    if (!where.Contains(label))
+                        where.Add(label);
+                }
+            }
+            if (where.Count > 0)
+                parts.Add("在 " + string.Join("/", where.Take(5)) + (where.Count > 5 ? " 等" : ""));
+            if (spawns != null && spawns.Count > 0 && spawns.All(s => !s.CanUseTrainingRod))
+                parts.Add("不能用训练用鱼竿");
+            return string.Join("，", parts);
+        }
+
         /// <summary>
         /// 鱼在哪、什么时候能钓（读 Data/Fish 的季节、天气、时间，和 Data/Locations 里哪些地图放了这种鱼）。
         /// 不是鱼返回 null。条件很复杂的（比如只在某片水域、要特定条件）以游戏为准，这里只给个大概。
@@ -264,52 +335,42 @@ namespace BlindWhaleFarmer
             try { fish = DataLoader.Fish(Game1.content); } catch { return null; }
             if (!fish.TryGetValue(id, out string raw))
                 return null;
-            string[] f = raw.Split("/");
-            if (f.Length > 1 && f[1] == "trap")
-                return "蟹笼：" + (f.Length > 4 && f[4] == "ocean" ? "放海里" : "放淡水（河、湖）里");
-            var parts = new List<string>();
-            if (f.Length > 6)
-            {
-                var seasons = ArgUtility.SplitBySpace(f[6]);
-                parts.Add(seasons.Length >= 4 ? "四季" : string.Join("", seasons.Select(s => s switch
-                    { "spring" => "春", "summer" => "夏", "fall" => "秋", "winter" => "冬", _ => s })) + "季");
-            }
-            if (f.Length > 7 && f[7] != "both")
-                parts.Add(f[7] == "rainy" ? "雨天" : "晴天");
-            if (f.Length > 5)
-            {
-                var hours = ArgUtility.SplitBySpace(f[5]);
-                var spans = new List<string>();
-                for (int i = 0; i + 1 < hours.Length; i += 2)
-                    if (int.TryParse(hours[i], out int a) && int.TryParse(hours[i + 1], out int b) && !(a <= 600 && b >= 2600))
-                        spans.Add($"{Util.TimeString(a)}-{Util.TimeString(Math.Min(b, 2600))}");
-                parts.Add(spans.Count > 0 ? string.Join("、", spans) : "全天");
-            }
-            var where = new List<string>();
+            var spawns = new List<FishSpawnSummary>();
+            bool hasIsland = false;
             foreach (var (name, data) in Game1.locationData)
             {
                 // Temp、fishingGame 是节日小游戏用的临时地图
                 if (name is "Default" or "Temp" or "fishingGame" || data?.Fish == null)
                     continue;
-                if (data.Fish.Any(s => s.ItemId == qualifiedId || s.ItemId == id))
+                var matching = data.Fish.Where(s => s.ItemId == qualifiedId || s.ItemId == id).ToList();
+                if (matching.Count == 0)
+                    continue;
+                string label = name switch
                 {
-                    string label = name switch
-                    {
-                        "UndergroundMine" => "矿洞20/60/100层",
-                        "Submarine" => "夜市潜水艇",
-                        "Caldera" => "火山口",
-                        _ when name.StartsWith("Island") => "姜岛",
-                        _ => Game1.getLocationFromName(name)?.DisplayName,
-                    };
-                    label = label != null && label != name ? $"{label}({name})" : name;
-                    if (name.StartsWith("Island") && where.Any(w => w.StartsWith("姜岛")))
-                        continue;
-                    where.Add(name.StartsWith("Island") ? "姜岛" : label);
+                    "UndergroundMine" => "矿洞20/60/100层",
+                    "Submarine" => "夜市潜水艇",
+                    "Caldera" => "火山口",
+                    _ when name.StartsWith("Island") => "姜岛",
+                    _ => Game1.getLocationFromName(name)?.DisplayName,
+                };
+                label = name.StartsWith("Island") ? "姜岛" : (label != null && label != name ? $"{label}({name})" : name);
+                if (name.StartsWith("Island"))
+                {
+                    if (hasIsland) continue;
+                    hasIsland = true;
+                }
+                foreach (var s in matching)
+                {
+                    spawns.Add(new FishSpawnSummary(
+                        name,
+                        label,
+                        s.IgnoreFishDataRequirements,
+                        s.Season?.ToString().ToLowerInvariant(),
+                        s.BobberPosition,
+                        s.CanUseTrainingRod != false));
                 }
             }
-            if (where.Count > 0)
-                parts.Add("在 " + string.Join("/", where.Take(5)) + (where.Count > 5 ? " 等" : ""));
-            return string.Join("，", parts);
+            return FormatFishWhereWhen(raw, spawns);
         }
 
         /// <summary>和 Bundle.IsValidItemForThisIngredientDescription 相同的判断（不含腌制品的风味细节，提交时以游戏判断为准）。</summary>

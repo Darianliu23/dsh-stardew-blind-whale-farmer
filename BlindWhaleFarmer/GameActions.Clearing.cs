@@ -26,9 +26,9 @@ namespace BlindWhaleFarmer
         internal static bool IsGrabbable(StardewValley.Object obj) =>
             obj != null && obj.IsSpawnedObject && !obj.questItem.Value && !obj.bigCraftable.Value && obj is not BreakableContainer
             && !obj.IsBreakableStone() && !obj.IsWeeds()
-            && (obj.isForage() || obj.Category is StardewValley.Object.GemCategory or StardewValley.Object.mineralsCategory
-                // 矿洞地上还会刷珍珠、恐龙蛋、海草（MineShaft.getRandomItemForThisLevel），不算采集物也不是矿物，一样用手拿
-                || obj.QualifiedItemId is "(O)797" or "(O)107" or "(O)152");
+            && (obj.QualifiedItemId is "(O)797" or "(O)107" or "(O)152" or "(O)852"
+                || obj.Category is StardewValley.Object.GemCategory or StardewValley.Object.mineralsCategory
+                || obj.isForage());
 
         /// <summary>
         /// 这格挡路的东西能不能清掉。杂草、木桶（游戏里 isHeavyHitter 的工具都能打：武器、镰刀、镐子、斧头、锄头）、
@@ -119,7 +119,7 @@ namespace BlindWhaleFarmer
             {
                 if (stopOnThreat && (NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f))
                 {
-                    o.Fail($"清{name}时有怪靠近");
+                    o.Fail($"清{name}时有怪靠近", interruptedByThreat: true);
                     yield break;
                 }
                 foreach (var s in UseToolOnce(tool, p, o))

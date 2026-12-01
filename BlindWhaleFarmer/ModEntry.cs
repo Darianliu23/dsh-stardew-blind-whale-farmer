@@ -99,6 +99,7 @@ namespace BlindWhaleFarmer
                 Exits.ClearCache();
                 GameActions.ClearShopTileCache();
                 GameActions.RecordOpenQuests();
+                GameActions.RecordMailboxSnapshot(isNewDay: true);
                 Session.OnDayStarted();
             };
             helper.Events.Content.AssetsInvalidated += (_, e) =>
@@ -121,6 +122,7 @@ namespace BlindWhaleFarmer
                 MainThread.ResetInventory();
                 Observer.ResetScreenHistory();
                 GameActions.ResetSocialState();
+                GameActions.ResetMailTracking();
                 Actions.LoadFields(null);
                 Agent.Stop("回到了标题画面");
             };
@@ -242,6 +244,8 @@ namespace BlindWhaleFarmer
             MainThread.ResetInventory(worldReady: true);
             Observer.ResetScreenHistory();
             GameActions.ResetSocialState();
+            GameActions.ResetMailTracking();
+            GameActions.RecordMailboxSnapshot(isNewDay: false);
             GameActions.RecordOpenQuests();
             var data = Helper.Data.ReadJsonFile<SaveData>(NotesFile) ?? new SaveData();
             Agent.Notes = data.Notes ?? "";
@@ -347,6 +351,84 @@ namespace BlindWhaleFarmer
 
         private string NotesFile => Path.Combine("data", Constants.SaveFolderName + ".json");
 
+        private static readonly string AiSavesFile = Path.Combine("data", "ai-saves.json");
+        private readonly object aiSavesLock = new();
+        private string recordedActionSave;
+
+        internal sealed class AiSaveRegistry
+        {
+            public string LastAiSave { get; set; }
+            public List<string> AiSaves { get; set; } = new();
+        }
+
+        internal AiSaveRegistry ReadAiSaves()
+        {
+            AiSaveRegistry reg;
+            lock (aiSavesLock)
+            {
+                try
+                {
+                    reg = Helper.Data.ReadJsonFile<AiSaveRegistry>(AiSavesFile) ?? new AiSaveRegistry();
+                }
+                catch
+                {
+                    reg = new AiSaveRegistry();
+                }
+            }
+            reg.AiSaves ??= new List<string>();
+            var merged = new HashSet<string>(reg.AiSaves.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(reg.LastAiSave))
+                merged.Add(reg.LastAiSave);
+            // 兼容已有存档：以前 AI 写过笔记/留着清单的 data/<存档名>.json 也算 AI 玩过的存档
+            try
+            {
+                string dataDir = Path.Combine(Helper.DirectoryPath, "data");
+                if (Directory.Exists(dataDir))
+                    foreach (string file in Directory.GetFiles(dataDir, "*.json"))
+                    {
+                        string name = Path.GetFileNameWithoutExtension(file);
+                        if (!string.IsNullOrWhiteSpace(name) && !name.Equals("ai-saves", StringComparison.OrdinalIgnoreCase))
+                            merged.Add(name);
+                    }
+            }
+            catch { /* 忽略扫描错误 */ }
+            return new AiSaveRegistry { LastAiSave = reg.LastAiSave, AiSaves = merged.ToList() };
+        }
+
+        internal void RecordAiSave(string slot)
+        {
+            if (string.IsNullOrWhiteSpace(slot))
+                return;
+            slot = slot.Trim();
+            lock (aiSavesLock)
+            {
+                try
+                {
+                    var reg = Helper.Data.ReadJsonFile<AiSaveRegistry>(AiSavesFile) ?? new AiSaveRegistry();
+                    reg.AiSaves ??= new List<string>();
+                    if (!reg.AiSaves.Any(s => s.Equals(slot, StringComparison.OrdinalIgnoreCase)))
+                        reg.AiSaves.Add(slot);
+                    reg.LastAiSave = slot;
+                    Helper.Data.WriteJsonFile(AiSavesFile, reg);
+                }
+                catch (Exception ex)
+                {
+                    Monitor.Log("记录 AI 存档失败：" + ex.Message, LogLevel.Warn);
+                }
+            }
+        }
+
+        internal void NoteAiPlayedCurrentSave()
+        {
+            if (!Context.IsWorldReady || string.IsNullOrWhiteSpace(Constants.SaveFolderName))
+                return;
+            string slot = Constants.SaveFolderName;
+            if (string.Equals(recordedActionSave, slot, StringComparison.OrdinalIgnoreCase))
+                return;
+            recordedActionSave = slot;
+            RecordAiSave(slot);
+        }
+
         internal void SaveNotes()
         {
             string notes = Agent.Notes;
@@ -354,6 +436,7 @@ namespace BlindWhaleFarmer
             try
             {
                 Helper.Data.WriteJsonFile(NotesFile, new SaveData { Notes = notes, Reserved = GameActions.SaveReservedSnapshot() });
+                NoteAiPlayedCurrentSave();
             }
             catch (Exception ex)
             {

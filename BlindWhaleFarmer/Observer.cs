@@ -211,15 +211,29 @@ namespace BlindWhaleFarmer
             {
                 var fest = Knowledge.TodaysFestival();
                 if (fest != null && Game1.timeOfDay <= fest.End && !Game1.isFestival())
-                    sb.AppendLine($"今天是{fest}：建议参加（节日上打招呼加好感，主活动有奖励）。先 get_guide topic=节日 看这个节日做什么，"
-                        + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → start。"
+                {
+                    string festShop = GameActions.FestivalShopHintForDay(Game1.currentSeason, Game1.dayOfMonth);
+                    string shopHint = festShop != null ? $"；场内商店：{festShop}（入场后用 open_shop 逛摊）" : "";
+                    sb.AppendLine($"今天是{fest}：建议参加（节日上打招呼加好感，主活动有奖励{shopHint}）。先 get_guide topic=节日 看这个节日做什么，"
+                        + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → open_shop → start。"
                         + $"节日当天镇上商店都关门；不参加的话这段时间别走 {fest.Location}（travel_to 会拦下）");
-                if (Game1.CurrentEvent is { isFestival: true })
-                    sb.AppendLine(GameActions.FestivalMainRunning(Game1.CurrentEvent)
-                        ? "【节日主活动已经开始了】马上用 festival start 加入（会自动过对白、捡彩蛋或钓鱼），大家要一起看完，别 festival leave"
-                        : Game1.IsMasterGame
-                            ? "你正在节日里：时间不走，普通工具不能用。用 festival greet 打招呼、festival start 开始主活动、festival leave 离开"
-                            : "你正在节日里：时间不走，普通工具不能用。用 festival greet 打招呼；主活动只有主机能开始，用 festival start 做好准备并等主机开始；festival leave 离开");
+                }
+                if (Game1.CurrentEvent is { isFestival: true } festEv)
+                {
+                    if (GameActions.FestivalMainRunning(festEv))
+                        sb.AppendLine("【节日主活动已经开始了】马上用 festival start 加入（会自动过对白、捡彩蛋或钓鱼），大家要一起看完，别 festival leave");
+                    else
+                    {
+                        var shops = GameActions.ShopsHere(Game1.currentLocation);
+                        string shopHint = shops.Count > 0
+                            ? $"；场内商店：{string.Join("、", shops.Select(s => s.Describe()))}（open_shop 或 festival shop 打开，buy 购买）"
+                            : "";
+                        string tokenHint = festEv.isSpecificFestival("fall16") ? $"（当前星星币：{Game1.player.festivalScore}）" : "";
+                        sb.AppendLine(Game1.IsMasterGame
+                            ? $"你正在节日里{tokenHint}：时间不走，普通工具不能用。用 festival greet 打招呼、open_shop 逛摊位、festival start 开始主活动、festival leave 离开{shopHint}"
+                            : $"你正在节日里{tokenHint}：时间不走，普通工具不能用。用 festival greet 打招呼、open_shop 逛摊位；主活动只有主机能开始，用 festival start 做好准备并等主机开始；festival leave 离开{shopHint}");
+                    }
+                }
                 if (GameActions.ThreatWarning() is string threat)
                     sb.AppendLine(threat);
                 if (GameActions.BedtimeWarning() is string bed)
@@ -413,7 +427,7 @@ namespace BlindWhaleFarmer
                     sb.AppendLine(Once("fields", fields));
                 if (loc is Farm && FarmClutterHint(loc) is string clutter)
                     sb.AppendLine(clutter);
-                if (loc is Farm && GameActions.SprinklerClutterHint(loc) is string sprClutter)
+                if (GameActions.SprinklerClutterHint(loc) is string sprClutter)
                     sb.AppendLine(sprClutter);
                 if (GameActions.UncoveredBySprinklerHint(loc) is string uncoveredSpr)
                     sb.AppendLine(uncoveredSpr);
@@ -1462,7 +1476,10 @@ namespace BlindWhaleFarmer
                     break;
 
                 case ShopMenu shop:
-                    sb.AppendLine($"商店界面（{shop.ShopId}）。你的钱：{Game1.player.Money}g。用 buy 购买、sell 出售、close_menu 离开。商品：");
+                    string unit = GameActions.ShopCurrencyUnit(shop.currency);
+                    string curName = GameActions.ShopCurrencyName(shop.currency);
+                    int balance = ShopMenu.getPlayerCurrencyAmount(Game1.player, shop.currency);
+                    sb.AppendLine($"商店界面（{shop.ShopId}）。你的{curName}：{balance}{unit}。用 buy 购买、sell 出售、close_menu 离开。商品：");
                     int i2 = 0;
                     foreach (var s in shop.forSale)
                     {
@@ -1473,7 +1490,7 @@ namespace BlindWhaleFarmer
                         string bookTag = s is SObject bookObj
                             ? GameActions.FormatShopBookTag(bookObj.Category, bookObj.ItemId, Game1.player.stats.Get(bookObj.ItemId) != 0)
                             : "";
-                        sb.AppendLine($"  {i2}: {s.DisplayName} {info.Price}g{trade}{stock}{bookTag}");
+                        sb.AppendLine($"  {i2}: {s.DisplayName} {info.Price}{unit}{trade}{stock}{bookTag}");
                         if (++i2 >= 60)
                             break;
                     }

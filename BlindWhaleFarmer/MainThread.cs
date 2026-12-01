@@ -33,17 +33,20 @@ namespace BlindWhaleFarmer
     {
         public bool Ok { get; private set; } = true;
         public string Message { get; private set; } = "";
+        public bool InterruptedByThreat { get; private set; }
 
-        public void Fail(string msg)
+        public void Fail(string msg, bool interruptedByThreat = false)
         {
             Ok = false;
             Message = msg;
+            InterruptedByThreat = interruptedByThreat;
         }
 
         public void Succeed(string msg = "")
         {
             Ok = true;
             Message = msg;
+            InterruptedByThreat = false;
         }
     }
 
@@ -380,7 +383,7 @@ namespace BlindWhaleFarmer
             }
             catch (Exception ex)
             {
-                monitor.Log($"动作执行出错：{ex}", LogLevel.Warn);
+                monitor?.Log($"动作执行出错：{ex}", LogLevel.Warn);
                 Finish("错误：" + ex.Message);
             }
         }
@@ -428,40 +431,65 @@ namespace BlindWhaleFarmer
         private void Finish(string message)
         {
             var tcs = currentTcs;
-            try
-            {
-                current?.Dispose();
-            }
-            catch (Exception ex)
-            {
-                monitor?.Log($"动作清理出错：{ex}", LogLevel.Warn);
-                message = "错误：" + ex.Message;
-            }
             string inventoryNote = null;
-            if (currentFactory == null)
+            try
             {
                 try
                 {
-                    currentAfterAction?.Invoke();
+                    current?.Dispose();
                 }
                 catch (Exception ex)
                 {
-                    monitor?.Log($"动作后处理出错：{ex}", LogLevel.Trace);
+                    monitor?.Log($"动作清理出错：{ex}", LogLevel.Warn);
+                    message = "错误：" + ex.Message;
                 }
-                if (currentTrackInventory)
+                Safe(() =>
                 {
-                    var now = CaptureLocalInventory();
-                    if (actionInventoryStart != null && now != null)
-                        inventoryNote = InventoryDiff.FormatGains(InventoryDiff.Difference(actionInventoryStart, now));
-                    outsideInventoryBaseline = now;
+                    if (Context.IsWorldReady && Game1.player != null && !Game1.eventUp && Game1.currentMinigame == null)
+                    {
+                        Game1.player.Halt();
+                        if (!Game1.player.UsingTool && !Game1.player.isRidingHorse())
+                            Game1.player.FarmerSprite?.StopAnimation();
+                    }
+                    return true;
+                });
+                if (currentFactory == null)
+                {
+                    try
+                    {
+                        currentAfterAction?.Invoke();
+                    }
+                    catch (Exception ex)
+                    {
+                        monitor?.Log($"动作后处理出错：{ex}", LogLevel.Trace);
+                    }
+                    if (currentTrackInventory)
+                    {
+                        var now = CaptureLocalInventory();
+                        if (actionInventoryStart != null && now != null)
+                        {
+                            try
+                            {
+                                inventoryNote = InventoryDiff.FormatGains(InventoryDiff.Difference(actionInventoryStart, now));
+                            }
+                            catch (Exception ex)
+                            {
+                                monitor?.Log($"背包结算出错：{ex}", LogLevel.Trace);
+                            }
+                        }
+                        outsideInventoryBaseline = now;
+                    }
                 }
             }
-            current = null;
-            currentFactory = null;
-            currentAfterAction = null;
-            actionInventoryStart = null;
-            currentTcs = null;
-            lastIdleOrActionEndUtc = DateTime.UtcNow;
+            finally
+            {
+                current = null;
+                currentFactory = null;
+                currentAfterAction = null;
+                actionInventoryStart = null;
+                currentTcs = null;
+                lastIdleOrActionEndUtc = DateTime.UtcNow;
+            }
             tcs?.TrySetResult(new ActionCompletion(message, inventoryNote));
             if (waitFollowers.Count > 0)
             {

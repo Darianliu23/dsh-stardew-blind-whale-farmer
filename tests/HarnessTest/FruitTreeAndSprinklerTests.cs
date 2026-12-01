@@ -53,21 +53,11 @@ partial class Program
         Check(CutGrass(true, true), "clear_area all=true 洒水器覆盖范围内可割草");
         Check(CutGrass(false, false) && CutGrass(false, true), "指定范围清理时割草");
 
-        // ── 4. 缺少工具提示与 get_state 洒水器杂草提示 ──
+        // ── 4. 缺少工具提示 ──
         Check(Call(actions, "FormatMissingClutterTools", new Dictionary<string, int>()) == null, "不缺工具时不提示");
         var missing = (string)Call(actions, "FormatMissingClutterTools",
             new Dictionary<string, int> { ["scythe"] = 2, ["pickaxe"] = 1 });
         Check(missing != null && missing.Contains("跳过 3 格") && missing.Contains("镰刀（2 格）") && missing.Contains("镐子（1 格）"),
             "缺工具时列出缺什么工具和格数：" + missing);
-
-        Check(Call(actions, "FormatSprinklerClutterHint", new List<(Point, int)>()) == null, "洒水器范围干净时不提示");
-        var singleHint = (string)Call(actions, "FormatSprinklerClutterHint", new List<(Point, int)> { (new Point(40, 20), 3) });
-        Check(singleHint == "洒水器 (40,20) 范围里有 3 格被杂草/杂物占着，till_area 会顺手清掉",
-            "单个洒水器杂草提示格式：" + singleHint);
-        var multiHint = (string)Call(actions, "FormatSprinklerClutterHint",
-            new List<(Point, int)> { (new Point(40, 20), 4), (new Point(45, 20), 2) });
-        Check(multiHint != null && multiHint.Contains("(40,20)") && multiHint.Contains("4 格")
-            && multiHint.Contains("(45,20)") && multiHint.Contains("2 格") && multiHint.EndsWith("，till_area 会顺手清掉"),
-            "多个洒水器杂草提示格式：" + multiHint);
     }
 }

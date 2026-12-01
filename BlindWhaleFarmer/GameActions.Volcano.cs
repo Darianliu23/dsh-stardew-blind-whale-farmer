@@ -75,6 +75,96 @@ namespace BlindWhaleFarmer
             vd.dwarfGates.Where(g => !g.opened.Value)
                 .SelectMany(g => g.switches.Pairs.Where(kv => !kv.Value).Select(kv => kv.Key)).ToList();
 
+        /// <summary>是不是金色核桃的物品 ID（(O)73）。纯逻辑，便于单测。</summary>
+        internal static bool IsGoldenWalnutId(string qualifiedItemId, string itemId) =>
+            qualifiedItemId == "(O)73" || itemId is "(O)73" or "73";
+
+        /// <summary>火山地上躺着、当前可直接走过去捡的金色核桃掉落物（不占背包格，背包满也能捡）。</summary>
+        private static Point? LyingVolcanoWalnut(VolcanoDungeon vd, HashSet<Point> skipped)
+        {
+            var me = Player.TilePoint;
+            var spots = vd.debris
+                .Where(d => IsPickupDebris(d) && IsGoldenWalnutId(d.item?.QualifiedItemId, d.itemId.Value))
+                .Select(DebrisTile)
+                .Distinct()
+                .Where(p => !skipped.Contains(p) && Util.Manhattan(p, me) <= 30)
+                .OrderBy(p => Util.Manhattan(p, me));
+            foreach (var p in spots)
+            {
+                var goals = Pathfinder.AdjacentStandTiles(vd, p);
+                if (Pathfinder.IsPassable(vd, p.X, p.Y))
+                    goals.Add(p);
+                if (goals.Count > 0 && Pathfinder.FindPath(vd, me, goals, 8000) != null)
+                    return p;
+            }
+            return null;
+        }
+
+        /// <summary>火山里顺手捡的东西：同一连通区域内可直接走到的龙牙（(O)852）优先，其次是附近 8 格的采集物/木箱。</summary>
+        private static (Point p, StardewValley.Object obj)? VolcanoExtra(VolcanoDungeon vd, HashSet<Point> skipped)
+        {
+            var me = Player.TilePoint;
+            var dragonTooth = vd.objects.Pairs
+                .Select(kv => (p: new Point((int)kv.Key.X, (int)kv.Key.Y), obj: kv.Value))
+                .Where(t => !skipped.Contains(t.p) && t.obj.QualifiedItemId == "(O)852"
+                    && IsGrabbable(t.obj) && Player.couldInventoryAcceptThisItem(t.obj)
+                    && Util.Manhattan(t.p, me) <= 30)
+                .OrderBy(t => Util.Manhattan(t.p, me))
+                .FirstOrDefault(t => Pathfinder.FindPath(vd, me, Pathfinder.AdjacentStandTiles(vd, t.p), 8000) != null);
+            if (dragonTooth.obj != null)
+                return dragonTooth;
+            var near = MineExtras(vd, skipped).FirstOrDefault();
+            return near.obj != null ? near : null;
+        }
+
+        /// <summary>非赶楼层目标时，去出口按段推进，避免一口气穿过整层跳过沿途的矿石和龙牙。</summary>
+        internal static Point? VolcanoStepWaypoint(List<Point> path, MineGoal goal, int maxStep = 8) =>
+            goal != MineGoal.Descent && path != null && path.Count > maxStep + 1 ? path[maxStep] : null;
+
+        internal readonly record struct VolcanoSwitchRetryDecision(
+            bool InterruptedByThreat,
+            int PathFailures,
+            int ThreatInterrupts,
+            bool GiveUp,
+            bool GiveUpByThreat);
+
+        /// <summary>踩火山机关开关失败时，判断这次是不是被怪打断（不应计入“走不过去”的失败次数）。</summary>
+        internal static bool IsVolcanoSwitchThreatInterrupt(bool interruptedByThreat, string failMessage, bool hurt, bool threatNearby)
+        {
+            if (interruptedByThreat)
+                return true;
+            if (!string.IsNullOrEmpty(failMessage) && failMessage.Contains("有怪靠近"))
+                return true;
+            return (hurt || threatNearby)
+                && (string.IsNullOrEmpty(failMessage)
+                    || (!failMessage.Contains("走不到") && !failMessage.Contains("岩浆") && !failMessage.Contains("没有能清掉")));
+        }
+
+        /// <summary>
+        /// 踩火山机关开关未成功时的计数与放弃判断：
+        /// 被怪打断不计入路径失败次数（回到循环开头先打怪），但同一开关累计被打断达到上限也放弃以防死循环；
+        /// 真正走不过去（寻路失败、清不掉的障碍等）计入路径失败，达到上限后放弃。
+        /// </summary>
+        internal static VolcanoSwitchRetryDecision EvaluateVolcanoSwitchFailure(
+            bool interruptedByThreat,
+            string failMessage,
+            bool hurt,
+            bool threatNearby,
+            int pathFailures,
+            int threatInterrupts,
+            int maxPathFailures = 3,
+            int maxThreatInterrupts = 10)
+        {
+            if (IsVolcanoSwitchThreatInterrupt(interruptedByThreat, failMessage, hurt, threatNearby))
+            {
+                int nextInterrupts = threatInterrupts + 1;
+                bool giveUp = nextInterrupts >= maxThreatInterrupts;
+                return new VolcanoSwitchRetryDecision(true, pathFailures, nextInterrupts, giveUp, giveUp);
+            }
+            int nextFailures = pathFailures + 1;
+            return new VolcanoSwitchRetryDecision(false, nextFailures, threatInterrupts, nextFailures >= maxPathFailures, false);
+        }
+
         /// <summary>
         /// 下火山：打附近的怪、开宝箱、捡东西，找路去这一层的出口（路上的石头敲掉、岩浆用水壶浇冷），
         /// 出口被机关门挡着就先去踩开关。下够 levels 层、到了火山口、或者体力/生命/时间不够时停下。
@@ -112,7 +202,7 @@ namespace BlindWhaleFarmer
             int pick = Util.FindTool<Pickaxe>();
             if (pick < 0)
             {
-                yield return ActionResult.Fail("没有镐子，火山里的石头敲不开");
+                yield return ActionResult.Fail("没有镐子，火山里的石头敲不开。先用 take_items 从箱子拿镐子（或去铁匠铺取回升级中的镐子）");
                 yield break;
             }
 
@@ -122,12 +212,17 @@ namespace BlindWhaleFarmer
             var st = new FightStats();
             var loot = new List<string>();
             var chestNotes = new List<string>();
+            var rewardNotices = new List<string>();
             var notes = new List<string>();
             var grabbed = new List<string>();
             var skippedChests = new HashSet<Point>();
             var skippedExtras = new HashSet<Point>();
+            var skippedWalnuts = new HashSet<Point>();
             var skippedSwitches = new HashSet<Point>();
             var switchTries = new Dictionary<Point, int>();
+            var switchThreatInterrupts = new Dictionary<Point, int>();
+            int walnutsBefore = Game1.netWorldState.Value.GoldenWalnutsFound;
+            int walnutsPicked = 0;
             int bombBudget = Math.Clamp(maxBombs ?? 5, 0, 50), blastBombs = 0, blastStones = 0, blastOres = 0;
             var skippedBlasts = new HashSet<Point>();
             var skippedNodes = new HashSet<(VolcanoDungeon, Point)>();
@@ -136,7 +231,7 @@ namespace BlindWhaleFarmer
             VolcanoDungeon refilledOn = null;
             int guard = 0;
 
-            while (descended < levels && guard++ < 300)
+            while (descended < levels && guard++ < 400)
             {
                 minedNodes.Observe(Loc as VolcanoDungeon);
                 MainThread.Progress = $"{VolcanoLevelName(Loc)}，这次已上 {descended}/{levels} 层，敲了 {minedNodes.Rocks} 块石头，打倒 {st.Kills} 只怪，生命 {Player.health}/{Player.maxHealth}，体力 {(int)Player.Stamina}";
@@ -156,12 +251,12 @@ namespace BlindWhaleFarmer
                     stop = "离开了火山";
                     break;
                 }
-                // 敲石头、开箱子掉金核桃时弹“你获得了金色核桃！”：只是通知，关掉接着走
-                if (Game1.CurrentEvent == null && Game1.activeClickableMenu is DialogueBox { isQuestion: false })
+                // 敲石头、开箱子掉金核桃或五彩碎片时弹纯提示框：记下内容并关掉接着走
+                if (ShouldAutoDismissMineNotice(Game1.CurrentEvent != null || Game1.eventUp, Game1.currentSpeaker != null,
+                    Game1.activeClickableMenu is DialogueBox, Game1.activeClickableMenu is DialogueBox { isQuestion: true }))
                 {
-                    foreach (var s in Dialogue(null))
-                        if (s is not ActionResult)
-                            yield return s;
+                    foreach (var s in DismissMineRewardDialogues(rewardNotices))
+                        yield return s;
                     continue;
                 }
                 if (Blocked(out string why))
@@ -171,7 +266,7 @@ namespace BlindWhaleFarmer
                 }
                 if (Player.Stamina < 15)
                 {
-                    stop = "体力不够了";
+                    stop = "体力不够了，先 eat 吃东西回体力，或 travel_to 回家睡觉";
                     break;
                 }
                 if (TimeToHeadHome() is string late)
@@ -215,12 +310,27 @@ namespace BlindWhaleFarmer
                     continue;
                 }
 
+                // 2.5) 地上躺着的金核桃（敲矿、打怪、炸弹、开箱/木桶掉落）：不占背包格，赶楼层或背包满也要先捡
+                if (NearestThreat(3) == null && Player.health >= Player.maxHealth * 0.4f
+                    && LyingVolcanoWalnut(vd, skippedWalnuts) is Point walnutSpot)
+                {
+                    var drops = new List<string>();
+                    foreach (var s in CollectDebris(new Rectangle(walnutSpot.X - 1, walnutSpot.Y - 1, 3, 3), drops, 60))
+                        yield return s;
+                    if (vd.debris.Any(d => IsPickupDebris(d) && IsGoldenWalnutId(d.item?.QualifiedItemId, d.itemId.Value) && DebrisTile(d) == walnutSpot))
+                        skippedWalnuts.Add(walnutSpot);
+                    else
+                        walnutsPicked++;
+                    o.Succeed();
+                    continue;
+                }
+
                 var exits = VolcanoExits(vd);
                 var exitRoute = Pathfinder.FindPath(vd, Player.TilePoint, exits, 8000);
-                // 有通路才顺手捡附近的东西、劈木箱；赶楼层时直接找出口。
-                if (exitRoute != null && goal != MineGoal.Descent && NearestThreat(3) == null
+                // 火山每层常见石头、岩浆或机关门挡路，exitRoute 在清路前常为 null；非赶楼层目标时不等路全通，边推进边捡东西、炸矿、敲矿。
+                if (goal != MineGoal.Descent && NearestThreat(3) == null
                     && Player.health >= Player.maxHealth * 0.4f && !Player.isInventoryFull()
-                    && MineExtras(vd, skippedExtras).FirstOrDefault() is var extra && extra.obj != null)
+                    && VolcanoExtra(vd, skippedExtras) is { } extra)
                 {
                     bool box = extra.obj is StardewValley.Objects.BreakableContainer;
                     string extraName = extra.obj.DisplayName;
@@ -243,8 +353,8 @@ namespace BlindWhaleFarmer
                     continue;
                 }
 
-                // 路通了才顺手炸矿；要赶层或要清路时先走出口或踩开关。
-                if (exitRoute != null && goal != MineGoal.Descent && blastBombs < bombBudget
+                // 非赶楼层目标时顺手炸矿（BestBlastSpot 会确认可到达且能逃出爆炸范围）。
+                if (goal != MineGoal.Descent && blastBombs < bombBudget
                     && NearestThreat(4) == null && Player.health >= Player.maxHealth * 0.5f && !Player.isInventoryFull())
                 {
                     var bombs = BombsInBag();
@@ -266,14 +376,15 @@ namespace BlindWhaleFarmer
                     }
                 }
 
-                // 出口路边的矿按评分挑，体力还够、身边没怪才敲。
-                var nearExit = exitRoute != null && Player.Stamina >= Player.MaxStamina * 0.2f
+                // 附近值得敲的矿按评分挑（赶楼层模式只在去出口的路通了时顺手敲路边高价值矿）。
+                var nearExit = (goal != MineGoal.Descent || exitRoute != null) && Player.Stamina >= Player.MaxStamina * 0.2f
                     && NearestThreat(3) == null && Player.health >= Player.maxHealth * 0.4f && !Player.isInventoryFull()
                     ? MineNodeNearExit(vd, goal, exitRoute, ScoredMineStones(vd, goal).Where(t => !skippedNodes.Contains((vd, t.pt)))) : null;
                 if (nearExit is { } near)
                 {
                     var node = near.tile;
                     foreach (var s in GoAdjacent(node, o, near.stand))
+                        yield return s;
                     if (!o.Ok)
                     {
                         o.Succeed();
@@ -299,17 +410,20 @@ namespace BlindWhaleFarmer
                     continue;
                 }
 
-                // 5) 去出口：路上的石头、杂物敲掉，岩浆浇冷（GoToAnyClearing 每清一格重新找路）
+                // 5) 去出口：路上的石头、杂物敲掉，岩浆浇冷（非赶楼层时按段推进，沿途继续捡龙牙和敲矿）
                 if (exits.Count == 0)
                 {
-                    stop = $"{VolcanoLevelName(vd)}没找到出口";
+                    stop = $"{VolcanoLevelName(vd)}没找到出口，先 get_state 看地图或 travel_to 退出火山";
                     break;
                 }
                 int lavaBefore = vd.cooledLavaTiles.Count();
                 var path = exitRoute ?? Pathfinder.FindPath(vd, Player.TilePoint, exits, 30000, clearable: ClearableObstacle, clearCost: 6);
                 if (path != null)
                 {
-                    foreach (var s in GoToAnyClearing(exits, o, "这一层的出口"))
+                    var waypoint = VolcanoStepWaypoint(path, goal);
+                    var stepGoals = waypoint is Point wp ? (ICollection<Point>)new[] { wp } : exits;
+                    string stepLabel = waypoint.HasValue ? "前往出口途中" : "这一层的出口";
+                    foreach (var s in GoToAnyClearing(stepGoals, o, stepLabel))
                         yield return s;
                     lavaCooled += Math.Max(0, vd.cooledLavaTiles.Count() - lavaBefore);
                     // 站上出口格：游戏只在人自己走动碰到传送点时才传送（我们是直接挪的坐标），所以和 travel_to 一样手动传送，
@@ -320,13 +434,23 @@ namespace BlindWhaleFarmer
                         if (warp != null)
                             Game1.warpFarmer(warp.TargetName, warp.TargetX, warp.TargetY, 0);
                     }
-                    for (int t = 0; t < 300 && Loc == vd; t++)
-                        yield return null;
-                    foreach (var s in WaitSceneSettled())
-                        yield return s;
+                    if (!waypoint.HasValue || Loc != vd || Game1.isWarping || Game1.locationRequest != null)
+                    {
+                        for (int t = 0; t < 300 && Loc == vd; t++)
+                            yield return null;
+                        foreach (var s in WaitSceneSettled())
+                            yield return s;
+                    }
                     if (Loc != vd)
                     {
                         descended++;
+                        skippedChests.Clear();
+                        skippedExtras.Clear();
+                        skippedWalnuts.Clear();
+                        skippedSwitches.Clear();
+                        switchTries.Clear();
+                        switchThreatInterrupts.Clear();
+                        skippedBlasts.Clear();
                         o.Succeed();
                         continue;
                     }
@@ -336,7 +460,7 @@ namespace BlindWhaleFarmer
                         break;
                     }
                     o.Succeed();
-                    // 走了一段被打断（怪贴上来之类）：回到开头处理，再接着走
+                    // 走了一段（分段推进，或被打断）：回到开头处理，再接着走
                     continue;
                 }
 
@@ -345,13 +469,17 @@ namespace BlindWhaleFarmer
                 if (sw.Count > 0)
                 {
                     var target = sw[0];
+                    int hpBefore = Player.health;
                     foreach (var s in GoToAnyClearing(new[] { target }, o, $"机关开关 ({target.X},{target.Y})"))
                         yield return s;
-                    foreach (var s in WaitTicks(20))
-                        yield return s;
+                    if (o.Ok || Player.TilePoint == target)
+                        foreach (var s in WaitTicks(20))
+                            yield return s;
                     if (!VolcanoSwitches(vd).Contains(target))
                     {
                         switchesPressed++;
+                        switchTries.Remove(target);
+                        switchThreatInterrupts.Remove(target);
                         // 开关全踩亮以后门要过一会儿才打开（DwarfGate 的开门动画），门开之前寻路还是走不通
                         for (int t = 0; t < 300 && vd.dwarfGates.Any(g => !g.opened.Value && g.switches.Values.All(v => v)); t++)
                             yield return null;
@@ -360,12 +488,22 @@ namespace BlindWhaleFarmer
                     }
                     else
                     {
-                        // 路上被怪打断不算走不到：试 3 次都没踩上再放弃
-                        switchTries[target] = switchTries.GetValueOrDefault(target) + 1;
-                        if (switchTries[target] >= 3)
+                        // 路上被怪打断不计入走不过去次数，回到开头先打怪再回来踩；累计打断过多或真正走不过去再放弃
+                        var decision = EvaluateVolcanoSwitchFailure(
+                            o.InterruptedByThreat,
+                            o.Ok ? null : o.Message,
+                            Player.health < hpBefore,
+                            NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f,
+                            switchTries.GetValueOrDefault(target),
+                            switchThreatInterrupts.GetValueOrDefault(target));
+                        switchTries[target] = decision.PathFailures;
+                        switchThreatInterrupts[target] = decision.ThreatInterrupts;
+                        if (decision.GiveUp)
                         {
                             skippedSwitches.Add(target);
-                            notes.Add($"机关开关 ({target.X},{target.Y}) 走不过去：{o.Message}");
+                            notes.Add(decision.GiveUpByThreat
+                                ? $"机关开关 ({target.X},{target.Y}) 路上被怪打断 {decision.ThreatInterrupts} 次，先放弃"
+                                : $"机关开关 ({target.X},{target.Y}) 走不过去：{o.Message}");
                         }
                     }
                     o.Succeed();
@@ -373,12 +511,15 @@ namespace BlindWhaleFarmer
                 }
 
                 stop = VolcanoCanWithWater() < 0 && Util.FindTool<WateringCan>() >= 0
-                    ? $"{VolcanoLevelName(vd)}去出口的路被岩浆挡住了，水壶没水浇不冷（第 0 层入口和第 5 层有泉水）"
+                    ? $"{VolcanoLevelName(vd)}去出口的路被岩浆挡住了，水壶没水浇不冷（第 0 层入口和第 5 层有泉水；先用 travel_to 回去灌水或先撤退）"
                     : Util.FindTool<WateringCan>() < 0
-                        ? $"{VolcanoLevelName(vd)}去出口的路被岩浆挡住了，背包里没有水壶（水壶浇岩浆会冷却成路）"
+                        ? $"{VolcanoLevelName(vd)}去出口的路被岩浆挡住了，背包里没有水壶（水壶浇岩浆会冷却成路；先 travel_to 回农场 take_items 拿水壶再来）"
                         : $"{VolcanoLevelName(vd)}找不到去出口的路（开关也踩不到），可以试试 use_tool 敲开别处的石头，或者 travel_to 出去";
                 break;
             }
+
+            foreach (var s in DismissMineRewardDialogues(rewardNotices, waitAnimation: true))
+                yield return s;
 
             string nodeSummary = minedNodes.Summary(goal);
             string msg = $"从{VolcanoLevelName(startLoc)}到了{VolcanoLevelName(Loc)}（上了 {descended} 层），敲了 {minedNodes.Rocks} 块石头，打倒 {st.Kills} 只怪，吃了 {st.Eaten} 次东西；生命 {Player.health}/{Player.maxHealth}，体力 {(int)Player.Stamina}";
@@ -391,18 +532,23 @@ namespace BlindWhaleFarmer
                 msg += $"；用了 {blastBombs} 颗炸弹，炸掉 {blastStones} 块石头（其中矿石/宝石节点 {blastOres} 个）";
             if (blastNotes.Count > 0)
                 msg += "；" + string.Join("；", blastNotes.Distinct());
+            int walnutsFound = Math.Max(walnutsPicked, Math.Max(0, Game1.netWorldState.Value.GoldenWalnutsFound - walnutsBefore));
+            if (walnutsFound > 0)
+                msg += $"；捡到 {walnutsFound} 颗金核桃";
             if (grabbed.Count > 0)
                 msg += "；顺手捡了：" + string.Join("、", grabbed.GroupBy(n => n).Select(g => g.Count() > 1 ? $"{g.Key}×{g.Count()}" : g.Key));
             if (loot.Count > 0)
                 msg += "；开宝箱拿到：" + string.Join("、", loot);
             if (chestNotes.Count > 0)
                 msg += "；" + string.Join("；", chestNotes);
+            if (rewardNotices.Count > 0)
+                msg += "；已自动关掉提示框：" + string.Join("；", rewardNotices);
             if (notes.Count > 0)
                 msg += "；" + string.Join("；", notes.Distinct());
             if (st.Notes.Count > 0)
                 msg += "；" + string.Join("；", st.Notes.Distinct());
             if (Loc is VolcanoDungeon { level.Value: 5 })
-                msg += "；第 5 层是安全层：矮人商店（会矮人语才能买）、泉水";
+                msg += "；第 5 层是安全层：矮人商店（会矮人语才能买）、泉水、出口鹦鹉（花 5 颗金核桃开近路）";
             if (stop != null)
                 msg += "；停下原因：" + stop;
             if (clutter != null)
