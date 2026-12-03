@@ -59,5 +59,45 @@ partial class Program
             new Dictionary<string, int> { ["scythe"] = 2, ["pickaxe"] = 1 });
         Check(missing != null && missing.Contains("跳过 3 格") && missing.Contains("镰刀（2 格）") && missing.Contains("镐子（1 格）"),
             "缺工具时列出缺什么工具和格数：" + missing);
+
+        // ── 5. clear_area 镰刀/树苗/果树保护纯函数与说明 ──
+        var planTile = actions.GetMethod("PlanClearAreaTile", flags);
+        (string tool, int hits, string miss) Plan(char ch, bool includeTrees = false, bool wholeMap = false, bool inSpr = false,
+            bool hasScythe = true, bool hasAxe = true, bool hasPick = true, bool hasHoe = true)
+            => ((string, int, string))planTile.Invoke(null, new object[] { ch, includeTrees, wholeMap, inSpr, hasScythe, hasAxe, hasPick, hasHoe });
+
+        Check(Plan('t', includeTrees: false).tool == null, "clear_area 默认不砍野树树苗");
+        Check(Plan('T', includeTrees: false).tool == null, "clear_area 默认不砍野树大树");
+        Check(Plan('t', includeTrees: true) == ("axe", 8, null), "clear_area include_trees=true 才用斧头砍野树树苗");
+        Check(Plan('T', includeTrees: true) == ("axe", 25, null), "clear_area include_trees=true 才用斧头砍野树大树");
+        Check(Plan('F', includeTrees: false).tool == null && Plan('F', includeTrees: true).tool == null,
+            "clear_area 任何情况下都不动果树/果树苗");
+        Check(Plan('w', hasScythe: true, hasAxe: false) is ("scythe", >= 4, null), "clear_area 杂草用镰刀且留足多刀次数");
+        Check(Plan('w', hasScythe: false, hasAxe: true) is ("axe", >= 4, null), "clear_area 没镰刀时杂草退回斧头");
+        Check(Plan('w', hasScythe: false, hasAxe: false) == (null, 0, "scythe"), "clear_area 缺镰刀和斧头时记录缺镰刀");
+        Check(Plan('"', wholeMap: false, hasScythe: true, hasAxe: false) is ("scythe", >= 4, null), "clear_area 指定区域割草留足普通镰刀 4+ 刀次数");
+        Check(Plan('"', wholeMap: true, inSpr: false, hasScythe: true).tool == null, "clear_area all=true 范围外不割草");
+        Check(Plan('"', wholeMap: true, inSpr: true, hasScythe: true) is ("scythe", >= 4, null), "clear_area all=true 洒水器范围内可割草");
+        Check(Plan('S', includeTrees: false) == ("axe", 10, null), "clear_area 默认仍可清树桩");
+
+        Check((int)Call(actions, "ScytheRank", "66") > (int)Call(actions, "ScytheRank", "53")
+            && (int)Call(actions, "ScytheRank", "53") > (int)Call(actions, "ScytheRank", "47")
+            && (int)Call(actions, "ScytheRank", "(W)47") == 1,
+            "镰刀优先级：铱(66) > 金(53) > 普通(47)");
+
+        string keepBoth = (string)Call(actions, "FormatClearAreaPreservedNote", 3, 1, false);
+        Check(keepBoth != null && keepBoth.Contains("3 棵野树/树苗") && keepBoth.Contains("include_trees=true") && keepBoth.Contains("1 棵果树"),
+            "保留提示同时说明野树/树苗和果树：" + keepBoth);
+        string keepFruitOnly = (string)Call(actions, "FormatClearAreaPreservedNote", 3, 1, true);
+        Check(keepFruitOnly != null && !keepFruitOnly.Contains("野树") && keepFruitOnly.Contains("1 棵果树"),
+            "include_trees=true 时仅提示保留果树：" + keepFruitOnly);
+        Check(Call(actions, "FormatClearAreaPreservedNote", 0, 0, false) == null, "无树时不出保留提示");
+
+        var clearDesc = schema.First(t => t["function"]["name"].GetValue<string>() == "clear_area")["function"]["description"].GetValue<string>();
+        Check(clearDesc.Contains("默认不砍树和树苗") && clearDesc.Contains("果树任何情况都不砍"),
+            "clear_area 工具说明更新：" + clearDesc);
+        var tillDesc = schema.First(t => t["function"]["name"].GetValue<string>() == "till_area")["function"]["description"].GetValue<string>();
+        Check(!tillDesc.Contains("树桩、小树苗") && tillDesc.Contains("不动树、树苗和果树"),
+            "till_area 工具说明不再说清树苗：" + tillDesc);
     }
 }

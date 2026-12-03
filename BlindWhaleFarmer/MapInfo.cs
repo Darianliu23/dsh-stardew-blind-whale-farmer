@@ -302,7 +302,7 @@ namespace BlindWhaleFarmer
         /// <summary>每类挡路东西怎么处理。能清的（IsClearable）说怎么清；清不掉的只说绕，不提清掉。</summary>
         public static string BlockerAdvice(string kind) => kind switch
         {
-            "树" => "树枝、小树能用 clear_area 或者 use_tool 斧头砍掉（大树要 clear_area include_trees=true，大树桩要升级过的斧头）",
+            "树" => "树枝、树桩能用 clear_area 或 use_tool 斧头清掉（野树和小树苗要 clear_area include_trees=true，大树桩要升级过的斧头；果树不要砍）",
             "石头" => "小石头能用 clear_area 或者 use_tool 镐子敲掉（大石头要升级过的镐子）",
             "作物" => "作物别踩，绕开田走",
             "建筑" => "建筑和墙清不掉，只能绕",

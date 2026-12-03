@@ -140,8 +140,7 @@ namespace BlindWhaleFarmer
                 sb.AppendLine(fields);
             if (main.TakeOutsideInventoryNote() is string outsideInventory)
                 sb.AppendLine(outsideInventory);
-            string weather = Game1.isRaining ? (Game1.isLightning ? "雷雨" : "下雨") : Game1.isSnowing ? "下雪" : "晴";
-            sb.AppendLine($"时间：{Util.Stamp()}（{Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth)}），天气：{weather}，明天天气：{WeatherName(Game1.weatherForTomorrow)}");
+            sb.AppendLine($"时间：{Util.Stamp()}（{Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth)}），{BuildWeatherSummary(loc)}");
             sb.AppendLine($"金钱：{player.Money}g  体力：{(int)player.Stamina}/{player.MaxStamina}{(player.exhausted.Value ? "（筋疲力尽：体力≤0 时跑不动，明早只有一半体力）" : "")}  生命：{player.health}/{player.maxHealth}  今日运气：{player.DailyLuck:+0.00;-0.00}");
             sb.AppendLine($"技能等级：耕种{player.FarmingLevel} 采矿{player.MiningLevel} 采集{player.ForagingLevel} 钓鱼{player.FishingLevel} 战斗{player.CombatLevel}");
             Safe(sb, () =>
@@ -238,6 +237,8 @@ namespace BlindWhaleFarmer
                     sb.AppendLine(threat);
                 if (GameActions.BedtimeWarning() is string bed)
                     sb.AppendLine(bed);
+                if (GameActions.RestHint() is string restHint)
+                    sb.AppendLine(restHint);
                 if (GameActions.ShippingBedtimeReminder() is string shipping)
                     sb.AppendLine(shipping);
             });
@@ -542,17 +543,126 @@ namespace BlindWhaleFarmer
             }
         }
 
-        private static string WeatherName(string code) => code switch
+        internal static bool IsRainWatered(bool isOutdoors, bool isGreenhouse, bool isRainingHere) =>
+            isOutdoors && !isGreenhouse && isRainingHere;
+
+        internal static bool IsRainWateredLocation(GameLocation loc) =>
+            loc != null && IsRainWatered(loc.IsOutdoors, loc.IsGreenhouse, loc.IsRainingHere());
+
+        internal static string FormatTodayWeather(bool isRaining, bool isLightning, bool isSnowing, bool isGreenRain = false)
         {
-            "Sun" => "晴",
-            "Rain" => "下雨（不用浇水）",
-            "Storm" => "雷雨（不用浇水）",
-            "Snow" => "下雪",
-            "Wind" => "刮风",
-            "Festival" => "节日",
-            "GreenRain" => "绿雨",
-            _ => code
-        };
+            if (isGreenRain)
+                return "绿雨";
+            if (isRaining)
+                return isLightning ? "雷雨" : "下雨";
+            if (isSnowing)
+                return "下雪";
+            return "晴";
+        }
+
+        internal static string FormatTomorrowWeather(string code, string locationContextId, bool isGreenhouse)
+        {
+            string baseName = code switch
+            {
+                "Sun" => "晴",
+                "Rain" => "下雨",
+                "Storm" => "雷雨",
+                "Snow" => "下雪",
+                "Wind" => "刮风",
+                "Festival" => "节日",
+                "GreenRain" => "绿雨",
+                null or "" => "晴",
+                _ => code
+            };
+            if (code is "Rain" or "Storm" or "GreenRain")
+            {
+                if (isGreenhouse)
+                    return baseName + "（温室仍需浇水）";
+                if (string.Equals(locationContextId, "Island", StringComparison.OrdinalIgnoreCase))
+                    return baseName + "（姜岛户外不用浇）";
+                if (string.IsNullOrEmpty(locationContextId) || string.Equals(locationContextId, "Default", StringComparison.OrdinalIgnoreCase))
+                    return baseName + "（农场户外不用浇）";
+            }
+            return baseName;
+        }
+
+        internal static string FormatWeatherSummary(
+            string locationContextId,
+            bool isGreenhouse,
+            string hereToday,
+            bool hereIsRaining,
+            string hereTomorrowCode,
+            string valleyToday,
+            string islandToday,
+            bool islandHasCrops)
+        {
+            string ctx = string.IsNullOrEmpty(locationContextId) ? "Default" : locationContextId;
+            string tomorrow = FormatTomorrowWeather(hereTomorrowCode, ctx, isGreenhouse);
+
+            if (string.Equals(ctx, "Island", StringComparison.OrdinalIgnoreCase))
+            {
+                string line = $"姜岛天气：{hereToday}，明天：{tomorrow}";
+                if (!string.IsNullOrEmpty(valleyToday) && valleyToday != hereToday)
+                    line += $"；山谷/农场今天：{valleyToday}";
+                return line;
+            }
+
+            string todayText = isGreenhouse && hereIsRaining ? $"{hereToday}（温室仍需浇水）" : hereToday;
+            string res = $"天气：{todayText}，明天天气：{tomorrow}";
+            if (!string.Equals(ctx, "Default", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(valleyToday) && valleyToday != hereToday)
+                res += $"；山谷/农场今天：{valleyToday}";
+            if (islandHasCrops && !string.IsNullOrEmpty(islandToday))
+                res += $"；姜岛今天：{islandToday}";
+            return res;
+        }
+
+        private static bool HasIslandCrops()
+        {
+            if (Game1.getLocationFromName("IslandWest") is not IslandWest iw)
+                return false;
+            if (iw.farmhouseRestored.Value)
+                return true;
+            foreach (var tf in iw.terrainFeatures.Values)
+            {
+                if (tf is HoeDirt hd && hd.crop != null && !hd.crop.dead.Value && !hd.crop.forageCrop.Value)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string BuildWeatherSummary(GameLocation loc)
+        {
+            string ctxId = loc?.GetLocationContextId() ?? "Default";
+            var ws = Game1.netWorldState?.Value;
+            var hereW = loc != null ? loc.GetWeather() : ws?.GetWeatherForLocation("Default");
+            var valleyW = ws?.GetWeatherForLocation("Default");
+
+            bool hereRaining = hereW?.IsRaining ?? Game1.isRaining;
+            bool hereLightning = hereW?.IsLightning ?? Game1.isLightning;
+            bool hereSnowing = hereW?.IsSnowing ?? Game1.isSnowing;
+            bool hereGreenRain = hereW?.IsGreenRain ?? Game1.isGreenRain;
+            string hereToday = FormatTodayWeather(hereRaining, hereLightning, hereSnowing, hereGreenRain);
+
+            string hereTomorrowCode = string.Equals(ctxId, "Default", StringComparison.OrdinalIgnoreCase)
+                ? (!string.IsNullOrEmpty(valleyW?.WeatherForTomorrow) ? valleyW.WeatherForTomorrow : Game1.weatherForTomorrow)
+                : hereW?.WeatherForTomorrow;
+
+            string valleyToday = valleyW != null
+                ? FormatTodayWeather(valleyW.IsRaining, valleyW.IsLightning, valleyW.IsSnowing, valleyW.IsGreenRain)
+                : FormatTodayWeather(Game1.isRaining, Game1.isLightning, Game1.isSnowing, Game1.isGreenRain);
+
+            bool islandHasCrops = HasIslandCrops();
+            string islandToday = null;
+            if (islandHasCrops && !string.Equals(ctxId, "Island", StringComparison.OrdinalIgnoreCase) && ws != null)
+            {
+                var islandW = ws.GetWeatherForLocation("Island");
+                if (islandW != null)
+                    islandToday = FormatTodayWeather(islandW.IsRaining, islandW.IsLightning, islandW.IsSnowing, islandW.IsGreenRain);
+            }
+
+            return FormatWeatherSummary(ctxId, loc?.IsGreenhouse == true, hereToday, hereRaining, hereTomorrowCode, valleyToday, islandToday, islandHasCrops);
+        }
 
         private static bool HasWaterNearby(GameLocation loc, Point pt, int r)
         {

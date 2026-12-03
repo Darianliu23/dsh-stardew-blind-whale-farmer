@@ -49,7 +49,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>有人说话也不从外面打断的工具：本身就在等人或者很短；钓鱼半路断了鱼竿还在水里，它自己在两竿之间停。</summary>
-        private static readonly HashSet<string> NoChatInterrupt = new() { "say", "set_mode", "reserve_items", "wait_chat", "follow", "propose", "sleep", "festival", "fish", "get_state", "get_guide", "map_info" };
+        private static readonly HashSet<string> NoChatInterrupt = new() { "say", "set_mode", "reserve_items", "wait_chat", "follow", "propose", "sleep", "rest", "festival", "fish", "get_state", "get_guide", "map_info" };
 
         /// <summary>会往背包里攒东西的工具：做完在外面背包快满时提醒一句“回农场会自动收纳”。</summary>
         private static readonly HashSet<string> LootTools = new() { "fish", "forage", "explore_mine", "fight", "move_to", "travel_to", "interact", "check_crab_pots", "collect_machines", "clear_area", "use_tool" };
@@ -98,7 +98,7 @@ namespace BlindWhaleFarmer
                 P("near", "string", "只放箱子用，写当前地图的箱子坐标或锚点 x,y，自动在它旁边放（始终检查空位和通路）", false),
                 P("building", "string", "放 Heater 用，指定鸡舍/畜棚的室内地图名；省略 x,y 时自动挑安全位置", false));
 
-            Add("till_area", "批量用锄头开垦。有洒水器时默认只在洒水器覆盖范围内开（含压力喷嘴，范围外不乱开）；背包有当季种子时按种子数控制开地格数避免多开空地；force=true 才突破限制。不给坐标只给 count 时优先开洒水器范围内，没洒水器则挨着最大的田扩（姜岛无田时在农舍前农田开）。会自动先清杂草、石头、树枝、树桩、小树苗。", 300,
+            Add("till_area", "批量用锄头开垦。有洒水器时默认只在洒水器覆盖范围内开（含压力喷嘴，范围外不乱开）；背包有当季种子时按种子数控制开地格数避免多开空地；force=true 才突破限制。不给坐标只给 count 时优先开洒水器范围内，没洒水器则挨着最大的田扩（姜岛无田时在农舍前农田开）。会自动先清杂草、草、石头、树枝、树桩（不动树、树苗和果树）。", 300,
                 j => () =>
                 {
                     var (x1, y1, x2, y2) = TillRect(j);
@@ -142,11 +142,11 @@ namespace BlindWhaleFarmer
                 j => () => a.HarvestCrops(OptInt(j, "max") ?? 300),
                 P("max", "integer", "最多收几株", false));
 
-            Add("clear_area", "清理矩形区域里的杂物：石头用镐、杂草和草用镰刀、树枝/树苗/树桩用斧头、远古斑点用锄头、枯死作物用镰刀（只清枯死不伤活作物）。默认不砍大树。一次最多60处（从最近开始）。不给坐标清周围（radius 默认 4）；all=true 清整张地图。", 400,
+            Add("clear_area", "清理矩形区域里的杂物：石头用镐、杂草和草用镰刀、树枝/树桩用斧头、远古斑点用锄头、枯死作物用镰刀（不伤活作物和树苗）。默认不砍树和树苗，果树任何情况都不砍。一次最多60处。不给坐标清周围（radius 默认 4）；all=true 清整张地图。", 400,
                 j => () => a.ClearArea(OptInt(j, "x1"), OptInt(j, "y1"), OptInt(j, "x2"), OptInt(j, "y2"), OptInt(j, "radius"), OptBool(j, "include_trees") ?? false, OptBool(j, "all") ?? false),
                 P("x1", "integer", "左上 x（四个坐标都不给就清周围）", false), P("y1", "integer", "左上 y", false), P("x2", "integer", "右下 x", false), P("y2", "integer", "右下 y", false),
                 P("radius", "integer", "不给坐标时清周围几格（1~8），默认 4", false),
-                P("include_trees", "boolean", "是否也砍大树（很耗体力）", false),
+                P("include_trees", "boolean", "是否也砍野树和野树树苗（很耗体力；果树始终不砍）", false),
                 P("all", "boolean", "清整张地图（忽略坐标和 radius），每次从最近的清 60 处", false));
 
             Add("forage", "采集：把当前地图上的野生采集物（地图上的 *，季节野菜、贝壳、蘑菇、海草……）从最近的开始挨个走过去采了。不传 radius 就采整张地图，传了只采身边几格。背包装不下的跳过。", 300,
@@ -479,6 +479,11 @@ namespace BlindWhaleFarmer
                 P("with", "string", "联机时指定跟哪位玩家一起睡（玩家名，或 random 随机挑在线玩家）；省略则按默认", false),
                 P("location", "string", "指定去哪栋房子睡（如 FarmHouse、IslandFarmHouse 或小屋唯一地图名）；省略则按默认", false));
 
+            Add("rest", "回床上躺着歇一会儿回体力和生命，不睡觉、不结束这一天（会自己走回家）。只在联机有效（原版单人躺床不回）。stamina 歇到多少体力、minutes 最多歇多少游戏分钟，到了自己起来；有人说话、出剧情/界面、到 1:00 会提前返回。什么时候歇、歇多久你自己定；去歇前最好先 say 跟别人说一声。", 600,
+                j => () => a.Rest(OptInt(j, "stamina"), OptInt(j, "minutes")),
+                P("stamina", "integer", "歇到多少体力，省略=歇满", false),
+                P("minutes", "integer", "最多歇多少游戏分钟（10~240），省略=按要回的体力估算", false));
+
             Add("wait", "原地等待（一次最多两小时，要等更久就分几次），比如等商店开门、等节日开始。要等到某个钟点就传 until（比如 18:00），按游戏里的真实时间算，已经过了就不等、直接告诉你现在几点；别用记忆里的时间自己算 minutes。节日当天不会把入场时间等过去。", 300,
                 j => () => a.Wait(OptInt(j, "minutes"), OptStr(j, "until")),
                 P("minutes", "integer", "等多少游戏分钟（10~120），和 until 二选一", false),
@@ -757,7 +762,7 @@ namespace BlindWhaleFarmer
             {
                 // 世界未就绪等情况下不提醒
             }
-            if (before is { } b && name != "sleep")
+            if (before is { } b && name is not ("sleep" or "rest"))
             {
                 try
                 {

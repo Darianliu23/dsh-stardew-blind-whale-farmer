@@ -712,8 +712,9 @@ namespace BlindWhaleFarmer
                 return me.houseUpgradeLevel.Value < 1
                     ? $"{name} 已经 10 心了，手上有吊坠，先升级房子（upgrade_house）才能求婚"
                     : $"{name} 已经 10 心了，想求婚就用 give_gift 送美人鱼吊坠";
+            bool beachRaining = Game1.getLocationFromName("Beach") is { } beach ? beach.IsRainingHere() : Game1.isRaining;
             return $"{name} 已经 10 心了，想求婚要先买美人鱼吊坠（5000g）："
-                + (Game1.isRaining && Game1.timeOfDay < 1900 ? "今天下雨，老水手在海滩东边潮池（Beach，原版在 (80,5)）" : "下雨天 19:00 前去海滩东边潮池找老水手（Beach，原版在 (80,5)）")
+                + (beachRaining && Game1.timeOfDay < 1900 ? "今天山谷下雨，老水手在海滩东边潮池（Beach，原版在 (80,5)）" : "下雨天 19:00 前去海滩东边潮池找老水手（Beach，原版在 (80,5)）")
                 + (me.houseUpgradeLevel.Value < 1 ? "；还要升级房子（upgrade_house）" : "")
                 + "（详见 get_guide 结婚）";
         }

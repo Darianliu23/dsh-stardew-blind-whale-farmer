@@ -406,7 +406,7 @@ namespace BlindWhaleFarmer
                 HoeDirt h when h.crop.dead.Value => "dead",
                 HoeDirt => "crop",
                 Grass => "grass",
-                Tree t when !t.tapped.Value && (t.stump.Value || t.growthStage.Value < 5) => "tree" + t.treeType.Value,
+                Tree t when !t.tapped.Value && t.stump.Value => "tree" + t.treeType.Value,
                 null when Pathfinder.IsPassable(loc, p.X, p.Y) => "bare",
                 _ => "blocked"
             };

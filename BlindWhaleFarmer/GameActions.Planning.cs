@@ -688,7 +688,7 @@ namespace BlindWhaleFarmer
         {
             if (loc == null || !loc.objects.Values.Any(o => o.IsSprinkler()))
                 return null;
-            bool raining = loc.IsOutdoors && !loc.IsGreenhouse && loc.IsRainingHere();
+            bool raining = Observer.IsRainWateredLocation(loc);
             if (raining)
                 return null;
             var covered = SprinklerCovered(loc);
@@ -785,11 +785,11 @@ namespace BlindWhaleFarmer
 
         /// <summary>
         /// 锄地前 till_area 会自己清掉的杂物（和 clear_area 不带 include_trees 时清的一样）：杂草、长草、小石头、树枝、
-        /// 树桩、小树苗、远古斑点。只算能开垦的地面上的（枯死作物在已耕地上，单独提示先 clear_area）。
+        /// 树桩、远古斑点（不动树、树苗和果树）。只算能开垦的地面上的（枯死作物在已耕地上，单独提示先 clear_area）。
         /// </summary>
         internal static bool FieldClutter(GameLocation loc, Point p, bool force = false) =>
             loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && TillSiteAllowed(loc, p, force)
-            && Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch is 'w' or '"' or 'o' or '/' or '?' or 't' or 'S';
+            && Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch is 'w' or '"' or 'o' or '/' or '?' or 'S';
 
         /// <summary>锄不上的格子是什么挡着（结果里告诉 AI）。</summary>
         internal static string HoleName(GameLocation loc, Point p)
@@ -1130,8 +1130,17 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        /// <summary>这件物品放下后是否会挡人走路（箱子、机器、稻草人、围栏等；种子、肥料、洒水器、栅栏门不挡路）。</summary>
+        internal static bool WillBlockMovement(Item item) =>
+            item is SObject o
+            && !IsSeedLike(o)
+            && !o.IsSprinkler()
+            && (o.bigCraftable.Value
+                || (o is Fence f && !f.isGate.Value)
+                || o.QualifiedItemId is "(O)322" or "(O)323" or "(O)324" or "(O)298");
+
         /// <summary>农场上摆机器、箱子的规划问题：别压在田里、别堵建筑门口。洒水器、稻草人本来就该放田里。</summary>
-        private static string PlacementProblem(GameLocation loc, Item item, Point tile)
+        private static string PlacementProblem(GameLocation loc, Item item, Point tile, Point? standFrom = null)
         {
             if (item is not SObject o || !o.bigCraftable.Value)
                 return null;
@@ -1139,7 +1148,7 @@ namespace BlindWhaleFarmer
             if (farmProblem != null)
                 return farmProblem;
             // 箱子、机器会挡路：放下后不能把路堵死，也不能把旁边的箱子/机器围得够不着
-            if (BlockageProblem(loc, tile) is string block)
+            if (BlockageProblem(loc, tile, from: standFrom) is string block)
             {
                 var better = NearbyUnblockingSpot(loc, o, tile);
                 return block + (better is Point b ? $"。换到 ({b.X},{b.Y}) 不会挡路" : "");
@@ -1175,6 +1184,158 @@ namespace BlindWhaleFarmer
             return dist > 3 ? $"。离最近的已有箱子 ({near.X},{near.Y}) 有 {dist} 格，可以用 storage_info 看储藏区" : null;
         }
 
+        /// <summary>纯 BFS：从 start 出发能走到的格子（block 当成不可走，命中 stopAt 里任意一格就提前停）。</summary>
+        internal static bool CanReachAny(Point start, Point? block, Func<Point, bool> isPassable, IReadOnlyCollection<Point> targets, int maxNodes = 12000)
+        {
+            if (targets == null || targets.Count == 0 || block == start)
+                return false;
+            var targetSet = targets as HashSet<Point> ?? new HashSet<Point>(targets);
+            if (targetSet.Contains(start))
+                return true;
+            var seen = new HashSet<Point> { start };
+            var queue = new Queue<Point>();
+            queue.Enqueue(start);
+            while (queue.Count > 0 && seen.Count < maxNodes)
+            {
+                var cur = queue.Dequeue();
+                foreach (var d in Pathfinder.Dirs)
+                {
+                    var next = new Point(cur.X + d.X, cur.Y + d.Y);
+                    if (next == block || seen.Contains(next) || !isPassable(next))
+                        continue;
+                    if (targetSet.Contains(next))
+                        return true;
+                    seen.Add(next);
+                    queue.Enqueue(next);
+                }
+            }
+            return false;
+        }
+
+        /// <summary>纯 BFS 计数：从 start 出发（block 当成不可走）最多能走到几格。</summary>
+        private static int CountReachable(Point start, Point? block, Func<Point, bool> isPassable, int maxNodes)
+        {
+            if (block == start)
+                return 0;
+            var seen = new HashSet<Point> { start };
+            var queue = new Queue<Point>();
+            queue.Enqueue(start);
+            while (queue.Count > 0 && seen.Count < maxNodes)
+            {
+                var cur = queue.Dequeue();
+                foreach (var d in Pathfinder.Dirs)
+                {
+                    var next = new Point(cur.X + d.X, cur.Y + d.Y);
+                    if (next == block || seen.Contains(next) || !isPassable(next))
+                        continue;
+                    seen.Add(next);
+                    queue.Enqueue(next);
+                }
+            }
+            return seen.Count;
+        }
+
+        /// <summary>
+        /// 站在 stand 往 target 放一个挡路的东西后，会不会把自己围死在里面：
+        /// 1. 有主区域/出口锚点（如农舍门口、地图出口）时：放之前能走到，放之后走不到了就算围死；
+        /// 2. 没有锚点或原本就与锚点断开时：放之后活动空间缩成 1~2 格小死角也算围死。
+        /// </summary>
+        internal static bool WouldTrapStandingTile(
+            Point stand, Point target, Func<Point, bool> isPassable,
+            IReadOnlyCollection<Point> escapeAnchors, int maxNodes = 12000)
+        {
+            if (stand == target)
+                return true;
+            if (escapeAnchors is { Count: > 0 } && CanReachAny(stand, null, isPassable, escapeAnchors, maxNodes))
+                return !CanReachAny(stand, target, isPassable, escapeAnchors, maxNodes);
+            int cap = Math.Min(maxNodes, 32);
+            int before = CountReachable(stand, null, isPassable, cap);
+            int after = CountReachable(stand, target, isPassable, cap);
+            return (before > 1 && after <= 1) || (before > 3 && after <= 2);
+        }
+
+        /// <summary>
+        /// 在 target 周围的候选站位里挑一个：当前能走过去，且放下 target 后不会把自己围死。
+        /// 若当前站位本身就在候选里且安全，直接原地放；否则优先挑离当前位置最近的安全外侧站位。没有返回 null。
+        /// </summary>
+        internal static Point? PickSafeStandTile(
+            Point current, Point target, IReadOnlyList<Point> candidateStands,
+            Func<Point, bool> isPassable, IReadOnlyCollection<Point> escapeAnchors, int maxNodes = 12000)
+        {
+            if (candidateStands == null || candidateStands.Count == 0)
+                return null;
+            var ordered = candidateStands
+                .OrderBy(s => s == current ? 0 : 1)
+                .ThenBy(s => Util.Manhattan(s, current))
+                .ToList();
+            foreach (var stand in ordered)
+            {
+                if (stand == target)
+                    continue;
+                if (stand != current && !CanReachAny(current, null, isPassable, new[] { stand }, maxNodes))
+                    continue;
+                if (!WouldTrapStandingTile(stand, target, isPassable, escapeAnchors, maxNodes))
+                    return stand;
+            }
+            return null;
+        }
+
+        /// <summary>这张地图用来判断“放东西会不会把自己围死”的锚点：农场优先农舍门口 + 地图出口，其他地图用出口。</summary>
+        private static HashSet<Point> PlacementEscapeAnchors(GameLocation loc)
+        {
+            var anchors = new HashSet<Point>();
+            if (loc == null)
+                return anchors;
+            var raw = GetExitAnchors(loc);
+            if (loc is Farm farm)
+            {
+                var homeEntry = farm.GetMainFarmHouseEntry();
+                raw.Insert(0, homeEntry);
+                if (MyCabinDoor() is Point cabinDoor)
+                    raw.Insert(0, cabinDoor);
+            }
+            foreach (var p in GetExitStandTiles(loc, raw))
+                anchors.Add(p);
+            return anchors;
+        }
+
+        /// <summary>被自己放的物件围住时的挡路物件信息（纯数据，供离线测试和运行期共用）。</summary>
+        internal readonly record struct TrappedBlocker(Point Tile, string Name, bool BreakableDirectly, bool IsNonEmptyChest, bool OpensWayOut);
+
+        /// <summary>被困在极小空间里时的脱困提示（纯函数，不作弊：提示用工具敲掉挡路机器/空箱子，或清空箱子/用图腾魔杖）。</summary>
+        internal static string FormatTrappedEscapeHint(
+            Point me, int reachableCount, IReadOnlyList<TrappedBlocker> blockers,
+            string breakTool, string warpItem)
+        {
+            string head = reachableCount <= 1
+                ? $"你站的 ({me.X},{me.Y}) 四周都走不了，被困住了"
+                : $"你被困在 ({me.X},{me.Y}) 附近（只能活动 {reachableCount} 格，走不出去）";
+            var parts = new List<string>();
+            if (blockers is { Count: > 0 })
+            {
+                var direct = blockers.Where(b => b.BreakableDirectly)
+                    .OrderByDescending(b => b.OpensWayOut)
+                    .FirstOrDefault();
+                if (direct.Name != null)
+                {
+                    parts.Add(breakTool != null
+                        ? $"可以先用 use_tool tool={breakTool} x={direct.Tile.X} y={direct.Tile.Y} 敲掉挡路的{direct.Name}脱困（出去后再摆到不挡路的地方）"
+                        : $"旁边 ({direct.Tile.X},{direct.Tile.Y}) 的{direct.Name}挡路，但身上没有镐子或斧头可以拆");
+                }
+                else
+                {
+                    var chest = blockers.Where(b => b.IsNonEmptyChest)
+                        .OrderByDescending(b => b.OpensWayOut)
+                        .FirstOrDefault();
+                    if (chest.Name != null)
+                        parts.Add($"旁边 ({chest.Tile.X},{chest.Tile.Y}) 的{chest.Name}里还有东西，先 take_items 取空，再用镐子/斧头敲掉脱困");
+                }
+            }
+            if (!string.IsNullOrEmpty(warpItem))
+                parts.Add($"也可以用 use_item item={warpItem}（图腾可传 force=true）脱困");
+            return parts.Count > 0 ? head + "。" + string.Join("；", parts) : head;
+        }
+
         /// <summary>从玩家现在的位置能走到的格子；block 那一格当成已经放了东西。passable 是缓存。</summary>
         private static HashSet<Point> ReachableTiles(GameLocation loc, Point start, Point? block, Dictionary<Point, bool> passable, int maxNodes = 12000)
         {
@@ -1206,20 +1367,40 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>
-        /// 在 tile 放一个挡路的东西以后：原来走得到的地方有没有被隔开（堵死一条窄路、把一块空地围起来），
-        /// 附近的箱子/机器是不是还有一格能站过去用。有问题返回原因，没问题返回 null。
+        /// 在 tile 放一个挡路的东西以后：原来走得到的地方有没有被隔开（堵死一条窄路、把一块空地围起来）、
+        /// 站位会不会被围死走不到农场主区域/出口、附近的箱子/机器是不是还有一格能站过去用。有问题返回原因，没问题返回 null。
         /// </summary>
         private static string BlockageProblem(GameLocation loc, Point tile, Dictionary<Point, bool> cache = null, HashSet<Point> before = null, Point? from = null)
         {
+            cache ??= new Dictionary<Point, bool>();
+            bool Can(Point p)
+            {
+                if (!cache.TryGetValue(p, out bool ok))
+                    cache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
+                return ok;
+            }
+            var anchors = PlacementEscapeAnchors(loc);
             var start = from ?? Game1.player.TilePoint;
             if (start == tile)
-                return null;
-            cache ??= new Dictionary<Point, bool>();
+            {
+                // 玩家正站在目标格上时，挑一个相邻可走格（优先能走到出口/农舍门口的）做连通基准，别直接跳过检查
+                var alt = Pathfinder.AdjacentStandTiles(loc, tile);
+                var safe = PickSafeStandTile(start, tile, alt, Can, anchors);
+                if (safe is Point s)
+                    start = s;
+                else if (alt.Count > 0)
+                    start = alt[0];
+                else
+                    return null;
+                before = null;
+            }
+            if (WouldTrapStandingTile(start, tile, Can, anchors))
+                return $"({tile.X},{tile.Y}) 放下以后会把你围死在 ({start.X},{start.Y}) 走不出去";
             before ??= ReachableTiles(loc, start, null, cache);
             if (!before.Contains(tile))
                 return null; // 放在走不到的地方，本来就不挡谁
             var after = ReachableTiles(loc, start, tile, cache);
-            if (before.Count < 12000 && after.Count < before.Count - 1)
+            if (after.Count < before.Count - 1)
             {
                 var lost = before.Where(p => p != tile && !after.Contains(p)).ToList();
                 // 墙角一两格的小凹位被挡住无所谓（旁边的箱子/机器下面单独查）
@@ -1246,7 +1427,15 @@ namespace BlindWhaleFarmer
         private static Point? NearbyUnblockingSpot(GameLocation loc, SObject o, Point tile)
         {
             var cache = new Dictionary<Point, bool>();
-            var before = ReachableTiles(loc, Game1.player.TilePoint, null, cache);
+            bool Can(Point p)
+            {
+                if (!cache.TryGetValue(p, out bool ok))
+                    cache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
+                return ok;
+            }
+            var me = Game1.player.TilePoint;
+            var anchors = PlacementEscapeAnchors(loc);
+            var before = ReachableTiles(loc, me, null, cache);
             var candidates = new List<Point>();
             for (int dx = -3; dx <= 3; dx++)
                 for (int dy = -3; dy <= 3; dy++)
@@ -1255,11 +1444,14 @@ namespace BlindWhaleFarmer
             foreach (var c in candidates.OrderBy(c => Util.Manhattan(c, tile)))
             {
                 // 放不放得下和 place_item 用同一套判断（PlaceableProblem）
-                if (!before.Contains(c) || c == Game1.player.TilePoint || PlaceableProblem(loc, o, c) != null)
+                if (!before.Contains(c) || c == me || PlaceableProblem(loc, o, c) != null)
                     continue;
                 if (loc is Farm farm && !o.IsSprinkler() && !o.IsScarecrow() && FarmPlacementProblem(farm, o, c) != null)
                     continue;
-                if (BlockageProblem(loc, c, cache, before) == null)
+                var safeStand = PickSafeStandTile(me, c, Pathfinder.AdjacentStandTiles(loc, c), Can, anchors);
+                if (safeStand is not Point stand)
+                    continue;
+                if (BlockageProblem(loc, c, cache, stand == me ? before : null, stand) == null)
                     return c;
             }
             return null;

@@ -509,7 +509,16 @@ namespace BlindWhaleFarmer
             var me = Player.TilePoint;
             var (reachable, closest, dist) = Pathfinder.Explore(Loc, me, goals);
             if (reachable <= 1)
-                return $"你站的 ({me.X},{me.Y}) 四周都走不了，被困住了";
+                return TrappedEscapeHint(Loc, me, new HashSet<Point> { me });
+            if (reachable <= 8)
+            {
+                var exitGoals = GetExitStandTiles(Loc, GetExitAnchors(Loc));
+                if (exitGoals.Count > 0 && Pathfinder.FindPath(Loc, me, exitGoals, maxNodes: 8000) == null)
+                {
+                    var pocket = ReachableTiles(Loc, me, null, new Dictionary<Point, bool>(), maxNodes: 16);
+                    return TrappedEscapeHint(Loc, me, pocket);
+                }
+            }
             // 礼物箱（婚后的星之果实、新家的礼物）放在进门那格前面，会把门堵住，打开它就没了
             var gift = Loc.objects.Pairs.Where(p => p.Value is StardewValley.Objects.Chest { giftbox.Value: true })
                 .Select(p => new Point((int)p.Key.X, (int)p.Key.Y))
@@ -601,11 +610,46 @@ namespace BlindWhaleFarmer
                 Player.CurrentToolIndex = safe;
         }
 
-        /// <summary>走到目标格旁边（上下左右之一）并面向目标。prefer 为优先站立的格子。</summary>
-        private IEnumerable<object> GoAdjacent(Point target, Outcome o, Point? prefer = null)
+        /// <summary>被困在 1 格或极小死角里时，列出旁边可敲掉的机器/空箱子，或可用的传送图腾/回程魔杖。</summary>
+        private static string TrappedEscapeHint(GameLocation loc, Point me, HashSet<Point> pocket)
+        {
+            var blockers = new List<TrappedBlocker>();
+            var seen = new HashSet<Point>();
+            foreach (var p in pocket)
+                foreach (var d in Pathfinder.Dirs)
+                {
+                    var n = new Point(p.X + d.X, p.Y + d.Y);
+                    if (pocket.Contains(n) || !seen.Add(n))
+                        continue;
+                    if (!loc.objects.TryGetValue(new Vector2(n.X, n.Y), out var obj))
+                        continue;
+                    if (obj is Chest { giftbox.Value: true })
+                        continue;
+                    bool removable = obj.bigCraftable.Value || obj is Fence;
+                    if (!removable)
+                        continue;
+                    bool nonEmptyChest = obj is Chest ch && !ch.isEmpty();
+                    bool opensOut = Pathfinder.Dirs.Any(od =>
+                    {
+                        var beyond = new Point(n.X + od.X, n.Y + od.Y);
+                        return !pocket.Contains(beyond) && Pathfinder.IsPassable(loc, beyond.X, beyond.Y);
+                    });
+                    blockers.Add(new TrappedBlocker(n, obj.DisplayName, !nonEmptyChest, nonEmptyChest, opensOut));
+                }
+            string breakTool = Util.FindTool<Pickaxe>() >= 0 ? "Pickaxe"
+                : Util.FindTool<Axe>() >= 0 ? "Axe"
+                : Util.FindTool<Hoe>() >= 0 ? "Hoe"
+                : null;
+            string warpItem = Player.Items.FirstOrDefault(i => i?.QualifiedItemId == "(T)ReturnScepter")?.DisplayName
+                ?? Player.Items.FirstOrDefault(i => i is SObject o && o.QualifiedItemId is "(O)688" or "(O)689" or "(O)690" or "(O)886")?.DisplayName;
+            return FormatTrappedEscapeHint(me, pocket.Count, blockers, breakTool, warpItem);
+        }
+
+        /// <summary>走到目标格旁边（上下左右之一）并面向目标。prefer 为优先站立的格子；requirePrefer 为 true 时即使当前已相邻也会挪到 prefer。</summary>
+        private IEnumerable<object> GoAdjacent(Point target, Outcome o, Point? prefer = null, bool requirePrefer = false)
         {
             var me = Player.TilePoint;
-            if (Util.Manhattan(me, target) == 1)
+            if (Util.Manhattan(me, target) == 1 && (!requirePrefer || !prefer.HasValue || prefer.Value == me))
             {
                 SnapToTile(me);
                 Face(target);
@@ -909,8 +953,8 @@ namespace BlindWhaleFarmer
             if (!o.Ok)
             {
                 string msg = o.Message;
-                // 真是被挡住了（不是被剧情、界面、门打断）才诊断：挡的是什么、往哪绕
-                if (msg.Contains("被挡住了") || msg.Contains("被困住了"))
+                // 真是被挡住了（不是被剧情、界面、门打断，也不是已经给出脱困提示的“被困住了”）才诊断：挡的是什么、往哪绕
+                if (msg.Contains("被挡住了"))
                 {
                     var me0 = Player.TilePoint;
                     var (_, closest, _) = Pathfinder.Explore(Loc, me0, goals);
@@ -2507,6 +2551,15 @@ namespace BlindWhaleFarmer
         {
             int occupied = 0, rejected = 0;
             string firstOccupied = null, firstProblem = null;
+            bool blocks = WillBlockMovement(item);
+            Dictionary<Point, bool> passableCache = blocks ? new Dictionary<Point, bool>() : null;
+            HashSet<Point> anchors = blocks ? PlacementEscapeAnchors(loc) : null;
+            bool Can(Point p)
+            {
+                if (!passableCache.TryGetValue(p, out bool ok))
+                    passableCache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
+                return ok;
+            }
             var candidates = OrderAutoPlaceCandidates(me, IsChestItem(item) ? PlayerChests(loc).Select(c => c.tile) : null);
             foreach (var t in candidates)
             {
@@ -2517,7 +2570,18 @@ namespace BlindWhaleFarmer
                     firstOccupied ??= full;
                     continue;
                 }
-                if (PlacementRuleProblem(loc, item, t, force, out _) is string problem)
+                Point? safeStand = null;
+                if (blocks)
+                {
+                    safeStand = PickSafeStandTile(me, t, Pathfinder.AdjacentStandTiles(loc, t), Can, anchors);
+                    if (safeStand == null)
+                    {
+                        rejected++;
+                        firstProblem ??= $"({t.X},{t.Y}) 放下会把你自己围死在里面";
+                        continue;
+                    }
+                }
+                if (PlacementRuleProblem(loc, item, t, force, out _, safeStand) is string problem)
                 {
                     rejected++;
                     firstProblem ??= problem;
@@ -2665,14 +2729,14 @@ namespace BlindWhaleFarmer
         /// 摆放规矩：机器箱子别压田、别堵门、别把路堵死；洒水器放在浇得到耕地的好位置。force 时只算洒水器能浇几格、不拦。
         /// 不合规矩返回给 AI 看的完整原因（带 force 提示），合规矩返回 null。
         /// </summary>
-        private static string PlacementRuleProblem(GameLocation loc, Item item, Point t, bool force, out int sprinklerGain)
+        private static string PlacementRuleProblem(GameLocation loc, Item item, Point t, bool force, out int sprinklerGain, Point? standFrom = null)
         {
             // 洒水器 force 时也算一遍，成功消息里的“能浇到 N 格”要准
             string badSpot = SprinklerProblem(loc, item, t, out sprinklerGain);
             if (force)
                 return null;
             // 机器、箱子随手一放就会压在田里、堵在门口；集中放在一片
-            if (PlacementProblem(loc, item, t) is string problem)
+            if (PlacementProblem(loc, item, t, standFrom) is string problem)
                 return $"{problem}。{MachineAreaHint(loc, item)}。{ForceHint}";
             // 洒水器放歪了等于白放：浇不到耕地，或者田里有明显更好的位置时先拦下来，告诉她放哪
             if (badSpot != null)
@@ -2723,19 +2787,65 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(soilPlacement ? $"不能在 ({x},{y}) 放置 {selected.DisplayName}：{physicalProblem}" : physicalProblem);
                 yield break;
             }
+            bool blocks = WillBlockMovement(selected);
+            Point? safeStand = null;
+            if (blocks)
+            {
+                var passableCache = new Dictionary<Point, bool>();
+                bool Can(Point p)
+                {
+                    if (!passableCache.TryGetValue(p, out bool ok))
+                        passableCache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
+                    return ok;
+                }
+                var stands = Pathfinder.AdjacentStandTiles(loc, target);
+                if (stands.Count > 0)
+                {
+                    var anchors = PlacementEscapeAnchors(loc);
+                    safeStand = PickSafeStandTile(Player.TilePoint, target, stands, Can, anchors);
+                    if (safeStand == null)
+                    {
+                        var better = selected.bigCraftable.Value ? NearbyUnblockingSpot(loc, selected, target) : null;
+                        yield return ActionResult.Fail($"在 ({x},{y}) 放置 {selected.DisplayName} 会把你自己围死在里面，周围没有能走出去的站位"
+                            + (better is Point b ? $"。换到 ({b.X},{b.Y}) 不会挡路" : "。换个不堵路的位置再放"));
+                        yield break;
+                    }
+                }
+            }
             int sprinklerGain = 0;
-            if (!nearStorage && PlacementRuleProblem(Loc, Player.Items[idx], new Point(x, y), force, out sprinklerGain) is string problem)
+            if (!nearStorage && PlacementRuleProblem(Loc, Player.Items[idx], new Point(x, y), force, out sprinklerGain, safeStand) is string problem)
             {
                 yield return ActionResult.Fail(problem);
                 yield break;
             }
             var o = new Outcome();
-            foreach (var s in GoAdjacent(target, o))
+            foreach (var s in GoAdjacent(target, o, safeStand, requirePrefer: safeStand.HasValue))
                 yield return s;
             if (!o.Ok)
             {
                 yield return ActionResult.Fail(o.Message);
                 yield break;
+            }
+            if (blocks)
+            {
+                idx = Player.Items.IndexOf(selected);
+                if (Loc != loc || idx < 0 || selected.Stack <= 0)
+                {
+                    yield return ActionResult.Fail("到场后地图或背包发生变化，无法放置");
+                    yield break;
+                }
+                var passableNow = new Dictionary<Point, bool>();
+                bool CanNow(Point p)
+                {
+                    if (!passableNow.TryGetValue(p, out bool ok))
+                        passableNow[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
+                    return ok;
+                }
+                if (WouldTrapStandingTile(Player.TilePoint, target, CanNow, PlacementEscapeAnchors(loc)))
+                {
+                    yield return ActionResult.Fail($"到场后站在 ({Player.TilePoint.X},{Player.TilePoint.Y}) 放置 {selected.DisplayName} 会把自己围死，已取消放置");
+                    yield break;
+                }
             }
             if (soilPlacement)
             {
@@ -3589,7 +3699,7 @@ namespace BlindWhaleFarmer
                 {
                     if (tf is HoeDirt hd && hd.crop != null && !hd.crop.forageCrop.Value)
                     {
-                        if (Observer.NeedsWater(hd) && !(l.IsOutdoors && l.IsRainingHere()))
+                        if (Observer.NeedsWater(hd) && !Observer.IsRainWateredLocation(l))
                             thirsty++;
                         if (hd.readyForHarvest())
                             ripe++;
@@ -4097,16 +4207,77 @@ namespace BlindWhaleFarmer
                 yield return s;
         }
 
-        internal static bool ShouldUseTargetedScythe(char targetCh, bool hasLiveCropNearby) =>
-            targetCh == 'd' || (targetCh is 'w' or '"' && hasLiveCropNearby);
+        internal static bool ShouldUseTargetedScythe(char targetCh, bool hasProtectedNearby) =>
+            targetCh == 'd' || (targetCh is 'w' or '"' && hasProtectedNearby);
 
-        private static bool HasLiveCropNear(GameLocation loc, Point p, int radius = 2)
+        internal static int ScytheRank(string itemId) => itemId switch
+        {
+            "66" or "(W)66" => 3,
+            "53" or "(W)53" => 2,
+            "47" or "(W)47" => 1,
+            _ => 0
+        };
+
+        private static int FindBestScythe()
+        {
+            int bestIdx = -1, bestRank = -1;
+            var items = Player.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i] is MeleeWeapon w && w.isScythe())
+                {
+                    int rank = ScytheRank(w.ItemId);
+                    if (rank > bestRank)
+                    {
+                        bestRank = rank;
+                        bestIdx = i;
+                    }
+                }
+            }
+            return bestIdx;
+        }
+
+        /// <summary>clear_area 单格清理决策：野树和树苗都需 includeTrees=true 才砍，果树（F）任何情况都不动；草和耐砍杂草留足挥镰次数。</summary>
+        internal static (string toolKey, int maxHits, string missingKey) PlanClearAreaTile(
+            char ch, bool includeTrees, bool wholeMap, bool inSprinklerCoverage,
+            bool hasScythe, bool hasAxe, bool hasPickaxe, bool hasHoe) => ch switch
+        {
+            'o' => hasPickaxe ? ("pickaxe", 8, null) : (null, 0, "pickaxe"),
+            'w' => hasScythe ? ("scythe", 6, null) : hasAxe ? ("axe", 6, null) : (null, 0, "scythe"),
+            '/' => hasAxe ? ("axe", 2, null) : (null, 0, "axe"),
+            '?' => hasHoe ? ("hoe", 2, null) : (null, 0, null),
+            'd' => hasScythe ? ("scythe", 2, null) : hasAxe ? ("axe", 2, null) : hasPickaxe ? ("pickaxe", 2, null) : (null, 0, null),
+            '"' => ShouldCutGrassInClearArea(wholeMap, inSprinklerCoverage)
+                ? (hasScythe ? ("scythe", 12, null) : (null, 0, "scythe"))
+                : (null, 0, null),
+            't' => includeTrees && hasAxe ? ("axe", 8, null) : (null, 0, null), // 长到第 3、4 阶段的树苗有 10 点血，初始斧头一下 2 点，要 5 下
+            'S' => hasAxe ? ("axe", 10, null) : (null, 0, null),
+            'T' => includeTrees && hasAxe ? ("axe", 25, null) : (null, 0, null),
+            _ => (null, 0, null), // 果树 F、作物、地板、机器等任何情况都不动
+        };
+
+        internal static string FormatClearAreaPreservedNote(int skippedTrees, int skippedFruitTrees, bool includeTrees)
+        {
+            var parts = new List<string>();
+            if (skippedTrees > 0 && !includeTrees)
+                parts.Add($"{skippedTrees} 棵野树/树苗（要砍加 include_trees=true）");
+            if (skippedFruitTrees > 0)
+                parts.Add($"{skippedFruitTrees} 棵果树（不砍）");
+            return parts.Count > 0 ? "保留了 " + string.Join("、", parts) : null;
+        }
+
+        private static bool HasScytheProtectedNear(GameLocation loc, Point p, bool includeTrees, int radius = 3)
         {
             for (int dx = -radius; dx <= radius; dx++)
                 for (int dy = -radius; dy <= radius; dy++)
-                    if (loc.terrainFeatures.TryGetValue(new Vector2(p.X + dx, p.Y + dy), out var tf)
-                        && tf is HoeDirt hd && hd.crop != null && !hd.crop.dead.Value)
-                        return true;
+                    if (loc.terrainFeatures.TryGetValue(new Vector2(p.X + dx, p.Y + dy), out var tf))
+                    {
+                        if (tf is HoeDirt hd && hd.crop != null && !hd.crop.dead.Value)
+                            return true;
+                        // 原版 Tree.performToolAction 中 1~2 阶段幼苗会被任意 MeleeWeapon（含镰刀）一刀割掉
+                        if (!includeTrees && tf is Tree tr && !tr.stump.Value && tr.growthStage.Value < 5)
+                            return true;
+                    }
             return false;
         }
 
@@ -4120,13 +4291,14 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             int axe = Util.FindTool<Axe>(), pick = Util.FindTool<Pickaxe>(), hoe = Util.FindTool<Hoe>();
-            int scythe = Util.FindTool<MeleeWeapon>(w => w.isScythe());
+            int scythe = FindBestScythe();
             if (wholeMap && sprinklerTiles == null)
                 sprinklerTiles = SprinklerCovered(loc).Select(v => new Point((int)v.X, (int)v.Y)).ToHashSet();
 
             // 每格：用哪个工具、最多敲几下；背包缺工具的记进 missingByTool 跳过并在结果里说明
             var jobs = new List<(Point p, char ch, int tool, int maxHits)>();
             var missingByTool = new Dictionary<string, int>();
+            int skippedTrees = 0, skippedFruitTrees = 0;
             void TryAddJob(Point pt, char tileCh, int toolIdx, int maxHits, string requiredToolKey)
             {
                 if (toolIdx >= 0)
@@ -4134,6 +4306,14 @@ namespace BlindWhaleFarmer
                 else if (requiredToolKey != null)
                     missingByTool[requiredToolKey] = missingByTool.GetValueOrDefault(requiredToolKey) + 1;
             }
+            int ToolIndexOf(string key) => key switch
+            {
+                "scythe" => scythe,
+                "axe" => axe,
+                "pickaxe" => pick,
+                "hoe" => hoe,
+                _ => -1
+            };
 
             // 整个区域都要看（以前只看前 400 格，大区域下半片的杂物根本没算进来）
             foreach (var p in RectTiles(cx1, cy1, cx2, cy2, 20000))
@@ -4142,30 +4322,32 @@ namespace BlindWhaleFarmer
                     continue;
                 var v = new Vector2(p.X, p.Y);
                 var (ch, _, _) = Observer.ClassifyFeature(loc, v);
+                if (ch == 'F')
+                {
+                    skippedFruitTrees++;
+                    continue;
+                }
                 bool inSprinkler = sprinklerOnly || (sprinklerTiles != null && sprinklerTiles.Contains(p));
                 if (sprinklerOnly || (strictSprinklerRules && inSprinkler))
                 {
                     string req = SprinklerClutterTool(ch);
-                    if (req == "scythe") TryAddJob(p, ch, scythe, 2, "scythe");
+                    if (req == "scythe") TryAddJob(p, ch, scythe, ch == '"' ? 12 : 6, "scythe");
                     else if (req == "pickaxe") TryAddJob(p, ch, pick, 8, "pickaxe");
                     else if (req == "axe") TryAddJob(p, ch, axe, 2, "axe");
+                    else if (ch is 'T' or 't') skippedTrees++;
                     continue;
                 }
-                switch (ch)
-                {
-                    case 'o': TryAddJob(p, ch, pick, 8, "pickaxe"); break;
-                    case 'w': TryAddJob(p, ch, scythe >= 0 ? scythe : axe, 2, "scythe"); break;
-                    case '/': TryAddJob(p, ch, axe, 2, "axe"); break;
-                    case '?': if (hoe >= 0) jobs.Add((p, ch, hoe, 2)); break;
-                    case 'd': jobs.Add((p, ch, scythe >= 0 ? scythe : axe >= 0 ? axe : pick, 2)); break;
-                    case '"': if (ShouldCutGrassInClearArea(wholeMap, inSprinkler)) TryAddJob(p, ch, scythe, 2, "scythe"); break; // 清整张图时不割范围外的草：草是牲口的干草来源；洒水器覆盖范围内可割
-                    case 't': if (axe >= 0) jobs.Add((p, ch, axe, 8)); break; // 长到第 3、4 阶段的树苗有 10 点血，初始斧头一下 2 点，要 5 下
-                    case 'S': if (axe >= 0) jobs.Add((p, ch, axe, 10)); break;
-                    case 'T': if (includeTrees && axe >= 0) jobs.Add((p, ch, axe, 25)); break;
-                }
+                if (ch is 'T' or 't' && !includeTrees)
+                    skippedTrees++;
+                var (toolKey, maxHits, missingKey) = PlanClearAreaTile(ch, includeTrees, wholeMap, inSprinkler, scythe >= 0, axe >= 0, pick >= 0, hoe >= 0);
+                if (toolKey != null)
+                    TryAddJob(p, ch, ToolIndexOf(toolKey), maxHits, missingKey);
+                else if (missingKey != null)
+                    missingByTool[missingKey] = missingByTool.GetValueOrDefault(missingKey) + 1;
             }
             jobs.RemoveAll(j => j.tool < 0);
             string missingNote = FormatMissingClutterTools(missingByTool);
+            string preservedNote = FormatClearAreaPreservedNote(skippedTrees, skippedFruitTrees, includeTrees);
             if (jobs.Count == 0)
             {
                 // 只说区域里真有的：大型障碍物（大树桩、大原木、大石头）存放在 resourceClumps 里，ClassifyFeature 不会返回 'R'
@@ -4182,8 +4364,10 @@ namespace BlindWhaleFarmer
                     .ToList();
                 if (clumps.Count > 0)
                     notes.Add($"有 {clumps.Count} 处大型障碍物 R（大树桩/大原木/大石头等，需升级斧头或镐子用 use_tool 逐个清理）：{Util.Coords(clumps, 8)}");
-                if (left.Contains('T') && !includeTrees)
-                    notes.Add("有树，要砍就加 include_trees");
+                if (preservedNote != null)
+                    notes.Add(preservedNote);
+                if (wholeMap && left.Contains('"'))
+                    notes.Add("整图清理默认保留牧草，要割草请指定区域或用 cut_hay");
                 yield return ActionResult.Success("区域内没有可以清理的东西" + (notes.Count > 0 ? "（" + string.Join("；", notes) + "）" : ""));
                 yield break;
             }
@@ -4221,9 +4405,9 @@ namespace BlindWhaleFarmer
                     continue;
                 }
                 if (job.tool == scythe && scythe >= 0 && Player.Items[scythe] is MeleeWeapon mw && mw.isScythe()
-                    && ShouldUseTargetedScythe(job.ch, HasLiveCropNear(loc, p)))
+                    && ShouldUseTargetedScythe(job.ch, HasScytheProtectedNear(loc, p, includeTrees)))
                 {
-                    // 枯死作物或靠近活作物的杂草/草只把命中分派给当前格，既确保清干净，又绝不伤隔壁活作物（含铱镰刀/小麦等）
+                    // 枯死作物或靠近活作物/野树苗的杂草/草只把命中分派给当前格，既确保清干净，又绝不伤隔壁活作物或 1~2 阶段幼苗
                     for (int hit = 0; hit < job.maxHits; hit++)
                     {
                         var (chkCh, _, _) = Observer.ClassifyFeature(loc, v);
@@ -4234,7 +4418,9 @@ namespace BlindWhaleFarmer
                         Player.CurrentToolIndex = scythe;
                         Face(p);
                         CutFieldTile(loc, p, mw);
-                        foreach (var s in WaitTicks(6))
+                        // 耐砍杂草（如绿雨杂草/纤维杂草）受击后会设 shakeTimer=200ms，需等冷却归零下一刀才扣血
+                        int waitTicks = job.ch == 'w' && loc.objects.TryGetValue(v, out var remWeed) && remWeed.shakeTimer > 0 ? 15 : 4;
+                        foreach (var s in WaitTicks(waitTicks))
                             yield return s;
                     }
                 }
@@ -4272,6 +4458,8 @@ namespace BlindWhaleFarmer
                 msg += $"；{unreachable} 处走不到旁边（被围住或在水边、悬崖上），跳过了";
             if (missingNote != null)
                 msg += "；" + missingNote;
+            if (preservedNote != null)
+                msg += "；" + preservedNote;
             // 敲完马上走开时掉落物还在弹，不会被吸过来：最后回头把这次清过的那一片的掉落物捡一遍（清整张图时不满地图跑）
             if (!Blocked(out _))
             {

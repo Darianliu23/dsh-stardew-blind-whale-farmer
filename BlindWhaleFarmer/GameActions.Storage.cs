@@ -474,16 +474,34 @@ namespace BlindWhaleFarmer
             return i => names.Any(n => i.DisplayName.Contains(n, StringComparison.OrdinalIgnoreCase) || i.Name.Contains(n, StringComparison.OrdinalIgnoreCase));
         }
 
+        internal readonly record struct ParsedItemSpec(string RawName, string CleanName, int? Count, bool IsAll);
+
+        internal static bool IsExactItemName(string query, string name, string displayName)
+        {
+            if (string.IsNullOrEmpty(query))
+                return false;
+            return (!string.IsNullOrEmpty(displayName) && displayName.Equals(query, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(name) && name.Equals(query, StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static bool IsPartialItemName(string query, string name, string displayName)
+        {
+            if (string.IsNullOrEmpty(query))
+                return false;
+            return (!string.IsNullOrEmpty(displayName) && displayName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(name) && name.Contains(query, StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary>
-        /// 拆出“原名、匹配函数、要几个”：逗号/顿号分隔，每项可以带数量（铁锭x5、铁锭×5、铁锭*5、铁锭:5、铁锭 5）。
+        /// 拆出“原名、去品质名、要几个、是否全部”：逗号/顿号分隔，每项可以带数量（铁锭x5、铁锭×5、铁锭*5、铁锭:5、铁锭 5）。
         /// 不写数量就是全拿/全存；空或 all 是全部。
         /// </summary>
-        private static List<(string rawName, Func<Item, bool> filter, int? count)> ItemSpecs(string items)
+        internal static List<ParsedItemSpec> ParseItemSpecs(string items)
         {
-            var list = new List<(string, Func<Item, bool>, int?)>();
-            if (string.IsNullOrWhiteSpace(items) || items.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || items.Trim() == "全部")
+            var list = new List<ParsedItemSpec>();
+            if (IsAllItemsSpec(items))
             {
-                list.Add((null, _ => true, null));
+                list.Add(new ParsedItemSpec(null, null, null, true));
                 return list;
             }
             foreach (var part in items.Split(new[] { ',', '，', '、', ';', '；' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -498,13 +516,81 @@ namespace BlindWhaleFarmer
                 }
                 string raw = name.Trim();
                 string clean = Util.StripQuality(raw);
-                list.Add((raw, i => i.DisplayName.Contains(clean, StringComparison.OrdinalIgnoreCase) || i.Name.Contains(clean, StringComparison.OrdinalIgnoreCase), count));
+                if (clean.Length > 0)
+                    list.Add(new ParsedItemSpec(raw, clean, count, false));
             }
             return list;
         }
 
-        private static List<(Func<Item, bool> filter, int? count)> ItemCounts(string items) =>
-            ItemSpecs(items).Select(s => (s.filter, s.count)).ToList();
+        /// <summary>
+        /// 选出满足规格的物品下标：优先精确匹配名称（中英文），有精确匹配时绝不混入部分匹配；
+        /// 只有在没有精确匹配且允许降级时，才回退到包含匹配（如“水壶”→“铜水壶”）。
+        /// </summary>
+        internal static List<int> SelectMatchingIndices(
+            ParsedItemSpec spec,
+            IReadOnlyList<(string name, string displayName)> items,
+            bool allowPartialFallback = true)
+        {
+            var result = new List<int>();
+            if (spec.IsAll)
+            {
+                for (int i = 0; i < items.Count; i++)
+                    result.Add(i);
+                return result;
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (IsExactItemName(spec.CleanName, items[i].name, items[i].displayName))
+                    result.Add(i);
+            }
+            if (result.Count > 0 || !allowPartialFallback)
+                return result;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (IsPartialItemName(spec.CleanName, items[i].name, items[i].displayName))
+                    result.Add(i);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// 跨箱子选目标箱：有精确匹配时优先选含精确匹配的箱子（当前箱 → 同图 → 跨图），
+        /// 所有箱子都没有精确匹配时再按同样顺序回退到包含匹配。
+        /// </summary>
+        internal static int SelectTakeChestIndex(
+            IReadOnlyList<ParsedItemSpec> specs,
+            IReadOnlyList<(bool isHere, bool sameMap, IReadOnlyList<(string name, string displayName)> items)> chests)
+        {
+            if (specs.Count == 0 || chests.Count == 0)
+                return -1;
+            bool HasMatch(IReadOnlyList<(string name, string displayName)> items, bool exactOnly)
+                => items.Any(it => specs.Any(s => s.IsAll || (exactOnly
+                    ? IsExactItemName(s.CleanName, it.name, it.displayName)
+                    : IsPartialItemName(s.CleanName, it.name, it.displayName))));
+
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool exactOnly = pass == 0;
+                int best = -1;
+                int bestRank = int.MaxValue;
+                for (int i = 0; i < chests.Count; i++)
+                {
+                    if (!HasMatch(chests[i].items, exactOnly))
+                        continue;
+                    int rank = chests[i].isHere ? 0 : chests[i].sameMap ? 1 : 2;
+                    if (rank < bestRank)
+                    {
+                        bestRank = rank;
+                        best = i;
+                        if (rank == 0)
+                            break;
+                    }
+                }
+                if (best >= 0)
+                    return best;
+            }
+            return -1;
+        }
 
         private static bool IsAllItemsSpec(string items) =>
             string.IsNullOrWhiteSpace(items) || items.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || items.Trim() == "全部";
@@ -520,19 +606,26 @@ namespace BlindWhaleFarmer
                         planned[idx] = inventory[idx].stack;
                 return planned;
             }
-            foreach (var part in items.Split(new[] { ',', '，', '、', ';', '；' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var spec in ParseItemSpecs(items))
             {
-                string name = part;
-                int? want = null;
-                var m = System.Text.RegularExpressions.Regex.Match(part, @"^(.+?)\s*(?:[xX×*:：]\s*|\s+)(\d+)\s*个?$");
-                if (m.Success && int.TryParse(m.Groups[2].Value, out int c) && c > 0)
+                if (spec.IsAll)
+                    continue;
+                int left = spec.Count ?? int.MaxValue;
+                bool hasExact = false;
+                for (int idx = 0; idx < inventory.Count; idx++)
                 {
-                    name = m.Groups[1].Value;
-                    want = c;
+                    var slot = inventory[idx];
+                    if (slot.stack <= 0)
+                        continue;
+                    bool exact = slot.isTool
+                        ? IsExactItemName(spec.RawName, slot.name, slot.displayName)
+                        : IsExactItemName(spec.CleanName, slot.name, slot.displayName);
+                    if (exact)
+                    {
+                        hasExact = true;
+                        break;
+                    }
                 }
-                string raw = name.Trim();
-                string clean = Util.StripQuality(raw);
-                int left = want ?? int.MaxValue;
                 for (int idx = 0; idx < inventory.Count; idx++)
                 {
                     if (left <= 0)
@@ -541,9 +634,10 @@ namespace BlindWhaleFarmer
                     if (slot.stack <= 0)
                         continue;
                     bool hit = slot.isTool
-                        ? (raw.Equals(slot.displayName, StringComparison.OrdinalIgnoreCase) || raw.Equals(slot.name, StringComparison.OrdinalIgnoreCase))
-                        : ((slot.displayName ?? "").Contains(clean, StringComparison.OrdinalIgnoreCase)
-                           || (slot.name ?? "").Contains(clean, StringComparison.OrdinalIgnoreCase));
+                        ? IsExactItemName(spec.RawName, slot.name, slot.displayName)
+                        : (hasExact
+                            ? IsExactItemName(spec.CleanName, slot.name, slot.displayName)
+                            : IsPartialItemName(spec.CleanName, slot.name, slot.displayName));
                     if (!hit)
                         continue;
                     int used = planned.GetValueOrDefault(idx, 0);
@@ -679,40 +773,54 @@ namespace BlindWhaleFarmer
                         : "count 只能配一样东西。取好几样时把数量写在 items 里，比如“铁锭x5，煤炭x10”");
                     yield break;
                 }
-                if (ItemCounts(parts[0])[0].count == null)
+                var singleSpecs = ParseItemSpecs(parts[0]);
+                if (singleSpecs.Count > 0 && singleSpecs[0].Count == null)
                     items = $"{parts[0]}x{count}";
             }
+            var specs = ParseItemSpecs(items);
             // 要的东西不在这张地图的箱子里（或者给的坐标是别的地图上的箱子）：在所有地点的箱子里找，找到就自己走过去拿
-            bool specific = !string.IsNullOrWhiteSpace(items) && !items.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) && items.Trim() != "全部";
+            bool specific = specs.Count > 0 && !specs[0].IsAll;
+            List<(GameLocation loc, Point tile, Chest chest)> allChests = null;
             if (specific)
             {
-                var wanted = ItemCounts(items);
-                bool Has(Chest c) => c.GetItemsForPlayer().Any(i => i != null && wanted.Any(w => w.filter(i)));
+                allChests = AllChests().Where(c => c.loc.objects.TryGetValue(new Vector2(c.tile.X, c.tile.Y), out var o) && o == c.chest || c.chest == c.loc.GetFridge()).ToList();
                 var here = FindChest(x, y, out _, out _);
-                if (here == null || !Has(here) && !x.HasValue)
+                if (here == null || !x.HasValue)
                 {
-                    var all = AllChests().Where(c => c.loc.objects.TryGetValue(new Vector2(c.tile.X, c.tile.Y), out var o) && o == c.chest || c.chest == c.loc.GetFridge()).ToList();
-                    var pick = all
-                        .Where(c => (!x.HasValue || (c.tile.X == x && c.tile.Y == y)) && Has(c.chest))
-                        .OrderBy(c => c.loc == Loc ? 0 : 1)
-                        .FirstOrDefault();
-                    if (pick.chest != null && pick.chest != here)
+                    var candidateChests = allChests
+                        .Where(c => !x.HasValue || (c.tile.X == x && c.tile.Y == y))
+                        .ToList();
+                    var candidateViews = candidateChests
+                        .Select(c => (
+                            isHere: c.chest == here,
+                            sameMap: c.loc == Loc,
+                            items: (IReadOnlyList<(string name, string displayName)>)c.chest.GetItemsForPlayer()
+                                .Where(i => i != null)
+                                .Select(i => (name: i.Name ?? "", displayName: i.DisplayName ?? ""))
+                                .ToList()))
+                        .ToList();
+                    int pickedIdx = SelectTakeChestIndex(specs, candidateViews);
+                    if (pickedIdx >= 0)
                     {
-                        if (pick.loc != Loc)
+                        var pick = candidateChests[pickedIdx];
+                        if (pick.chest != here)
                         {
-                            var go = new Outcome();
-                            foreach (var s in TravelInner(pick.loc.NameOrUniqueName, go))
-                                yield return s;
-                            if (!go.Ok)
+                            if (pick.loc != Loc)
                             {
-                                yield return ActionResult.Fail($"要的东西在 {pick.loc.NameOrUniqueName} ({pick.tile.X},{pick.tile.Y}) 的箱子里，但没走过去：{go.Message}");
-                                yield break;
+                                var go = new Outcome();
+                                foreach (var s in TravelInner(pick.loc.NameOrUniqueName, go))
+                                    yield return s;
+                                if (!go.Ok)
+                                {
+                                    yield return ActionResult.Fail($"要的东西在 {pick.loc.NameOrUniqueName} ({pick.tile.X},{pick.tile.Y}) 的箱子里，但没走过去：{go.Message}");
+                                    yield break;
+                                }
                             }
+                            x = pick.tile.X;
+                            y = pick.tile.Y;
                         }
-                        x = pick.tile.X;
-                        y = pick.tile.Y;
                     }
-                    else if (here == null || !Has(here))
+                    else
                     {
                         yield return ActionResult.Fail($"所有地点的箱子里都没有“{items}”" + (here != null ? "。" + ChestSummary(here) : ""));
                         yield break;
@@ -735,12 +843,19 @@ namespace BlindWhaleFarmer
             }
             var taken = new List<string>();
             bool bagFull = false;
-            // 每一项：名字 + 要几个（没写数量就是整摞全拿）
-            foreach (var (filter, want) in ItemCounts(items))
+            // 每一项：名字 + 要几个（没写数量就是整摞全拿）；优先精确匹配，有精确匹配时不误取部分匹配的物品
+            foreach (var spec in specs)
             {
+                int? want = spec.Count;
                 int left = want ?? int.MaxValue;
-                foreach (var item in chest.GetItemsForPlayer().Where(i => i != null && filter(i)).ToList())
+                bool anyChestHasExact = !spec.IsAll && allChests != null && allChests.Any(c =>
+                    c.chest.GetItemsForPlayer().Any(i => i != null && IsExactItemName(spec.CleanName, i.Name, i.DisplayName)));
+                var nonNull = chest.GetItemsForPlayer().Where(i => i != null).ToList();
+                var itemNames = nonNull.Select(i => (name: i.Name ?? "", displayName: i.DisplayName ?? "")).ToList();
+                var matchedIndices = SelectMatchingIndices(spec, itemNames, allowPartialFallback: !anyChestHasExact);
+                foreach (int idx in matchedIndices)
                 {
+                    var item = nonNull[idx];
                     if (left <= 0)
                         break;
                     int take = Math.Min(left, item.Stack);

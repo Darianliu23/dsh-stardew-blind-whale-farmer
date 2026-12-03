@@ -102,6 +102,86 @@ partial class Program
         var pCnt = (Dictionary<int, int>)planStore.Invoke(null, new object[] { "铁矿石x5,竹鱼竿", bag });
         Check(pCnt.Count == 2 && pCnt[0] == 5 && pCnt[2] == 1, "PlanStoreCounts 指定数量只存 5 个，点全名的工具也存");
 
+        // ── 存取物品名称匹配：精确匹配优先，防止“石头”误取“石头地板”、“罗非鱼”误取“罗非鱼籽” ──
+        var parseSpecs = actions.GetMethod("ParseItemSpecs", BindingFlags.Static | BindingFlags.NonPublic);
+        var selectMatch = actions.GetMethod("SelectMatchingIndices", BindingFlags.Static | BindingFlags.NonPublic);
+        var selectChest = actions.GetMethod("SelectTakeChestIndex", BindingFlags.Static | BindingFlags.NonPublic);
+
+        List<int> MatchInChest(string query, (string name, string displayName)[] items, bool allowPartial = true)
+        {
+            var specsObj = parseSpecs.Invoke(null, new object[] { query });
+            var firstSpec = ((System.Collections.IList)specsObj)[0];
+            return (List<int>)selectMatch.Invoke(null, new object[] { firstSpec, items, allowPartial });
+        }
+
+        var stoneChest = new (string name, string displayName)[]
+        {
+            ("Stone Floor", "石头地板"),
+            ("Stone", "石头"),
+        };
+        Check(MatchInChest("石头", stoneChest).SequenceEqual(new[] { 1 }),
+            "取“石头”时精确匹配石头，不误取排在前面的石头地板");
+        Check(MatchInChest("Stone", stoneChest).SequenceEqual(new[] { 1 }),
+            "取英文“Stone”时精确匹配 Stone，不误取 Stone Floor");
+
+        var fishChest = new (string name, string displayName)[]
+        {
+            ("Tilapia Roe", "罗非鱼籽"),
+            ("Tilapia", "罗非鱼"),
+            ("Tilapia", "罗非鱼"),
+        };
+        Check(MatchInChest("罗非鱼", fishChest).SequenceEqual(new[] { 1, 2 }),
+            "取“罗非鱼”时只取精确匹配的罗非鱼（多摞全取），不误取罗非鱼籽");
+        Check(MatchInChest("罗非鱼 金星", fishChest).SequenceEqual(new[] { 1, 2 }),
+            "带品质后缀取“罗非鱼 金星”时精确匹配罗非鱼，不误取罗非鱼籽");
+
+        var toolChest = new (string name, string displayName)[]
+        {
+            ("Stone", "石头"),
+            ("Copper Watering Can", "铜水壶"),
+        };
+        Check(MatchInChest("水壶", toolChest, allowPartial: true).SequenceEqual(new[] { 1 }),
+            "无精确匹配且允许降级时，“水壶”回退部分匹配“铜水壶”");
+        Check(MatchInChest("石头", new[] { ("Stone Floor", "石头地板") }, allowPartial: false).Count == 0,
+            "其它箱子已有精确匹配“石头”时，当前箱只有“石头地板”不误取");
+
+        int PickChest(string query, params (bool isHere, bool sameMap, IReadOnlyList<(string name, string displayName)> items)[] chests)
+        {
+            var specsObj = parseSpecs.Invoke(null, new object[] { query });
+            return (int)selectChest.Invoke(null, new object[] { specsObj, chests });
+        }
+
+        Check(PickChest("石头",
+                (true, true, new[] { ("Stone Floor", "石头地板") }),
+                (false, true, new[] { ("Stone", "石头") })) == 1,
+            "跨箱找“石头”：同图精确匹配箱优先于当前箱的部分匹配（石头地板）");
+        Check(PickChest("罗非鱼",
+                (true, true, new[] { ("Tilapia Roe", "罗非鱼籽") }),
+                (false, false, new[] { ("Tilapia", "罗非鱼") })) == 1,
+            "跨箱找“罗非鱼”：跨图精确匹配箱优先于当前箱的部分匹配（罗非鱼籽）");
+        Check(PickChest("石头",
+                (false, false, new[] { ("Stone", "石头") }),
+                (false, true, new[] { ("Stone", "石头") })) == 1,
+            "都有精确匹配时优先同图箱子");
+        Check(PickChest("水壶",
+                (true, true, new[] { ("Stone", "石头") }),
+                (false, true, new[] { ("Copper Watering Can", "铜水壶") })) == 1,
+            "所有箱子都无精确匹配时，回退到包含匹配的箱子");
+
+        var bagOverlap = new (string name, string displayName, bool isTool, int stack)[]
+        {
+            ("Stone Floor", "石头地板", false, 10),
+            ("Stone", "石头", false, 50),
+            ("Tilapia Roe", "罗非鱼籽", false, 3),
+            ("Tilapia", "罗非鱼", false, 2),
+        };
+        var pExact = (Dictionary<int, int>)planStore.Invoke(null, new object[] { "石头,罗非鱼", bagOverlap });
+        Check(pExact.Count == 2 && pExact[1] == 50 && pExact[3] == 2,
+            "PlanStoreCounts 存“石头,罗非鱼”时只存精确匹配格，不误存石头地板和罗非鱼籽");
+        var pExactCount = (Dictionary<int, int>)planStore.Invoke(null, new object[] { "石头x15", bagOverlap });
+        Check(pExactCount.Count == 1 && pExactCount[1] == 15,
+            "PlanStoreCounts 按数量存“石头x15”时只存石头，不误存石头地板");
+
         // ── 大箱子原地升级普通箱子 ──
         var specialTypeEnum = typeof(StardewValley.Objects.Chest.SpecialChestTypes);
         string UpgradeErr(string bigId, string targetId, bool playerChest = true, bool giftbox = false, bool fridge = false,
