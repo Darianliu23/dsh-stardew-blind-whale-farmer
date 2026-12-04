@@ -489,6 +489,19 @@ namespace BlindWhaleFarmer
         {
             if (Knowledge.MuseumCollection() is { } collection)
                 sb.AppendLine($"博物馆已捐 {collection.Count(p => p.Donated)}/{collection.Count} 件（用 museum_info 看缺哪些）");
+            if (!Game1.player.hasOrWillReceiveMail("RarecrowSociety"))
+            {
+                var ownedRarecrows = new HashSet<int>();
+                StardewValley.Utility.ForEachItem(item =>
+                {
+                    int n = Util.RarecrowNumber(item.QualifiedItemId);
+                    if (n > 0)
+                        ownedRarecrows.Add(n);
+                    return ownedRarecrows.Count < Util.Rarecrows.Length;
+                });
+                if (Util.FormatRarecrowProgress(ownedRarecrows, false) is string rcLine)
+                    sb.AppendLine(rcLine);
+            }
             var museum = Knowledge.MuseumDonatable();
             if (museum.Count > 0)
                 sb.AppendLine($"可以捐给博物馆：{string.Join("、", museum.Select(i => i.DisplayName))}（用 donate_museum）");
@@ -842,7 +855,7 @@ namespace BlindWhaleFarmer
             {
                 if (pair.Value is not Chest { giftbox.Value: true } gift)
                     continue;
-                string items = string.Join("、", gift.Items.Where(i => i != null).Select(i => $"{i.DisplayName}x{i.Stack}"));
+                string items = string.Join("、", gift.Items.Where(i => i != null).Select(i => $"{Util.ItemDisplayName(i)}x{i.Stack}"));
                 return FormatHomeGiftboxHint(
                     currentLoc == home || currentLoc?.NameOrUniqueName == home.NameOrUniqueName,
                     home.NameOrUniqueName,
@@ -1204,7 +1217,7 @@ namespace BlindWhaleFarmer
                     return ('&', $"{o.DisplayName}（产物：{o.heldObject.Value.DisplayName}）", "collect_machines 批量收，或 interact 收这台");
                 if (o is Chest { giftbox.Value: true } gift)
                 {
-                    string items = string.Join("、", gift.Items.Where(i => i != null).Select(i => $"{i.DisplayName}x{i.Stack}"));
+                    string items = string.Join("、", gift.Items.Where(i => i != null).Select(i => $"{Util.ItemDisplayName(i)}x{i.Stack}"));
                     bool starter = gift.giftboxIsStarterGift.Value;
                     bool isOtherStarter = starter && loc is FarmHouse fh && !fh.IsOwnedByCurrentPlayer;
                     string ownerName = loc is FarmHouse fh2 ? (fh2.owner?.Name ?? "其他玩家") : null;
@@ -1233,7 +1246,7 @@ namespace BlindWhaleFarmer
                     return ('X', $"{o.DisplayName}（加工中：{o.heldObject.Value.DisplayName}，还需 {o.MinutesUntilReady} 分钟）", "");
                 if (o.heldObject.Value == null && o.bigCraftable.Value && o.GetMachineData() != null)
                     return ('X', $"{o.DisplayName}（空着，可以放料：interact 传 item=原料名把原料放进去，收成品直接 interact）", "机器/设备");
-                return ('X', o.DisplayName, o.bigCraftable.Value ? "机器/设备" : "");
+                return ('X', Util.ItemDisplayName(o), o.bigCraftable.Value ? "机器/设备" : "");
             }
 
             if (loc.terrainFeatures.TryGetValue(v, out var tf))
@@ -1600,7 +1613,7 @@ namespace BlindWhaleFarmer
                         string bookTag = s is SObject bookObj
                             ? GameActions.FormatShopBookTag(bookObj.Category, bookObj.ItemId, Game1.player.stats.Get(bookObj.ItemId) != 0)
                             : "";
-                        sb.AppendLine($"  {i2}: {s.DisplayName} {info.Price}{unit}{trade}{stock}{bookTag}");
+                        sb.AppendLine($"  {i2}: {Util.ItemDisplayName(s)} {info.Price}{unit}{trade}{stock}{bookTag}");
                         if (++i2 >= 60)
                             break;
                     }

@@ -2619,14 +2619,68 @@ namespace BlindWhaleFarmer
             return loc is IslandWest ? "这格地不能种庄稼（姜岛西侧的沙滩和丛林不属于农田）" : "这里的地不能种这种庄稼";
         }
 
+        internal static string NormalizeFertilizerId(string itemId)
+        {
+            if (string.IsNullOrWhiteSpace(itemId))
+                return null;
+            string s = itemId.Trim();
+            return s.StartsWith("(O)", StringComparison.OrdinalIgnoreCase) ? s.Substring(3) : s;
+        }
+
+        internal static bool IsKnownSoilFertilizer(string itemId) => NormalizeFertilizerId(itemId) is
+            "465" or "466" or "918" or "368" or "369" or "919" or "370" or "371" or "920";
+
+        internal static string FertilizerKind(string itemId) => NormalizeFertilizerId(itemId) switch
+        {
+            "465" or "466" or "918" => "speed",
+            "368" or "369" or "919" => "quality",
+            "370" or "371" or "920" => "water",
+            _ => "other"
+        };
+
+        internal static string FertilizerEffectNote(string itemId) => NormalizeFertilizerId(itemId) switch
+        {
+            "465" => "加速类（生长提速 10%，不提品质）",
+            "466" => "加速类（生长提速 25%，不提品质）",
+            "918" => "加速类（生长提速 33%，不提品质）",
+            "368" => "品质类（提高收获品质，不加速生长）",
+            "369" => "品质类（较大幅提高收获品质，不加速生长）",
+            "919" => "品质类（大幅提高收获品质，可出铱星，不加速生长）",
+            "370" => "保水类（次日约 33% 概率保持湿润，不加速不提品质）",
+            "371" => "保水类（次日约 66% 概率保持湿润，不加速不提品质）",
+            "920" => "保水类（浇一次永久保持湿润，不加速不提品质）",
+            null => null,
+            _ => "其他土壤肥料"
+        };
+
+        internal static string FormatFertilizerRuleHint(int canApplyCropped, int sproutedBlocked, int alreadyFertilized)
+        {
+            var parts = new List<string>();
+            if (alreadyFertilized > 0)
+                parts.Add($"另有 {alreadyFertilized} 格已施过肥（已有肥料不能覆盖）");
+            if (canApplyCropped > 0)
+                parts.Add($"另有 {canApplyCropped} 格已种作物尚未施肥且按规则可补施（可用 place_item 逐格补施）");
+            if (sproutedBlocked > 0)
+                parts.Add($"另有 {sproutedBlocked} 格已种作物已发芽，不能补施基础/高级肥料");
+            return parts.Count == 0 ? null : string.Join("；", parts);
+        }
+
         private static string SoilPlantingProblem(GameLocation loc, Point tile, HoeDirt soil, string itemId, bool fertilizing,
             bool isGardenPot = false)
         {
             if (fertilizing)
             {
-                if (soil.HasFertilizer())
-                    return isGardenPot ? "这个花盆已施过肥" : "这格耕地已施过肥";
-                return soil.CanApplyFertilizer(itemId) ? null : "这格的作物已发芽或不适合施这种肥料";
+                return soil.CheckApplyFertilizerRules(itemId) switch
+                {
+                    HoeDirtFertilizerApplyStatus.Okay => null,
+                    HoeDirtFertilizerApplyStatus.HasThisFertilizer =>
+                        isGardenPot ? "这个花盆已施过肥（已有同类肥料）" : "这格耕地已施过肥（已有同类肥料）",
+                    HoeDirtFertilizerApplyStatus.HasAnotherFertilizer =>
+                        isGardenPot ? "这个花盆已施过肥（已有其他肥料，不能覆盖）" : "这格耕地已施过肥（已有其他肥料，不能覆盖）",
+                    HoeDirtFertilizerApplyStatus.CropAlreadySprouted =>
+                        isGardenPot ? "这个花盆里的作物已发芽，不能补施基础/高级肥料" : "这格的作物已发芽，不能补施基础/高级肥料",
+                    _ => "这格不适合施这种肥料"
+                };
             }
             if (soil.crop != null)
                 return isGardenPot ? "这个花盆里已有作物" : "这格耕地已有作物";
@@ -2698,7 +2752,7 @@ namespace BlindWhaleFarmer
         internal static string PlaceableProblem(GameLocation loc, Item item, Point t)
         {
             var v = new Vector2(t.X, t.Y);
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             if (!loc.isTileOnMap(t.X, t.Y))
                 return $"({t.X},{t.Y}) 不在地图内";
             if (loc.Objects.TryGetValue(v, out var there))
@@ -2876,7 +2930,7 @@ namespace BlindWhaleFarmer
             }
             Player.CurrentToolIndex = idx;
             var item = (SObject)Player.Items[idx];
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             bool isSprinkler = item.IsSprinkler();
             bool isChest = IsChestItem(item);
             string soilProblem = null;
@@ -2889,8 +2943,9 @@ namespace BlindWhaleFarmer
             string chestHint = placed && loc is Farm farm && isChest ? ChestDistanceHint(target, PlayerChests(farm).Select(c => c.tile)) : null;
             foreach (var s in WaitTicks(10))
                 yield return s;
+            string fertTag = placed && soilPlacement && fertilizing && FertilizerEffectNote(SoilPlacementId(item)) is string fn ? $"（{fn}）" : "";
             yield return placed
-                ? ActionResult.Success($"已在 ({x},{y}) 放置/种下 {name}" + (isSprinkler ? $"，能浇到 {sprinklerGain} 格耕地" : "") + (chestHint ?? ""))
+                ? ActionResult.Success($"已在 ({x},{y}) 放置/种下 {name}{fertTag}" + (isSprinkler ? $"，能浇到 {sprinklerGain} 格耕地" : "") + (chestHint ?? ""))
                 : ActionResult.Fail(soilProblem != null ? $"不能在 ({x},{y}) 放置 {name}：{soilProblem}"
                     : $"不能在 ({x},{y}) 放置 {name}（种子需要空耕地且当季可种；物品需要空地）");
         }
@@ -3474,13 +3529,46 @@ namespace BlindWhaleFarmer
             int MaterialsLeft() => Player.Items.Where(it => it != null && it.QualifiedItemId == seedQid).Sum(it => it.Stack);
             bool InRect(Vector2 v) => !x1.HasValue || (v.X >= Math.Min(x1.Value, x2 ?? x1.Value) && v.X <= Math.Max(x1.Value, x2 ?? x1.Value)
                                                        && v.Y >= Math.Min(y1 ?? 0, y2 ?? y1 ?? 0) && v.Y <= Math.Max(y1 ?? 0, y2 ?? y1 ?? 0));
+            string FertilizerStatusHint(HashSet<Point> exclude = null)
+            {
+                if (!fertilizing)
+                    return null;
+                int canApplyCropped = 0, sproutedBlocked = 0, alreadyFertilized = 0;
+                foreach (var (v, feature) in loc.terrainFeatures.Pairs)
+                {
+                    if (feature is not HoeDirt hd || loc.Objects.ContainsKey(v) || !InRect(v))
+                        continue;
+                    if (exclude != null && exclude.Contains(v.ToPoint()))
+                        continue;
+                    if (hd.HasFertilizer())
+                    {
+                        alreadyFertilized++;
+                        continue;
+                    }
+                    if (hd.crop != null && !hd.crop.dead.Value)
+                    {
+                        var st = hd.CheckApplyFertilizerRules(placementId);
+                        if (st == HoeDirtFertilizerApplyStatus.Okay)
+                            canApplyCropped++;
+                        else if (st == HoeDirtFertilizerApplyStatus.CropAlreadySprouted)
+                            sproutedBlocked++;
+                    }
+                }
+                return FormatFertilizerRuleHint(canApplyCropped, sproutedBlocked, alreadyFertilized);
+            }
+            string fertNote = fertilizing ? FertilizerEffectNote(placementId) : null;
             var tiles = FindPlantableTiles(loc, placementId, fertilizing, InRect, out string rejection);
             int deadInScope = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop != null && hd.crop.dead.Value);
             if (tiles.Count == 0)
             {
                 string summary = FormatPlantSummary(0, seedName, MaterialsLeft(), tiles, 0, 0, deadInScope, fertilizing);
+                if (fertNote != null)
+                    summary += $"（{fertNote}）";
+                string ruleHint = FertilizerStatusHint();
                 string reason = rejection ?? (deadInScope > 0 ? "可用空耕地为 0 格"
-                    : "没有可用的空耕地（先用 till_area 开垦）");
+                    : ruleHint != null ? "没有可用的空耕地" : "没有可用的空耕地（先用 till_area 开垦）");
+                if (ruleHint != null)
+                    reason += "；" + ruleHint;
                 yield return ActionResult.Fail(summary + "；" + reason);
                 yield break;
             }
@@ -3537,6 +3625,7 @@ namespace BlindWhaleFarmer
 
             int limit = Math.Clamp(max, 1, Math.Max(order.Count, 2000));
             int done = 0, plantedOtherCrop = 0, plantedScattered = 0;
+            var doneTiles = fertilizing ? new HashSet<Point>() : null;
             string err = null;
             var o = new Outcome();
             foreach (var p in order.Take(limit))
@@ -3586,6 +3675,7 @@ namespace BlindWhaleFarmer
                 if (problem == null)
                 {
                     done++;
+                    doneTiles?.Add(p);
                     if (otherCropSet != null && otherCropSet.Contains(p))
                         plantedOtherCrop++;
                     if (scatteredSet != null && scatteredSet.Contains(p))
@@ -3612,6 +3702,10 @@ namespace BlindWhaleFarmer
             }
             int deadNow = loc.terrainFeatures.Pairs.Count(p => InRect(p.Key) && p.Value is HoeDirt hd && hd.crop != null && hd.crop.dead.Value);
             string msg = FormatPlantSummary(done, seedName, seedsLeft, emptyLeft, plantedOtherCrop, plantedScattered, deadNow, fertilizing);
+            if (fertNote != null)
+                msg += $"（{fertNote}）";
+            if (fertilizing && emptyLeft.Count == 0 && FertilizerStatusHint(doneTiles) is string fHint)
+                msg += "；" + fHint;
             if (outsideEmptyLeft > 0)
                 msg += $"（另有 {outsideEmptyLeft} 格空耕地在洒水器范围外已忽略）";
             if (isSeed && coveredPts.Count == 0 && done > 0)
@@ -3922,6 +4016,120 @@ namespace BlindWhaleFarmer
             return false;
         }
 
+        /// <summary>铱镰刀（ItemId "66"）面朝 0上/1右/2下/3左 挥一下实际覆盖的相对格子（基于 MeleeWeapon.getAreaOfEffect 并在游戏内 4 方向实测确认）。</summary>
+        internal static readonly Point[][] IridiumScytheOffsets =
+        {
+            // 0: 上（13 格）
+            new[]
+            {
+                new Point(-1, -3), new Point(0, -3), new Point(1, -3),
+                new Point(-1, -2), new Point(0, -2), new Point(1, -2), new Point(2, -2),
+                new Point(-1, -1), new Point(0, -1), new Point(1, -1), new Point(2, -1),
+                new Point(0, 0), new Point(1, 0),
+            },
+            // 1: 右（14 格）
+            new[]
+            {
+                new Point(0, -3), new Point(1, -3),
+                new Point(0, -2), new Point(1, -2),
+                new Point(0, -1), new Point(1, -1), new Point(2, -1),
+                new Point(-1, 0), new Point(0, 0), new Point(1, 0), new Point(2, 0),
+                new Point(-1, 1), new Point(0, 1), new Point(1, 1),
+            },
+            // 2: 下（14 格）
+            new[]
+            {
+                new Point(-2, -1), new Point(-1, -1), new Point(0, -1), new Point(1, -1), new Point(2, -1),
+                new Point(-2, 0), new Point(-1, 0), new Point(0, 0), new Point(1, 0), new Point(2, 0),
+                new Point(-2, 1), new Point(-1, 1), new Point(0, 1), new Point(1, 1),
+            },
+            // 3: 左（15 格）
+            new[]
+            {
+                new Point(-2, -2), new Point(-1, -2), new Point(0, -2), new Point(1, -2),
+                new Point(-2, -1), new Point(-1, -1), new Point(0, -1), new Point(1, -1),
+                new Point(-2, 0), new Point(-1, 0), new Point(0, 0), new Point(1, 0),
+                new Point(-1, 1), new Point(0, 1), new Point(1, 1),
+            },
+        };
+
+        /// <summary>
+        /// 为铱镰刀挑选下一刀的最佳（站位, 朝向）：从可站候选格里选一次覆盖最多未收目标的组合；
+        /// 同覆盖数优先离当前位置更近；若挥击范围会波及 protectedTiles（1~2 阶段野树苗）或其 1 格缓冲则跳过。
+        /// 覆盖数不足 minCover 时返回 null（交给逐格手摘/单格收割）。
+        /// </summary>
+        internal static (Point stand, int dir, int cover)? PickBestIridiumScytheSwing(
+            Point currentPos,
+            IReadOnlyCollection<Point> targets,
+            Func<Point, bool> canStand,
+            IReadOnlySet<Point> protectedTiles = null,
+            int minCover = 2)
+        {
+            if (targets == null || targets.Count < minCover)
+                return null;
+            var targetSet = targets is HashSet<Point> hs ? hs : new HashSet<Point>(targets);
+            HashSet<Point> unsafeTiles = null;
+            if (protectedTiles != null && protectedTiles.Count > 0)
+            {
+                unsafeTiles = new HashSet<Point>();
+                foreach (var p in protectedTiles)
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                            unsafeTiles.Add(new Point(p.X + dx, p.Y + dy));
+            }
+
+            var candidateStands = new HashSet<Point>();
+            foreach (var t in targetSet)
+            {
+                for (int dir = 0; dir < 4; dir++)
+                {
+                    foreach (var off in IridiumScytheOffsets[dir])
+                    {
+                        var stand = new Point(t.X - off.X, t.Y - off.Y);
+                        candidateStands.Add(stand);
+                    }
+                }
+            }
+
+            (Point stand, int dir, int cover)? best = null;
+            int bestDist = int.MaxValue;
+            foreach (var stand in candidateStands)
+            {
+                if (!canStand(stand))
+                    continue;
+                int dist = Util.Manhattan(currentPos, stand);
+                for (int dir = 0; dir < 4; dir++)
+                {
+                    var offsets = IridiumScytheOffsets[dir];
+                    int cover = 0;
+                    bool hitsProtected = false;
+                    for (int i = 0; i < offsets.Length; i++)
+                    {
+                        var tile = new Point(stand.X + offsets[i].X, stand.Y + offsets[i].Y);
+                        if (unsafeTiles != null && unsafeTiles.Contains(tile))
+                        {
+                            hitsProtected = true;
+                            break;
+                        }
+                        if (targetSet.Contains(tile))
+                            cover++;
+                    }
+                    if (hitsProtected || cover < minCover)
+                        continue;
+                    if (best == null || cover > best.Value.cover
+                        || (cover == best.Value.cover && (dist < bestDist
+                            || (dist == bestDist && (stand.Y < best.Value.stand.Y
+                                || (stand.Y == best.Value.stand.Y && (stand.X < best.Value.stand.X
+                                    || (stand.X == best.Value.stand.X && dir < best.Value.dir))))))))
+                    {
+                        best = (stand, dir, cover);
+                        bestDist = dist;
+                    }
+                }
+            }
+            return best;
+        }
+
         public IEnumerable<object> HarvestCrops(int max)
         {
             if (Blocked(out string blockedWhy))
@@ -3949,13 +4157,147 @@ namespace BlindWhaleFarmer
             int limit = Math.Clamp(max, 1, 300);
             int wildPicked = 0;
             int scythe = Util.FindTool<MeleeWeapon>(w => w.isScythe());
+            int iridiumScythe = Util.FindTool<MeleeWeapon>(w => w.isScythe() && w.ItemId == "66");
             int cropsDone = 0;
             int fruitTreesDone = 0;
             var fruitCounts = new Dictionary<string, int>();
             var fruitPickupNotes = new List<string>();
             string err = null;
             var o = new Outcome();
-            foreach (var p in Util.NearestOrder(Player.TilePoint, tiles).Take(limit))
+
+            // 背包有铱镰刀（ItemId "66"）时：先按“一次覆盖最多成熟作物/耕地野菜”的站位成片挥镰刀。
+            // 原版源码核对：HoeDirt.performToolAction 对铱镰刀不论收获方式都会收成熟作物（Crop.harvest 返回 false 时不毁坏会再生的作物）
+            // 和空耕地上的野菜；不会伤未成熟作物、果树、普通放置物；但 Tree.performToolAction 会砍掉 1~2 阶段野树苗，规划时避开它们。
+            var remainingCrops = new HashSet<Point>(tiles.Take(tiles.Count - wild.Count));
+            var remainingWild = new HashSet<Point>(wild);
+            if (iridiumScythe >= 0 && (remainingCrops.Count + remainingWild.Count) >= 2)
+            {
+                var protectedSaplings = new HashSet<Point>(
+                    loc.terrainFeatures.Pairs
+                        .Where(p => p.Value is Tree tr && !tr.stump.Value && tr.growthStage.Value is >= 1 and < 3)
+                        .Select(p => new Point((int)p.Key.X, (int)p.Key.Y)));
+                var badStands = new HashSet<Point>();
+                int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+                bool anyScytheHit = false;
+
+                while (cropsDone + wildPicked < limit && !Blocked(out _))
+                {
+                    if (Player.isInventoryFull())
+                    {
+                        err = "背包满了";
+                        break;
+                    }
+                    // 剔除已经不在场的目标
+                    remainingCrops.RemoveWhere(p =>
+                        !(loc.terrainFeatures.TryGetValue(new Vector2(p.X, p.Y), out var tf) && tf is HoeDirt hd && hd.crop != null && hd.readyForHarvest()));
+                    remainingWild.RemoveWhere(p => !WildOnSoil(p));
+
+                    var combined = new HashSet<Point>(remainingCrops);
+                    combined.UnionWith(remainingWild);
+                    if (combined.Count < 2)
+                        break;
+
+                    var pick = PickBestIridiumScytheSwing(
+                        Player.TilePoint,
+                        combined,
+                        p => !badStands.Contains(p) && Pathfinder.IsPassable(loc, p.X, p.Y),
+                        protectedSaplings,
+                        minCover: 2);
+                    if (pick == null)
+                        break;
+
+                    var (stand, dir, _) = pick.Value;
+                    if (Player.TilePoint != stand)
+                    {
+                        foreach (var s in GoToAny(new[] { stand }, o, "铱镰刀收割站位"))
+                            yield return s;
+                        if (!o.Ok)
+                        {
+                            if (Blocked(out _))
+                            {
+                                err = o.Message;
+                                break;
+                            }
+                            badStands.Add(stand);
+                            continue;
+                        }
+                    }
+                    if (Player.isRidingHorse())
+                        foreach (var s in Dismount())
+                            yield return s;
+                    Player.Halt();
+                    Point faceTarget = dir switch
+                    {
+                        0 => new Point(stand.X, stand.Y - 1),
+                        1 => new Point(stand.X + 1, stand.Y),
+                        2 => new Point(stand.X, stand.Y + 1),
+                        _ => new Point(stand.X - 1, stand.Y),
+                    };
+                    foreach (var s in UseToolOnce(iridiumScythe, faceTarget, o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        if (Blocked(out _))
+                        {
+                            err = o.Message;
+                            break;
+                        }
+                        badStands.Add(stand);
+                        continue;
+                    }
+
+                    int hitThisSwing = 0;
+                    foreach (var p in remainingCrops.ToList())
+                    {
+                        var v = new Vector2(p.X, p.Y);
+                        if (!(loc.terrainFeatures.TryGetValue(v, out var after) && after is HoeDirt hd2 && hd2.crop != null && hd2.readyForHarvest()))
+                        {
+                            remainingCrops.Remove(p);
+                            cropsDone++;
+                            hitThisSwing++;
+                            if (p.X < minX) minX = p.X;
+                            if (p.Y < minY) minY = p.Y;
+                            if (p.X > maxX) maxX = p.X;
+                            if (p.Y > maxY) maxY = p.Y;
+                        }
+                    }
+                    foreach (var p in remainingWild.ToList())
+                    {
+                        if (!WildOnSoil(p))
+                        {
+                            remainingWild.Remove(p);
+                            wildPicked++;
+                            hitThisSwing++;
+                            if (p.X < minX) minX = p.X;
+                            if (p.Y < minY) minY = p.Y;
+                            if (p.X > maxX) maxX = p.X;
+                            if (p.Y > maxY) maxY = p.Y;
+                        }
+                    }
+                    if (hitThisSwing > 0)
+                    {
+                        anyScytheHit = true;
+                        foreach (var s in WaitTicks(10))
+                            yield return s;
+                    }
+                    else
+                    {
+                        badStands.Add(stand);
+                    }
+                }
+
+                if (anyScytheHit && !Blocked(out _))
+                {
+                    foreach (var s in CollectDebris(new Rectangle(minX - 4, minY - 4, maxX - minX + 9, maxY - minY + 9), fruitPickupNotes, 45))
+                        yield return s;
+                }
+            }
+
+            var remainingList = new List<Point>(remainingCrops.Count + remainingWild.Count);
+            remainingList.AddRange(remainingCrops);
+            remainingList.AddRange(remainingWild);
+            int remainingBudget = Math.Max(0, limit - cropsDone - wildPicked);
+            foreach (var p in err == "背包满了" || Blocked(out _) ? Enumerable.Empty<Point>() : Util.NearestOrder(Player.TilePoint, remainingList).Take(remainingBudget))
             {
                 if (Player.isInventoryFull())
                 {
@@ -4558,7 +4900,7 @@ namespace BlindWhaleFarmer
                     continue;
                 stacks.Add((i, it.Quality, it.Stack));
             }
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             int shipped = 0, price = 0;
             foreach (var (slot, take) in PlanSell(stacks, count))
             {
@@ -4680,7 +5022,7 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             int n = Math.Clamp(count ?? item.Stack, 1, item.Stack);
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             Item gone;
             if (n >= item.Stack)
             {
@@ -4848,7 +5190,7 @@ namespace BlindWhaleFarmer
             }
             var item = Player.Items[idx];
             int n = Math.Clamp(wantCount, 1, item.Stack);
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             Item dropped;
             if (n >= item.Stack)
             {
@@ -5560,8 +5902,10 @@ namespace BlindWhaleFarmer
                 var visible = shop.forSale.Where(s => shop.itemPriceAndStock.ContainsKey(s)).ToList();
                 return i >= 0 && i < visible.Count ? visible[i] : null;
             }
-            return shop.forSale.FirstOrDefault(s => s.DisplayName.Equals(spec, StringComparison.OrdinalIgnoreCase) || s.Name.Equals(spec, StringComparison.OrdinalIgnoreCase))
-                ?? shop.forSale.FirstOrDefault(s => s.DisplayName.Contains(spec, StringComparison.OrdinalIgnoreCase) || s.Name.Contains(spec, StringComparison.OrdinalIgnoreCase));
+            if (Util.TryParseRarecrowSpec(spec, out int rcNum))
+                return shop.forSale.FirstOrDefault(s => Util.RarecrowNumber(s.QualifiedItemId) == rcNum);
+            return shop.forSale.FirstOrDefault(s => Util.ItemDisplayName(s).Equals(spec, StringComparison.OrdinalIgnoreCase) || Util.ItemInternalName(s).Equals(spec, StringComparison.OrdinalIgnoreCase))
+                ?? shop.forSale.FirstOrDefault(s => Util.ItemDisplayName(s).Contains(spec, StringComparison.OrdinalIgnoreCase) || Util.ItemInternalName(s).Contains(spec, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>已学会、做出来就是这件商品的制作配方（不含烹饪）；没有返回 null。</summary>
@@ -5594,7 +5938,7 @@ namespace BlindWhaleFarmer
             {
                 // 名字写错（真机：“防风种子”，店里是“防风草种子”）：给店里名字相近的几样
                 var near = shop.forSale.Where(s => shop.itemPriceAndStock.ContainsKey(s))
-                    .Select(s => (name: s.DisplayName, score: Math.Max(Util.NameScore(spec, s.DisplayName), Util.NameScore(spec, s.Name))))
+                    .Select(s => (name: Util.ItemDisplayName(s), score: Math.Max(Util.NameScore(spec, Util.ItemDisplayName(s)), Util.NameScore(spec, Util.ItemInternalName(s)))))
                     .Where(t => t.score > 0).OrderByDescending(t => t.score)
                     .Select(t => t.name).Distinct().Take(3).ToList();
                 yield return ActionResult.Fail($"商店里没有“{spec}”" + (near.Count > 0 ? $"。名字相近的：{string.Join("、", near)}（照着写全名，或者写商品序号）" : "。商品列表看 get_state 的当前界面"));
@@ -5756,7 +6100,7 @@ namespace BlindWhaleFarmer
                 stacks.Add((i, it.Quality, it.Stack));
             }
             var plan = PlanSell(stacks, count);
-            string name = item.DisplayName;
+            string name = Util.ItemDisplayName(item);
             int total = 0, price = 0;
             var parts = new List<string>();
             foreach (var (slot, take) in plan)

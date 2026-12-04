@@ -76,7 +76,7 @@ namespace BlindWhaleFarmer
                 P("x", "integer", "到了以后再走到哪格 x（和 y 一起给，可省略）", false), P("y", "integer", "到了以后再走到哪格 y", false),
                 P("detour", "boolean", "近路被挡住时绕路走。默认不绕，会先告诉你挡在哪、绕路怎么走，让你选开路还是绕路", false));
 
-            Add("use_tool", "走到目标格旁边并对它使用工具。工具可写：axe/hoe/pickaxe/watering_can/scythe/weapon，或背包序号。可以砍树、敲石头、锄地、浇水、给水壶灌水（对水面使用水壶）、打怪。目标被清除后会自动停止。", 120,
+            Add("use_tool", "走到目标格旁边并对它使用工具。工具可写：axe/hoe/pickaxe/watering_can/scythe/weapon，或背包序号。可以砍树、敲石头、锄地、浇水、给水壶灌水（对水面使用水壶）、打怪。目标被清除后会自动停止。铱镰刀挥一次可成片收割范围内成熟作物（也会割掉范围内的草），平时收作物直接用 harvest_crops，不用自己一格一格挥。", 120,
                 j => () => a.UseTool(Str(j, "tool"), Int(j, "x"), Int(j, "y"), OptInt(j, "times") ?? 1),
                 P("tool", "string", "工具"), P("x", "integer", "目标 x"), P("y", "integer", "目标 y"),
                 P("times", "integer", "最多使用几次（砍大树约需10次），默认1", false));
@@ -112,16 +112,17 @@ namespace BlindWhaleFarmer
                 P("shared", "boolean", "联机时你是农场工人：不给坐标默认挨着自己小屋门口 10 格内的田扩（门口没田就在门口开第一块），不碰主机的田；传 true 才扩全农场最大的田", false),
                 P("force", "boolean", "强制开垦（允许在洒水器范围外、超过种子数或非农田开垦，一般不要用）", false));
 
-            Add("prepare_field", "按同一份图清障、从中心向外锄地、安放设备、播种。先 preview 看覆盖和走道，再用同样参数 execute；中断或补齐物资后按 get_state 的编号 resume。选 none 手浇，选等级即使缺洒水器也留位；稻草人也可预留。棚架自动留路，普通作物可要求行间走道。例子见 get_guide topic=种田。", 600,
+            Add("prepare_field", "按同一份图清障、锄地、可选施肥、安放设备、播种。先 preview 看图和物资，再 execute；中断或补齐物资后按 get_state 编号 resume。选 none 手浇，选等级即使缺洒水器也留位；稻草人也可预留；棚架自动留路。例子见 get_guide topic=种田。", 600,
                 j => () => a.PrepareField(OptStr(j,"mode") ?? "preview",OptInt(j,"plan_id"),
                     j["near"] == null ? null : NearPoint(j["near"]),OptInt(j,"x1"),OptInt(j,"y1"),OptInt(j,"x2"),OptInt(j,"y2"),
-                    OptInt(j,"count"),OptStr(j,"seed"),OptStr(j,"sprinkler") ?? "none",OptBool(j,"scarecrow") ?? false,OptStr(j,"path") ?? "auto"),
+                    OptInt(j,"count"),OptStr(j,"seed"),OptStr(j,"sprinkler") ?? "none",OptBool(j,"scarecrow") ?? false,OptStr(j,"path") ?? "auto",OptStr(j,"fertilizer")),
                 P("mode","string","preview 只看图，execute 施工，resume 按编号续跑",false,new[] { "preview","execute","resume" },"preview"),
                 P("plan_id","integer","resume 用的编号",false), P("near","string","中心 x,y 或 me，和矩形二选一",false),
                 P("x1","integer","矩形一角 x",false), P("y1","integer","矩形一角 y",false),
                 P("x2","integer","另一角 x",false), P("y2","integer","另一角 y",false),
                 P("count","integer","目标种植格 1～80；只给数量则挨已有田选区，农场工人按小屋边界",false),
                 P("seed","string","一种作物的种子名或背包序号；不填只整地",false),
+                P("fertilizer","string","可选土壤肥料名或背包序号；锄地后播种前施，已有肥跳过",false),
                 P("sprinkler","string","none、basic、quality、iridium；自行选择留哪种喷头",false,new[] { "none","basic","quality","iridium" },"none"),
                 P("scarecrow","boolean","是否为现有稻草人保护不到的作物补位置",false),
                 P("path","string","auto 棚架自动留路，rows 普通作物也隔行留路",false,new[] { "auto","rows" },"auto"));
@@ -138,7 +139,7 @@ namespace BlindWhaleFarmer
                 j => () => a.WaterCrops(OptInt(j, "max") ?? 300),
                 P("max", "integer", "最多浇几株", false));
 
-            Add("harvest_crops", "收获本地点所有成熟的作物和挂果的果树（需要镰刀的作物会自动用镰刀；果树最多挂 3 个果子，当季晚收不烂但会占位置不再长）。", 300,
+            Add("harvest_crops", "收获本地点所有成熟的作物和挂果的果树（需要镰刀的作物会自动用镰刀；背包有铱镰刀会自动按覆盖最多的站位成片挥镰刀收割成熟作物和耕地野菜，不伤未成熟作物、再生作物、果树和野树苗，范围内若有草会一并割掉，覆盖不到的再逐格收；平时收作物直接用这个工具。果树最多挂 3 个果子，当季晚收不烂但会占位置不再长）。", 300,
                 j => () => a.HarvestCrops(OptInt(j, "max") ?? 300),
                 P("max", "integer", "最多收几株", false));
 
@@ -731,11 +732,15 @@ namespace BlindWhaleFarmer
                 result += "\n开田停在：" + fieldStep;
             if (name == "sleep")
             {
+                if (completed.Joined)
+                    return result;
                 // 睡前顺手收纳了战利品就说一声
                 string slept = null;
                 try { slept = StardewModdingAPI.Context.IsWorldReady ? await main.Invoke(GameActions.TakeStoredLootNote).ConfigureAwait(false) : null; } catch { }
                 return slept == null ? result : result + "\n" + slept;
             }
+            if (completed.Joined)
+                return jsonFixed == null ? result : result + "\n" + jsonFixed;
             result = WithBagFullAdvice(name, result, out bool bagFullNoted);
             // 身边有怪、深夜、体力见底的提醒接在动作结果后面：MCP 客户端不一定每步都看 get_state
             string warning = null;

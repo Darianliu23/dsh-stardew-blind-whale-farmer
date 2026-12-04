@@ -471,7 +471,10 @@ namespace BlindWhaleFarmer
             if (string.IsNullOrWhiteSpace(items) || items.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || items.Trim() == "全部")
                 return _ => true;
             var names = items.Split(new[] { ',', '，', '、', ';', '；' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Util.StripQuality).ToArray();
-            return i => names.Any(n => i.DisplayName.Contains(n, StringComparison.OrdinalIgnoreCase) || i.Name.Contains(n, StringComparison.OrdinalIgnoreCase));
+            return i => names.Any(n =>
+                (Util.TryParseRarecrowSpec(n, out int rcNum) && Util.RarecrowNumber(i.QualifiedItemId) == rcNum)
+                || Util.ItemDisplayName(i).Contains(n, StringComparison.OrdinalIgnoreCase)
+                || Util.ItemInternalName(i).Contains(n, StringComparison.OrdinalIgnoreCase));
         }
 
         internal readonly record struct ParsedItemSpec(string RawName, string CleanName, int? Count, bool IsAll);
@@ -480,6 +483,13 @@ namespace BlindWhaleFarmer
         {
             if (string.IsNullOrEmpty(query))
                 return false;
+            if (Util.TryParseRarecrowSpec(query, out int qNum))
+            {
+                if ((Util.TryParseRarecrowSpec(displayName, out int dNum) && dNum == qNum)
+                    || (Util.TryParseRarecrowSpec(name, out int nNum) && nNum == qNum))
+                    return true;
+                return false;
+            }
             return (!string.IsNullOrEmpty(displayName) && displayName.Equals(query, StringComparison.OrdinalIgnoreCase))
                 || (!string.IsNullOrEmpty(name) && name.Equals(query, StringComparison.OrdinalIgnoreCase));
         }
@@ -488,6 +498,8 @@ namespace BlindWhaleFarmer
         {
             if (string.IsNullOrEmpty(query))
                 return false;
+            if (Util.TryParseRarecrowSpec(query, out _))
+                return IsExactItemName(query, name, displayName);
             return (!string.IsNullOrEmpty(displayName) && displayName.Contains(query, StringComparison.OrdinalIgnoreCase))
                 || (!string.IsNullOrEmpty(name) && name.Contains(query, StringComparison.OrdinalIgnoreCase));
         }
@@ -656,7 +668,7 @@ namespace BlindWhaleFarmer
         {
             var inv = Player.Items.Select(i => i == null
                 ? (name: "", displayName: "", isTool: false, stack: 0)
-                : (name: i.Name ?? "", displayName: i.DisplayName ?? "", isTool: i is Tool, stack: i.Stack)).ToList();
+                : (name: Util.ItemInternalName(i) ?? "", displayName: Util.ItemDisplayName(i) ?? "", isTool: i is Tool, stack: i.Stack)).ToList();
             var counts = PlanStoreCounts(items, inv);
             var toStore = new List<Item>();
             var maxCounts = new Dictionary<Item, int>();
@@ -677,7 +689,7 @@ namespace BlindWhaleFarmer
             var items = chest.GetItemsForPlayer().Where(i => i != null).ToList();
             return items.Count == 0
                 ? "箱子是空的"
-                : $"箱子里（{items.Count}/{chest.GetActualCapacity()} 格）：{string.Join("、", items.Select(i => $"{i.DisplayName}x{i.Stack}"))}";
+                : $"箱子里（{items.Count}/{chest.GetActualCapacity()} 格）：{string.Join("、", items.Select(i => $"{Util.ItemDisplayName(i)}x{i.Stack}"))}";
         }
 
         /// <summary>把背包里的东西存进箱子（工具和武器只存点了全名的，比如“训练用鱼竿”）。和箱子界面里点背包物品一样：chest.addItem，全放进去才从背包移除。</summary>
@@ -710,7 +722,7 @@ namespace BlindWhaleFarmer
             foreach (var item in toStore)
             {
                 int want = maxCounts[item];
-                string name = item.DisplayName;
+                string name = Util.ItemDisplayName(item);
                 int moved = PutItemIntoChest(chest, item, want, out bool chestFull);
                 if (chestFull)
                     full = true;
@@ -727,7 +739,7 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var notStored = toStore.Where(i => maxCounts.GetValueOrDefault(i) > 0 && Player.Items.Contains(i))
-                .Select(i => $"{i.DisplayName}x{maxCounts[i]}").ToList();
+                .Select(i => $"{Util.ItemDisplayName(i)}x{maxCounts[i]}").ToList();
             yield return ActionResult.Success($"存进 ({tile.X},{tile.Y}) 的箱子：{string.Join("、", stored)}{(notStored.Count > 0 ? $"；箱子满了，没放进去的还在背包里：{string.Join("、", notStored)}" : "")}。{ChestSummary(chest)}");
         }
 
@@ -751,7 +763,7 @@ namespace BlindWhaleFarmer
             foreach (var s in StoreIntoChests(toStore, stored, maxCounts: maxCounts))
                 yield return s;
             var remaining = toStore.Where(i => Player.Items.Contains(i) && maxCounts.GetValueOrDefault(i) > 0).ToList();
-            var left = remaining.Select(i => i.DisplayName).Distinct().ToList();
+            var left = remaining.Select(Util.ItemDisplayName).Distinct().ToList();
             string rest = left.Count > 0 ? $"；{string.Join("、", left)} 还在背包里：" + ChestRoomNote(Loc, remaining) : "";
             yield return stored.Count > 0
                 ? ActionResult.Success($"存进了 {string.Join("；", stored)}{rest}。背包空位 {Player.freeSpotsInInventory()} 个")
@@ -796,7 +808,7 @@ namespace BlindWhaleFarmer
                             sameMap: c.loc == Loc,
                             items: (IReadOnlyList<(string name, string displayName)>)c.chest.GetItemsForPlayer()
                                 .Where(i => i != null)
-                                .Select(i => (name: i.Name ?? "", displayName: i.DisplayName ?? ""))
+                                .Select(i => (name: Util.ItemInternalName(i) ?? "", displayName: Util.ItemDisplayName(i) ?? ""))
                                 .ToList()))
                         .ToList();
                     int pickedIdx = SelectTakeChestIndex(specs, candidateViews);
@@ -849,9 +861,9 @@ namespace BlindWhaleFarmer
                 int? want = spec.Count;
                 int left = want ?? int.MaxValue;
                 bool anyChestHasExact = !spec.IsAll && allChests != null && allChests.Any(c =>
-                    c.chest.GetItemsForPlayer().Any(i => i != null && IsExactItemName(spec.CleanName, i.Name, i.DisplayName)));
+                    c.chest.GetItemsForPlayer().Any(i => i != null && IsExactItemName(spec.CleanName, Util.ItemInternalName(i), Util.ItemDisplayName(i))));
                 var nonNull = chest.GetItemsForPlayer().Where(i => i != null).ToList();
-                var itemNames = nonNull.Select(i => (name: i.Name ?? "", displayName: i.DisplayName ?? "")).ToList();
+                var itemNames = nonNull.Select(i => (name: Util.ItemInternalName(i) ?? "", displayName: Util.ItemDisplayName(i) ?? "")).ToList();
                 var matchedIndices = SelectMatchingIndices(spec, itemNames, allowPartialFallback: !anyChestHasExact);
                 foreach (int idx in matchedIndices)
                 {
@@ -883,7 +895,7 @@ namespace BlindWhaleFarmer
                         bagFull = true;
                     }
                     if (got > 0)
-                        taken.Add($"{item.DisplayName}x{got}");
+                        taken.Add($"{Util.ItemDisplayName(item)}x{got}");
                     left -= got;
                 }
                 if (want.HasValue && left > 0 && left < want.Value)

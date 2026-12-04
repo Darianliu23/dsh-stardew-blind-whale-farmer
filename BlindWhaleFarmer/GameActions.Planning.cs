@@ -1562,7 +1562,7 @@ namespace BlindWhaleFarmer
                 string kind = fridge || items.Count == 0 ? "" : $"【{ChestGroup(items)}】";
                 string shortType = FormatChestShortKind(chest, fridge);
                 string head = $"- {loc.NameOrUniqueName} ({tile.X},{tile.Y}){shortType}{kind} {items.Count}/{chest.GetActualCapacity()} 格：";
-                string body = items.Count == 0 ? "空" : string.Join("、", items.OrderByDescending(i => i.Stack).Take(10).Select(i => $"{i.DisplayName}x{i.Stack}"))
+                string body = items.Count == 0 ? "空" : string.Join("、", items.OrderByDescending(i => i.Stack).Take(10).Select(i => $"{Util.ItemDisplayName(i)}x{i.Stack}"))
                                                     + (items.Count > 10 ? $" 等 {items.Count} 种" : "");
                 if (sb.Length + head.Length + body.Length > maxChars)
                 {
@@ -1583,7 +1583,10 @@ namespace BlindWhaleFarmer
             var totals = new Dictionary<string, int>();
             foreach (var (_, _, chest) in chests)
                 foreach (var i in chest.GetItemsForPlayer().Where(i => i != null))
-                    totals[i.DisplayName] = totals.GetValueOrDefault(i.DisplayName) + i.Stack;
+                {
+                    string n = Util.ItemDisplayName(i);
+                    totals[n] = totals.GetValueOrDefault(n) + i.Stack;
+                }
             string top = string.Join("、", totals.OrderByDescending(kv => kv.Value).Take(5).Select(kv => $"{kv.Key}x{kv.Value}"));
             return $"箱子共 {chests.Count} 个，里面一共 {totals.Count} 种东西" + (top.Length > 0 ? $"，数量最多：{top}" : "（全是空的）");
         }

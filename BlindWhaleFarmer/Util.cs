@@ -85,11 +85,86 @@ namespace BlindWhaleFarmer
             _ => -1
         };
 
+        /// <summary>8 种珍奇乌鸦（珍奇稻草人）的限定 ID 与原版说明序号（8-1 ~ 8-8）映射。</summary>
+        internal static readonly (string QualifiedId, int Number)[] Rarecrows =
+        {
+            ("(BC)110", 1),
+            ("(BC)113", 2),
+            ("(BC)126", 3),
+            ("(BC)136", 4),
+            ("(BC)137", 5),
+            ("(BC)138", 6),
+            ("(BC)139", 7),
+            ("(BC)140", 8),
+        };
+
+        /// <summary>如果是 8 种珍奇乌鸦之一，返回对应序号 1~8，否则返回 0。</summary>
+        internal static int RarecrowNumber(string qualifiedId)
+        {
+            if (string.IsNullOrEmpty(qualifiedId))
+                return 0;
+            for (int i = 0; i < Rarecrows.Length; i++)
+                if (Rarecrows[i].QualifiedId == qualifiedId)
+                    return Rarecrows[i].Number;
+            return 0;
+        }
+
+        /// <summary>把物品名标准化为给 AI 看的名称（珍奇乌鸦带上 #1~#8 编号，其余保持原样）。</summary>
+        internal static string FormatItemName(string qualifiedId, string displayName)
+        {
+            if (string.IsNullOrEmpty(displayName))
+                return displayName;
+            int n = RarecrowNumber(qualifiedId);
+            if (n > 0 && !displayName.EndsWith($"#{n}", StringComparison.Ordinal))
+                return $"{displayName}#{n}";
+            return displayName;
+        }
+
+        /// <summary>统一的物品显示名出口（珍奇乌鸦自动带 #1~#8）。</summary>
+        public static string ItemDisplayName(ISalable item) =>
+            item == null ? "" : FormatItemName(item.QualifiedItemId, item.DisplayName);
+
+        /// <summary>统一的物品英文内部名出口（珍奇乌鸦自动带 #1~#8，方便按英文名精确匹配）。</summary>
+        public static string ItemInternalName(ISalable item) =>
+            item == null ? "" : FormatItemName(item.QualifiedItemId, item.Name);
+
+        /// <summary>解析“珍奇乌鸦#3 / 珍奇稻草人#3 / Rarecrow#3”这类带编号的写法，返回 1~8。</summary>
+        internal static bool TryParseRarecrowSpec(string spec, out int number)
+        {
+            number = 0;
+            if (string.IsNullOrWhiteSpace(spec))
+                return false;
+            var m = System.Text.RegularExpressions.Regex.Match(spec.Trim(), @"^(?:珍奇乌鸦|珍奇稻草人|rarecrow)\s*#([1-8])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success)
+                return false;
+            number = m.Groups[1].Value[0] - '0';
+            return true;
+        }
+
+        /// <summary>
+        /// 珍奇乌鸦收集进度行：只在玩家至少有 1 个、且还没收到 RarecrowSociety 信时返回文字，否则返回 null。
+        /// </summary>
+        internal static string FormatRarecrowProgress(IEnumerable<int> ownedNumbers, bool hasReceivedSocietyMail)
+        {
+            if (hasReceivedSocietyMail || ownedNumbers == null)
+                return null;
+            var owned = new SortedSet<int>();
+            foreach (int n in ownedNumbers)
+                if (n is >= 1 and <= 8)
+                    owned.Add(n);
+            if (owned.Count == 0)
+                return null;
+            var missing = Enumerable.Range(1, 8).Where(n => !owned.Contains(n)).ToList();
+            if (missing.Count == 0)
+                return "珍奇乌鸦收集：8/8 已集齐（#1~#8），等收到珍奇稻草人协会来信即可获得豪华稻草人配方";
+            return $"珍奇乌鸦收集：{owned.Count}/8（已有 {string.Join("、", owned.Select(n => $"#{n}"))}；还差 {string.Join("、", missing.Select(n => $"#{n}"))}，集齐 8 个解锁豪华稻草人配方）";
+        }
+
         public static string ItemLabel(Item item)
         {
             if (item == null)
                 return "空";
-            string s = item.DisplayName;
+            string s = ItemDisplayName(item);
             if (item is WateringCan can)
                 s += $"（水 {can.WaterLeft}/{can.waterCanMax}）";
             else if (item is Tool tool && tool.UpgradeLevel > 0 && item is not MeleeWeapon)
@@ -156,7 +231,7 @@ namespace BlindWhaleFarmer
             string bare = StripQuality(spec.Trim());
             return Game1.player.Items
                 .Where(i => i != null && (filter == null || filter(i)))
-                .Select(i => (name: i.DisplayName, score: Math.Max(NameScore(bare, i.DisplayName), NameScore(bare, i.Name))))
+                .Select(i => (name: ItemDisplayName(i), score: Math.Max(NameScore(bare, ItemDisplayName(i)), NameScore(bare, ItemInternalName(i)))))
                 .Where(t => t.score > 0)
                 .GroupBy(t => t.name).Select(g => g.First())
                 .OrderByDescending(t => t.score)
@@ -171,7 +246,7 @@ namespace BlindWhaleFarmer
             var near = ItemCandidates(spec, filter);
             if (near.Count > 0)
                 return $"。名字相近的：{string.Join("、", near)}（照着写全名，或者写背包序号）";
-            var some = Game1.player?.Items.Where(i => i != null && (filter == null || filter(i))).Select(i => i.DisplayName).Distinct().Take(6).ToList();
+            var some = Game1.player?.Items.Where(i => i != null && (filter == null || filter(i))).Select(ItemDisplayName).Distinct().Take(6).ToList();
             return some is { Count: > 0 } ? $"。背包里能用的有：{string.Join("、", some)}" : "";
         }
 
@@ -183,11 +258,14 @@ namespace BlindWhaleFarmer
             var items = Game1.player.Items;
             int quality = spec.EndsWith("铱星") ? 4 : spec.EndsWith("金星") || spec.EndsWith("金星+") ? 2 : spec.EndsWith("银星") || spec.EndsWith("银星+") ? 1 : -1;
             string bare = StripQuality(spec);
+            bool wantRc = TryParseRarecrowSpec(bare, out int wantRcNum);
             if (quality >= 0 && bare != spec)
             {
                 for (int i = 0; i < items.Count; i++)
                     if (items[i] is { } q && q.Quality == quality && (filter == null || filter(q))
-                        && (q.DisplayName.Equals(bare, StringComparison.OrdinalIgnoreCase) || q.Name.Equals(bare, StringComparison.OrdinalIgnoreCase)))
+                        && ((wantRc && RarecrowNumber(q.QualifiedItemId) == wantRcNum)
+                            || ItemDisplayName(q).Equals(bare, StringComparison.OrdinalIgnoreCase)
+                            || ItemInternalName(q).Equals(bare, StringComparison.OrdinalIgnoreCase)))
                         return i;
                 spec = bare;
             }
@@ -198,6 +276,7 @@ namespace BlindWhaleFarmer
                 return -1;
             }
 
+            bool specRc = TryParseRarecrowSpec(spec, out int specRcNum);
             for (int pass = 0; pass < 2; pass++)
             {
                 for (int i = 0; i < items.Count; i++)
@@ -205,9 +284,16 @@ namespace BlindWhaleFarmer
                     var it = items[i];
                     if (it == null || (filter != null && !filter(it)))
                         continue;
+                    if (specRc)
+                    {
+                        if (pass == 0 && RarecrowNumber(it.QualifiedItemId) == specRcNum)
+                            return i;
+                        continue;
+                    }
+                    string disp = ItemDisplayName(it), intern = ItemInternalName(it);
                     bool match = pass == 0
-                        ? it.DisplayName.Equals(spec, StringComparison.OrdinalIgnoreCase) || it.Name.Equals(spec, StringComparison.OrdinalIgnoreCase)
-                        : it.DisplayName.Contains(spec, StringComparison.OrdinalIgnoreCase) || it.Name.Contains(spec, StringComparison.OrdinalIgnoreCase);
+                        ? disp.Equals(spec, StringComparison.OrdinalIgnoreCase) || intern.Equals(spec, StringComparison.OrdinalIgnoreCase)
+                        : disp.Contains(spec, StringComparison.OrdinalIgnoreCase) || intern.Contains(spec, StringComparison.OrdinalIgnoreCase);
                     if (match)
                         return i;
                 }
@@ -278,7 +364,7 @@ namespace BlindWhaleFarmer
             if (string.IsNullOrEmpty(qualifiedOrUnqualifiedId))
                 return "?";
             string id = qualifiedOrUnqualifiedId.StartsWith("(") ? qualifiedOrUnqualifiedId : "(O)" + qualifiedOrUnqualifiedId;
-            return ItemRegistry.GetDataOrErrorItem(id).DisplayName;
+            return FormatItemName(id, ItemRegistry.GetDataOrErrorItem(id).DisplayName);
         }
 
         /// <summary>把坐标列表压缩成短文字。</summary>

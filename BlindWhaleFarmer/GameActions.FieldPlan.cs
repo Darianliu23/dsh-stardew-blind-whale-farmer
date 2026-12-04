@@ -24,6 +24,7 @@ namespace BlindWhaleFarmer
             public int Target { get; set; }
             public int? RequestedCount { get; set; }
             public string Seed { get; set; }
+            public string Fertilizer { get; set; }
             public string Sprinkler { get; set; }
             public int CrowRadius { get; set; }
             public bool Raised { get; set; }
@@ -276,6 +277,7 @@ namespace BlindWhaleFarmer
         {
             "clear" => "清障",
             "hoe" => "锄地",
+            "fertilize" => "施肥",
             "seed" => "播种",
             "sprinkler" => SprinklerName(plan.Sprinkler),
             "crow" => "稻草人",
@@ -314,6 +316,24 @@ namespace BlindWhaleFarmer
             // 背包暂缺也能按游戏数据预留。只收能确定是哪一种作物的种子。
             foreach (string id in Game1.cropData.Keys)
             {
+                var data = ItemRegistry.GetData("(O)" + id);
+                if (data != null && new[] { id, data.QualifiedItemId, data.DisplayName, data.InternalName }
+                    .Contains(spec, StringComparer.OrdinalIgnoreCase))
+                    return id;
+            }
+            return null;
+        }
+
+        private static string ResolveFieldFertilizer(string spec)
+        {
+            int slot = Util.FindItemIndex(spec, i => i is SObject { Category: SObject.fertilizerCategory } o && o.ItemId != "805");
+            if (slot >= 0)
+                return Player.Items[slot].ItemId;
+            // 背包暂缺也能按游戏数据预留（排除树肥 805）。
+            foreach (var (id, objData) in Game1.objectData)
+            {
+                if (id == "805" || objData?.Category != SObject.fertilizerCategory)
+                    continue;
                 var data = ItemRegistry.GetData("(O)" + id);
                 if (data != null && new[] { id, data.QualifiedItemId, data.DisplayName, data.InternalName }
                     .Contains(spec, StringComparer.OrdinalIgnoreCase))
@@ -417,7 +437,7 @@ namespace BlindWhaleFarmer
         private static List<Point> AreaTiles(Rectangle box) =>
             RectTiles(box.Left, box.Top, box.Right - 1, box.Bottom - 1, box.Width * box.Height);
 
-        private FieldPlan SurveyField(GameLocation loc, Rectangle area, int target, string seed, string sprinkler,
+        private FieldPlan SurveyField(GameLocation loc, Rectangle area, int target, string seed, string fertilizer, string sprinkler,
             bool scarecrow, bool lanes, bool raised, bool automatic, out string error)
         {
             error = null;
@@ -502,6 +522,7 @@ namespace BlindWhaleFarmer
             plan.Location = loc.NameOrUniqueName;
             plan.Sprinkler = sprinkler;
             plan.Seed = seed;
+            plan.Fertilizer = fertilizer;
             var used = plan.Plants.Concat(plan.Sprinklers).Concat(plan.Crows).Concat(plan.Paths).ToHashSet();
             var approachRoutes = FieldRoutes(entry, used, new HashSet<Point>());
             int StepsFromEntry(Point p)
@@ -518,6 +539,8 @@ namespace BlindWhaleFarmer
             plan.Jobs.AddRange(used.Where(obstacles.ContainsKey).OrderBy(StepsFromEntry)
                 .Select(p => new FieldJob(p, "clear", obstacles[p])));
             plan.Jobs.AddRange(plan.Plants.OrderBy(p => Distance2(p, area.Center)).Select(p => new FieldJob(p, "hoe")));
+            if (fertilizer != null)
+                plan.Jobs.AddRange(plan.Plants.OrderBy(p => p.Y).ThenBy(p => p.X).Select(p => new FieldJob(p, "fertilize")));
             plan.Jobs.AddRange(plan.Sprinklers.Select(p => new FieldJob(p, "sprinkler")));
             plan.Jobs.AddRange(plan.Crows.Select(p => new FieldJob(p, "crow")));
             if (seed != null)
@@ -542,6 +565,17 @@ namespace BlindWhaleFarmer
         internal static string FormatPreviewSupplies(
             string seedLabel, int needSeeds, int bagSeeds, int chestSeeds,
             string sprinklerLabel, int needSprinklers, int bagSprinklers, int chestSprinklers,
+            int needCrows, int bagCrows, int chestCrows) =>
+            FormatPreviewSuppliesWithFertilizer(
+                seedLabel, needSeeds, bagSeeds, chestSeeds,
+                null, 0, 0, 0,
+                sprinklerLabel, needSprinklers, bagSprinklers, chestSprinklers,
+                needCrows, bagCrows, chestCrows);
+
+        internal static string FormatPreviewSuppliesWithFertilizer(
+            string seedLabel, int needSeeds, int bagSeeds, int chestSeeds,
+            string fertLabel, int needFert, int bagFert, int chestFert,
+            string sprinklerLabel, int needSprinklers, int bagSprinklers, int chestSprinklers,
             int needCrows, int bagCrows, int chestCrows)
         {
             var parts = new List<string>();
@@ -554,12 +588,32 @@ namespace BlindWhaleFarmer
                 parts.Add($"{label}需 {need}（身上 {bag}/箱子 {chest}{tail}）");
             }
             Add(seedLabel ?? "种子", needSeeds, bagSeeds, chestSeeds);
+            Add(fertLabel ?? "肥料", needFert, bagFert, chestFert);
             Add(sprinklerLabel ?? "洒水器", needSprinklers, bagSprinklers, chestSprinklers);
             Add("稻草人", needCrows, bagCrows, chestCrows);
             return parts.Count == 0 ? null : "物资盘点：" + string.Join("；", parts);
         }
 
-        private static string PreviewSupplies(FieldPlan plan)
+        internal static string FormatFieldFertilizeReport(string fertName, string fertId, int done, int skippedExisting, int missing)
+        {
+            if (string.IsNullOrWhiteSpace(fertId) || (done <= 0 && skippedExisting <= 0 && missing <= 0))
+                return null;
+            string name = string.IsNullOrWhiteSpace(fertName) ? "肥料" : fertName;
+            string effect = FertilizerEffectNote(fertId);
+            string desc = effect != null ? $"{name}，{effect}" : name;
+            var parts = new List<string>();
+            if (done > 0)
+                parts.Add($"施肥 {done} 格（{desc}）");
+            else
+                parts.Add($"肥料：{desc}");
+            if (skippedExisting > 0)
+                parts.Add($"跳过已有肥料 {skippedExisting} 格");
+            if (missing > 0)
+                parts.Add($"肥料不够，还缺 {missing} 份");
+            return string.Join("，", parts);
+        }
+
+        private static string PreviewSupplies(GameLocation loc, FieldPlan plan)
         {
             var reserved = FieldReserved();
             int needSeeds = plan.Seed != null ? plan.Jobs.Count(j => j.Task == "seed") : 0;
@@ -572,6 +626,21 @@ namespace BlindWhaleFarmer
                     .Where(i => !reserved(i) && i.ItemId == plan.Seed && i.Category == SObject.SeedsCategory)
                     .Sum(i => i.Stack);
                 chestSeeds = Util.CountInChests(i => i is SObject o && !reserved(o) && o.ItemId == plan.Seed && o.Category == SObject.SeedsCategory);
+            }
+
+            int needFert = plan.Fertilizer != null ? plan.Jobs.Count(j => j.Task == "fertilize" && !FieldDone(loc, plan, j)) : 0;
+            int bagFert = 0, chestFert = 0;
+            string fertLabel = "肥料";
+            if (plan.Fertilizer != null)
+            {
+                fertLabel = ItemRegistry.GetData("(O)" + plan.Fertilizer)?.DisplayName ?? "肥料";
+                if (needFert > 0)
+                {
+                    bagFert = Player.Items.OfType<SObject>()
+                        .Where(i => !reserved(i) && i.ItemId == plan.Fertilizer && i.Category == SObject.fertilizerCategory)
+                        .Sum(i => i.Stack);
+                    chestFert = Util.CountInChests(i => i is SObject o && !reserved(o) && o.ItemId == plan.Fertilizer && o.Category == SObject.fertilizerCategory);
+                }
             }
 
             int needSprinklers = plan.Sprinkler != "none" ? plan.Sprinklers.Count : 0;
@@ -594,13 +663,14 @@ namespace BlindWhaleFarmer
                 chestCrows = Util.CountInChests(i => i is SObject o && !reserved(o) && o.IsScarecrow() && o.GetRadiusForScarecrow() >= plan.CrowRadius);
             }
 
-            return FormatPreviewSupplies(
+            return FormatPreviewSuppliesWithFertilizer(
                 seedLabel, needSeeds, bagSeeds, chestSeeds,
+                fertLabel, needFert, bagFert, chestFert,
                 SprinklerName(plan.Sprinkler), needSprinklers, bagSprinklers, chestSprinklers,
                 needCrows, bagCrows, chestCrows);
         }
 
-        private static string DrawField(FieldPlan plan, bool crowNotNeeded = false)
+        private static string DrawField(FieldPlan plan, bool crowNotNeeded = false, string fertNote = null)
         {
             var map = new StringBuilder();
             var box = plan.Area;
@@ -620,7 +690,8 @@ namespace BlindWhaleFarmer
                 + (plan.Sprinkler == "none" ? "，需逐日浇水" : $"预留 {plan.Sprinklers.Count} 个，其中带增压喷头 {plan.BoostedSites.Count} 个，含已有设备预计浇到全部种植格")
                 + (crowNotNeeded ? "；这里不用稻草人"
                     : $"；稻草人预留 {plan.Crows.Count} 个" + (plan.CrowRadius > 0 ? $"（半径 {plan.CrowRadius}），含已有稻草人预计全部受保护" : ""))
-                + $"；走道 {plan.Paths.Count} 格，清障 {plan.Jobs.Count(j => j.Task == "clear")} 格";
+                + $"；走道 {plan.Paths.Count} 格，清障 {plan.Jobs.Count(j => j.Task == "clear")} 格"
+                + (fertNote != null ? "；" + fertNote : "");
         }
 
         private static bool FieldDone(GameLocation loc, FieldPlan plan, FieldJob job)
@@ -633,6 +704,8 @@ namespace BlindWhaleFarmer
             {
                 "verify" => true,
                 "hoe" => obj == null && soil != null && (soil.crop == null || MatchingCrop(soil.crop, plan.Seed)),
+                "fertilize" => obj == null && soil != null && (soil.HasFertilizer()
+                    || MatchingCrop(soil.crop, plan.Seed) && plan.Fertilizer != null && !soil.CanApplyFertilizer("(O)" + plan.Fertilizer)),
                 "seed" => obj == null && MatchingCrop(soil?.crop, plan.Seed),
                 "sprinkler" => obj?.QualifiedItemId == FieldSprinklerIds[plan.Sprinkler]
                     && FieldTemplate(obj).ToHashSet().IsSupersetOf(plan.TemplateAt(job.Tile)),
@@ -663,6 +736,7 @@ namespace BlindWhaleFarmer
             return Player.Items.OfType<SObject>().Where(i => !reserved(i)).FirstOrDefault(i => job.Task switch
             {
                 "seed" => i.ItemId == plan.Seed && i.Category == SObject.SeedsCategory,
+                "fertilize" => plan.Fertilizer != null && i.ItemId == plan.Fertilizer && i.Category == SObject.fertilizerCategory,
                 "crow" => i.IsScarecrow() && i.GetRadiusForScarecrow() >= plan.CrowRadius,
                 "sprinkler" => i.QualifiedItemId == FieldSprinklerIds[plan.Sprinkler]
                     && FieldTemplate(i).ToHashSet().SetEquals(plan.TemplateAt(job.Tile)),
@@ -745,7 +819,7 @@ namespace BlindWhaleFarmer
         private IEnumerable<object> WorkFieldTile(GameLocation loc, FieldPlan plan, FieldJob job, Outcome result)
         {
             Point p = job.Tile;
-            if (job.Task is "clear" or "hoe" or "seed" && plan.Plants.Contains(p)
+            if (job.Task is "clear" or "hoe" or "fertilize" or "seed" && plan.Plants.Contains(p)
                 && CropPlantingLocationProblem(loc, plan.Seed ?? "472", p) is string denied)
             {
                 result.Fail(denied);
@@ -785,7 +859,11 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
                 string surface = FieldSurface(loc, p);
+                bool fertSurfaceOk = job.Task == "fertilize" && (surface == "soil"
+                    || surface == "crop" && loc.terrainFeatures.TryGetValue(p.ToVector2(), out var cf) && cf is HoeDirt chd
+                        && MatchingCrop(chd.crop, plan.Seed) && plan.Fertilizer != null && chd.CanApplyFertilizer("(O)" + plan.Fertilizer));
                 if (job.Task == "clear" ? surface != job.Expected : job.Task == "hoe" ? surface != "bare"
+                    : job.Task == "fertilize" ? !fertSurfaceOk
                     : job.Task == "seed" ? surface != "soil" : surface is not ("soil" or "bare"))
                 {
                     result.Fail("现场格子发生变化");
@@ -821,10 +899,11 @@ namespace BlindWhaleFarmer
                 {
                     var item = FieldMaterial(plan, job);
                     string reason = item == null ? "背包缺少可用的" + JobName(plan, job.Task)
+                        : job.Task == "fertilize" ? SoilTargetProblem(loc, p, SoilPlacementId(item), fertilizing: true, allowGardenPot: false)
                         : PlaceableProblem(loc, item, p);
-                    if (reason == null && (job.Task != "seed" || plan.Raised))
+                    if (reason == null && (job.Task is not ("seed" or "fertilize") || plan.Raised))
                         reason = FieldConflict(loc, plan);
-                    if (reason == null && (job.Task != "seed" || plan.Raised))
+                    if (reason == null && (job.Task is not ("seed" or "fertilize") || plan.Raised))
                         reason = BlockageProblem(loc, p);
                     if (reason == null && job.Task == "seed")
                     {
@@ -838,9 +917,10 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                     Player.CurrentToolIndex = Player.Items.IndexOf(item);
-                    if (job.Task == "seed")
+                    if (job.Task is "seed" or "fertilize")
                     {
-                        string problem = TryPlaceOnSoil(loc, p, item.ItemId, fertilizing: false,
+                        bool fertilizing = job.Task == "fertilize";
+                        string problem = TryPlaceOnSoil(loc, p, SoilPlacementId(item), fertilizing,
                             () => Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32));
                         if (problem != null)
                         {
@@ -871,9 +951,9 @@ namespace BlindWhaleFarmer
 
         internal static List<FieldJob> RemainingFieldWork(FieldPlan plan, Func<FieldJob, bool> done, Func<Point, bool> bare)
         {
-            // 空耕地隔天可能消失。只有还欠播种的格才补锄，已经收割的地不重开。
+            // 空耕地隔天可能消失。只有还欠播种或施肥的格才补锄，已经收割的地不重开。
             var jobs = plan.Jobs.ToList();
-            foreach (var j in jobs.Where(j => j.Task == "seed").ToList())
+            foreach (var j in jobs.Where(j => j.Task is "seed" or "fertilize").ToList())
                 if (bare(j.Tile) && !jobs.Any(h => h.Task == "hoe" && h.Tile == j.Tile))
                     jobs.Add(new FieldJob(j.Tile, "hoe"));
             foreach (var j in plan.Sprinklers.Select(p => new FieldJob(p, "sprinkler"))
@@ -881,7 +961,7 @@ namespace BlindWhaleFarmer
                 if (!jobs.Contains(j))
                     jobs.Add(j);
             return jobs.Where(j => !done(j))
-                .OrderBy(j => j.Task switch { "clear" => 0, "hoe" => 1, "seed" => 3, _ => 2 })
+                .OrderBy(j => j.Task switch { "clear" => 0, "hoe" => 1, "fertilize" => 2, "seed" => 4, _ => 3 })
                 .ThenBy(j => j.Task == "hoe" ? Distance2(j.Tile, plan.Area.Center) : 0).ToList();
         }
 
@@ -924,25 +1004,42 @@ namespace BlindWhaleFarmer
         private IEnumerable<object> RunFieldBatches(GameLocation loc, FieldPlan plan)
         {
             int completed = 0;
+            int fertilizedNow = 0;
+            int skippedAlreadyFertilized = plan.Fertilizer == null ? 0 : plan.Jobs.Count(j => j.Task == "fertilize"
+                && loc.terrainFeatures.TryGetValue(j.Tile.ToVector2(), out var tf) && tf is HoeDirt hd && hd.HasFertilizer());
+            string fertName = plan.Fertilizer == null ? null : (ItemRegistry.GetData("(O)" + plan.Fertilizer)?.DisplayName ?? "肥料");
+            string FertReport()
+            {
+                int missingFert = FieldTodos.Plans.Contains(plan) ? plan.Jobs.Count(j => j.Task == "fertilize") : 0;
+                return FormatFieldFertilizeReport(fertName, plan.Fertilizer, fertilizedNow, skippedAlreadyFertilized, missingFert);
+            }
             while (true)
             {
                 if (Loc != loc || !Context.IsWorldReady)
                 {
-                    yield return ActionResult.Fail("已离开计划地点。" + Summary(plan));
+                    string fr = FertReport();
+                    yield return ActionResult.Fail("已离开计划地点。" + (fr != null ? fr + "。" : "") + Summary(plan));
                     yield break;
                 }
                 ReconcileField(loc, plan);
                 if (!FieldTodos.Plans.Contains(plan))
                 {
-                    yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + DrawField(plan));
+                    string fr = FertReport();
+                    yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + (fr != null ? fr + "。\n" : "") + DrawField(plan));
                     yield break;
                 }
                 string stop = WorkLimit(loc) ?? FieldConflict(loc, plan);
-                // 没带设备时保留位置，继续做后面的播种；缺种子时原地暂停。
-                var batch = plan.Jobs.Where(j => j.Task is not ("crow" or "sprinkler") || FieldMaterial(plan, j) != null)
+                // 没带设备或肥料不足时保留待办，继续做后面的播种；缺种子时原地暂停。
+                var batch = plan.Jobs.Where(j => j.Task is not ("crow" or "sprinkler" or "fertilize") || FieldMaterial(plan, j) != null)
                     .Take(8).ToList();
                 if (batch.Count == 0)
-                    stop ??= "预留位置还缺相应设备";
+                {
+                    int missFert = plan.Jobs.Count(j => j.Task == "fertilize");
+                    bool missDev = plan.Jobs.Any(j => j.Task is "crow" or "sprinkler");
+                    stop ??= missFert > 0 && missDev ? $"预留位置还缺设备，且肥料还缺 {missFert} 份"
+                        : missFert > 0 ? $"肥料不够，还缺 {missFert} 份"
+                        : "预留位置还缺相应设备";
+                }
                 FieldJob at = batch.FirstOrDefault() ?? plan.Jobs.First();
                 if (stop == null)
                 {
@@ -955,7 +1052,7 @@ namespace BlindWhaleFarmer
                         stop = WorkLimit(loc);
                         if (stop != null)
                             break;
-                        if (j.Task is "crow" or "sprinkler" && FieldMaterial(plan, j) == null)
+                        if (j.Task is "crow" or "sprinkler" or "fertilize" && FieldMaterial(plan, j) == null)
                             continue;
                         var result = new Outcome();
                         foreach (var tick in WorkFieldTile(loc, plan, j, result))
@@ -966,13 +1063,17 @@ namespace BlindWhaleFarmer
                             break;
                         }
                         completed++;
+                        if (j.Task == "fertilize")
+                            fertilizedNow++;
                     }
                 }
                 if (stop != null)
                 {
                     if (Loc == loc && Context.IsWorldReady)
                         ReconcileField(loc, plan);
-                    yield return ActionResult.Fail($"本次做了 {completed} 项，停在{JobName(plan, at.Task)} ({at.Tile.X},{at.Tile.Y})：{stop}。" + Summary(plan));
+                    string fr = FertReport();
+                    yield return ActionResult.Fail($"本次做了 {completed} 项，停在{JobName(plan, at.Task)} ({at.Tile.X},{at.Tile.Y})：{stop}。"
+                        + (fr != null ? fr + "。" : "") + Summary(plan));
                     yield break;
                 }
                 yield return null;
@@ -1003,7 +1104,7 @@ namespace BlindWhaleFarmer
         }
 
         public IEnumerable<object> PrepareField(string mode, int? id, Point? near, int? x1, int? y1, int? x2, int? y2,
-            int? count, string seedSpec, string sprinkler, bool scarecrow, string path)
+            int? count, string seedSpec, string sprinkler, bool scarecrow, string path, string fertilizerSpec = null)
         {
             var loc = Loc;
             if (FieldTodos == null)
@@ -1041,6 +1142,12 @@ namespace BlindWhaleFarmer
                 }
                 raised = data.IsRaised;
             }
+            string fertilizer = string.IsNullOrWhiteSpace(fertilizerSpec) ? null : ResolveFieldFertilizer(fertilizerSpec);
+            if (!string.IsNullOrWhiteSpace(fertilizerSpec) && fertilizer == null)
+            {
+                yield return ActionResult.Fail($"无法识别土壤肥料“{fertilizerSpec}”，请指定生长激素、品质肥料或保湿土壤名称/背包序号");
+                yield break;
+            }
             string sizing = "";
             if (sprinkler == "none")
             {
@@ -1058,7 +1165,7 @@ namespace BlindWhaleFarmer
                 sizing = $"。手浇预算按现有水量和每级 12 格控制；背包可用种子 {seeds}，零库存最多预备 4 格，本次上限 {target}";
             }
 
-            string key = $"{loc.NameOrUniqueName}|{near}|{x1},{y1},{x2},{y2}|{count}|{seed}|{sprinkler}|{scarecrow}|{path}";
+            string key = $"{loc.NameOrUniqueName}|{near}|{x1},{y1},{x2},{y2}|{count}|{seed}|{sprinkler}|{scarecrow}|{path}|{fertilizer}";
             if (mode == "execute" && FieldTodos.Plans.FirstOrDefault(f => f.RequestKey == key) is FieldPlan ongoing)
             {
                 yield return ActionResult.Fail("已有同一请求的待办。" + Summary(ongoing));
@@ -1074,7 +1181,7 @@ namespace BlindWhaleFarmer
             {
                 var region = FieldRegion(loc, x1, y1, x2, y2, near, target, out string error);
                 if (region is Rectangle box)
-                    plan = SurveyField(loc, box, target, seed, sprinkler, scarecrow, raised || path == "rows", raised,
+                    plan = SurveyField(loc, box, target, seed, fertilizer, sprinkler, scarecrow, raised || path == "rows", raised,
                         near == null && x1 == null, out error);
                 if (plan == null)
                 {
@@ -1098,8 +1205,20 @@ namespace BlindWhaleFarmer
                         wontRipen = SeedWontRipen(seedObj, loc, out grow, out daysLeft);
                     seasonNote = FormatPreviewRipenessWarning(inSeason, wontRipen, grow, daysLeft);
                 }
-                string supplies = PreviewSupplies(plan);
-                yield return ActionResult.Success("开田预览（同参数 execute 使用这份图）\n" + DrawField(plan, crowNotNeeded) + sizing + seasonNote
+                string fertPreviewNote = null;
+                if (fertilizer != null)
+                {
+                    string fName = ItemRegistry.GetData("(O)" + fertilizer)?.DisplayName ?? "肥料";
+                    string fEffect = FertilizerEffectNote(fertilizer);
+                    int totalFert = plan.Jobs.Count(j => j.Task == "fertilize");
+                    int needFert = plan.Jobs.Count(j => j.Task == "fertilize" && !FieldDone(loc, plan, j));
+                    int skipFert = totalFert - needFert;
+                    fertPreviewNote = $"肥料：{fName}" + (fEffect != null ? $"（{fEffect}）" : "")
+                        + (needFert > 0 ? $"，需施 {needFert} 格" + (skipFert > 0 ? $"（跳过已有肥料 {skipFert} 格）" : "")
+                            : $"，全部 {skipFert} 格已施过肥将跳过");
+                }
+                string supplies = PreviewSupplies(loc, plan);
+                yield return ActionResult.Success("开田预览（同参数 execute 使用这份图）\n" + DrawField(plan, crowNotNeeded, fertPreviewNote) + sizing + seasonNote
                     + (supplies != null ? "\n" + supplies : ""));
                 yield break;
             }

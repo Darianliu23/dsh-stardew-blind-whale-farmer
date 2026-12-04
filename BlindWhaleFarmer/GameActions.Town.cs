@@ -32,9 +32,102 @@ namespace BlindWhaleFarmer
             ["Mon"] = "周一", ["Tue"] = "周二", ["Wed"] = "周三", ["Thu"] = "周四", ["Fri"] = "周五", ["Sat"] = "周六", ["Sun"] = "周日"
         };
 
+        internal readonly record struct ShopkeeperScheduleOutcome(
+            bool OutBeforeArrival,
+            int? LeavingAt,
+            string LeavingTo,
+            int? ReturnAt,
+            bool AlreadyHeadingBack);
+
+        internal static int AddGameMinutes(int time, int minutes)
+        {
+            int total = (time / 100) * 60 + (time % 100) + minutes;
+            if (total < 0)
+                total = 0;
+            return (total / 60) * 100 + (total % 60);
+        }
+
+        internal static int GameMinutesBetween(int from, int to) =>
+            ((to / 100) * 60 + (to % 100)) - ((from / 100) * 60 + (from % 100));
+
         /// <summary>
-        /// 营业时间里店主也会出门（比如去镇上办事、去健身课）：按她今天的日程说清楚现在在哪、几点回店里。
-        /// early=true 是出发前用：她正在店里或者正往店里走、或者等她回来不超过半小时，返回 null（照常出发）。
+        /// 按店主当前所在地图和今天日程判断：到店/营业时店主会不会在柜台、如果不在是几点离开/去哪/下班前几点回来。
+        /// 纯函数，供 ShopkeeperOut（出发前/到店后）和 ToolUpgradeStatus 共用。
+        /// </summary>
+        internal static ShopkeeperScheduleOutcome EvaluateShopkeeperSchedule(
+            string shop,
+            string currentLocation,
+            int now,
+            int open,
+            int close,
+            int walkMinutes,
+            IReadOnlyList<(int time, string targetLocation)> schedule)
+        {
+            bool inShopNow = !string.IsNullOrEmpty(currentLocation)
+                && currentLocation.Equals(shop, StringComparison.OrdinalIgnoreCase);
+
+            if (schedule == null || schedule.Count == 0)
+                return new ShopkeeperScheduleOutcome(!inShopNow, null, null, null, false);
+
+            int arrive = AddGameMinutes(now, Math.Max(0, walkMinutes));
+            int serviceTime = Math.Max(arrive, open);
+
+            (int time, string target)? latestAtNow = null;
+            (int time, string target)? latestAtService = null;
+            foreach (var entry in schedule)
+            {
+                if (entry.time <= now && (latestAtNow == null || entry.time >= latestAtNow.Value.time))
+                    latestAtNow = entry;
+                if (entry.time <= serviceTime && (latestAtService == null || entry.time >= latestAtService.Value.time))
+                    latestAtService = entry;
+            }
+
+            if (inShopNow)
+            {
+                if (latestAtService == null || shop.Equals(latestAtService.Value.target, StringComparison.OrdinalIgnoreCase))
+                    return new ShopkeeperScheduleOutcome(false, null, null, null, false);
+
+                int leaveTime = latestAtService.Value.time;
+                int? returnAt = null;
+                foreach (var entry in schedule)
+                {
+                    if (entry.time > leaveTime && entry.time < close
+                        && shop.Equals(entry.targetLocation, StringComparison.OrdinalIgnoreCase)
+                        && (returnAt == null || entry.time < returnAt.Value))
+                        returnAt = entry.time;
+                }
+                return new ShopkeeperScheduleOutcome(true, leaveTime, latestAtService.Value.target, returnAt, false);
+            }
+            else
+            {
+                bool headingBack = latestAtNow != null && shop.Equals(latestAtNow.Value.target, StringComparison.OrdinalIgnoreCase);
+                int? returnAt = null;
+                foreach (var entry in schedule)
+                {
+                    if (entry.time > now && entry.time < close
+                        && shop.Equals(entry.targetLocation, StringComparison.OrdinalIgnoreCase)
+                        && (returnAt == null || entry.time < returnAt.Value))
+                        returnAt = entry.time;
+                }
+                return new ShopkeeperScheduleOutcome(true, null, latestAtNow?.target, returnAt, headingBack);
+            }
+        }
+
+        private static List<(int time, string targetLocation)> ReadNpcSchedule(NPC who) =>
+            who?.Schedule?.Select(kv => (kv.Key, kv.Value?.targetLocationName)).Where(x => !string.IsNullOrEmpty(x.targetLocationName)).ToList();
+
+        private static string LocationLabel(string locName)
+        {
+            if (string.IsNullOrEmpty(locName))
+                return "外面";
+            string disp = Game1.getLocationFromName(locName)?.DisplayName;
+            return !string.IsNullOrEmpty(disp) && !disp.Equals(locName, StringComparison.OrdinalIgnoreCase)
+                ? $"{disp}（{locName}）" : locName;
+        }
+
+        /// <summary>
+        /// 营业时间里店主也会出门（比如去社区中心、镇上办事、健身课）：按今天的日程说清楚现在在哪、几点离开或回店里。
+        /// early=true 是出发前用：正在店里且到店/开门时不会离开、正往店里走、或者等回来不超过半小时，返回 null（照常出发）。
         /// 看不出来（没有日程）返回 null。
         /// </summary>
         private static string ShopkeeperOut(string npc, string shop, int walk, bool early)
@@ -43,40 +136,46 @@ namespace BlindWhaleFarmer
             if (who == null)
                 return null;
             string here = who.currentLocation?.NameOrUniqueName;
-            if (early && here != null && here.Equals(shop, StringComparison.OrdinalIgnoreCase))
-                return null;
-            var schedule = who.Schedule;
+            var entries = ReadNpcSchedule(who);
             int now = Game1.timeOfDay;
-            int? back = null;
-            if (schedule != null)
+            int open = ShopHours.TryGetValue(npc, out var hrs) ? hrs.open : 0;
+            int close = ShopHours.TryGetValue(npc, out hrs) ? hrs.close : 2600;
+
+            if (entries == null || entries.Count == 0)
             {
-                var past = schedule.Where(kv => kv.Key <= now).OrderByDescending(kv => kv.Key).Select(kv => kv.Value).FirstOrDefault();
-                // 最近一段日程就是回店里：在路上了
-                if (early && past != null && shop.Equals(past.targetLocationName, StringComparison.OrdinalIgnoreCase))
+                if (early)
                     return null;
-                // 下班以后才回家（比如晚上回卧室）不算回柜台
-                int close = ShopHours.TryGetValue(npc, out var hrs) ? hrs.close : 2600;
-                back = schedule.Where(kv => kv.Key > now && kv.Key < close && shop.Equals(kv.Value.targetLocationName, StringComparison.OrdinalIgnoreCase))
-                    .Select(kv => (int?)kv.Key).OrderBy(k => k).FirstOrDefault();
+                string fallbackName = NpcName(npc);
+                if (here != null && here.Equals(shop, StringComparison.OrdinalIgnoreCase))
+                    return $"{fallbackName}在店里但不在柜台（{who.TilePoint.X},{who.TilePoint.Y}），可能刚回来还在走，过一会儿再试";
+                return who.currentLocation == null ? null : $"{fallbackName}现在在{who.currentLocation.DisplayName}（{here} {who.TilePoint.X},{who.TilePoint.Y}）";
             }
-            else if (early)
+
+            var eval = EvaluateShopkeeperSchedule(shop, here, now, early ? open : now, close, early ? walk : 0, entries);
+            if (early && (!eval.OutBeforeArrival || eval.AlreadyHeadingBack))
                 return null;
+            if (early && eval.ReturnAt.HasValue && GameMinutesBetween(now, eval.ReturnAt.Value) - walk <= DoorWaitMinutes)
+                return null;
+
             string name = NpcName(npc);
-            string where = who.currentLocation == null ? "" : $"{name}现在在{who.currentLocation.DisplayName}（{here} {who.TilePoint.X},{who.TilePoint.Y}）";
+            string where;
             if (here != null && here.Equals(shop, StringComparison.OrdinalIgnoreCase))
-                where = $"{name}在店里但不在柜台（{who.TilePoint.X},{who.TilePoint.Y}），可能刚回来还在走，过一会儿再试";
-            if (back.HasValue)
             {
-                if (early && Utility.CalculateMinutesBetweenTimes(now, back.Value) - walk <= DoorWaitMinutes)
-                    return null;
-                return $"{where}，按{name}今天的日程 {Util.TimeString(back.Value)} 回店里。先干别的，到时候再来（wait 可以写 until={Util.TimeString(back.Value)}）";
+                where = eval.LeavingAt.HasValue
+                    ? $"{name}现在虽然在店里，但按今天的日程 {Util.TimeString(eval.LeavingAt.Value)} 就要离开去{LocationLabel(eval.LeavingTo)}"
+                    : $"{name}在店里但不在柜台（{who.TilePoint.X},{who.TilePoint.Y}），可能刚回来还在走，过一会儿再试";
             }
-            return schedule == null ? (where == "" ? null : where)
-                : $"{where}，按{name}今天的日程下班前不会再回柜台了，明天再来";
+            else
+            {
+                where = who.currentLocation == null ? "" : $"{name}现在在{who.currentLocation.DisplayName}（{here} {who.TilePoint.X},{who.TilePoint.Y}）";
+            }
+            if (eval.ReturnAt.HasValue)
+                return $"{where}，按{name}今天的日程 {Util.TimeString(eval.ReturnAt.Value)} 回店里。先干别的，到时候再来（wait 可以写 until={Util.TimeString(eval.ReturnAt.Value)}）";
+            return $"{where}，按{name}今天的日程下班前不会再回柜台了，明天再来";
         }
 
         /// <summary>出发前判断店主今天、现在会不会在柜台：不在就返回原因（没把握的情况返回 null，到了再看）。</summary>
-        private static string ShopkeeperAway(string npc, int walk = 0)
+        private static string ShopkeeperAway(string npc, int walk = 0, string shop = null)
         {
             if (!ShopHours.TryGetValue(npc, out var h))
                 return null;
@@ -89,9 +188,15 @@ namespace BlindWhaleFarmer
             string hours = $"营业 {Util.TimeString(h.open)}-{Util.TimeString(h.close)}，现在 {Util.TimeString(now)}";
             if (now >= h.close)
                 return $"{h.name}今天已经下班了（{hours}），明天再来";
-            if (now < h.open && Utility.CalculateMinutesBetweenTimes(now, h.open) - walk > DoorWaitMinutes)
-                return $"{h.name}还没开门（{hours}），走过去大约 {walk} 分钟，到了还得干等 {Utility.CalculateMinutesBetweenTimes(now, h.open) - walk} 分钟，没有出发。"
-                    + $"先干别的，{Util.TimeString(Utility.ModifyTime(h.open, -(walk + 10)))} 左右再出发";
+            if (now < h.open)
+            {
+                // 还没开门时先看日程：如果店主今天根本不在店里（例如克林特周五 8:50 去社区中心），直接说今天不在，别让 AI 等开门
+                if (shop != null && ShopkeeperOut(npc, shop, walk, true) is string outToday)
+                    return outToday;
+                if (Utility.CalculateMinutesBetweenTimes(now, h.open) - walk > DoorWaitMinutes)
+                    return $"{h.name}还没开门（{hours}），走过去大约 {walk} 分钟，到了还得干等 {Utility.CalculateMinutesBetweenTimes(now, h.open) - walk} 分钟，没有出发。"
+                        + $"先干别的，{Util.TimeString(Utility.ModifyTime(h.open, -(walk + 10)))} 左右再出发";
+            }
             return null;
         }
 
@@ -102,7 +207,7 @@ namespace BlindWhaleFarmer
             var shopRoute = Loc.NameOrUniqueName.Equals(location, StringComparison.OrdinalIgnoreCase) ? null : Exits.PlanRoute(Loc, location);
             int walk = shopRoute is { Count: > 0 } ? RouteMinutes(shopRoute, shopRoute.Count - 1) : 0;
             if (!Loc.NameOrUniqueName.Equals(location, StringComparison.OrdinalIgnoreCase)
-                && (ShopkeeperAway(npc, walk) ?? ShopkeeperOut(npc, location, walk, true)) is string away)
+                && (ShopkeeperAway(npc, walk, location) ?? ShopkeeperOut(npc, location, walk, true)) is string away)
             {
                 o.Fail(away);
                 yield break;
@@ -343,13 +448,38 @@ namespace BlindWhaleFarmer
 
         // ───────────────────────── 工具升级 ─────────────────────────
 
+        internal static string FormatToolUpgradeStatus(string toolDisplayName, int daysLeft, ShopkeeperScheduleOutcome? clintEval, string clintPlaceLabel)
+        {
+            if (daysLeft > 0)
+                return $"{toolDisplayName} 正在铁匠铺升级，还要 {daysLeft} 天";
+            if (clintEval is { OutBeforeArrival: true, ReturnAt: null, AlreadyHeadingBack: false })
+                return $"{toolDisplayName} 已经升级好了，但今天克林特不在店里（按日程在 {clintPlaceLabel}），明天再去领";
+            return $"{toolDisplayName} 已经升级好了，去铁匠铺（Blacksmith）用 upgrade_tool 领取";
+        }
+
         public static string ToolUpgradeStatus()
         {
             var t = Game1.player.toolBeingUpgraded.Value;
             if (t == null)
                 return null;
             int days = Game1.player.daysLeftForToolUpgrade.Value;
-            return days > 0 ? $"{t.DisplayName} 正在铁匠铺升级，还要 {days} 天" : $"{t.DisplayName} 已经升级好了，去铁匠铺（Blacksmith）用 upgrade_tool 领取";
+            if (days > 0)
+                return FormatToolUpgradeStatus(t.DisplayName, days, null, null);
+            ShopkeeperScheduleOutcome? clintEval = null;
+            string placeLabel = null;
+            var clint = Game1.getCharacterFromName("Clint");
+            var entries = ReadNpcSchedule(clint);
+            if (clint != null && entries is { Count: > 0 })
+            {
+                var hrs = ShopHours["Clint"];
+                string here = clint.currentLocation?.NameOrUniqueName;
+                var eval = EvaluateShopkeeperSchedule("Blacksmith", here, Game1.timeOfDay, hrs.open, hrs.close, 0, entries);
+                clintEval = eval;
+                string locId = !string.IsNullOrEmpty(here) && !here.Equals("Blacksmith", StringComparison.OrdinalIgnoreCase)
+                    ? here : eval.LeavingTo;
+                placeLabel = LocationLabel(locId);
+            }
+            return FormatToolUpgradeStatus(t.DisplayName, days, clintEval, placeLabel);
         }
 
         public IEnumerable<object> UpgradeTool(string toolSpec)

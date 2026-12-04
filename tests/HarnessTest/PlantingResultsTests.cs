@@ -200,10 +200,24 @@ partial class Program
                 "允许给花盆里未发芽的作物施初级肥料，并按盆土变化确认成功");
             Check(Pot(fertilizerId, true, () => attempted = true)?.Contains("已施过肥") == true && !attempted,
                 "花盆已施过肥时拒绝再次施肥");
+            Check(Pot("(O)465", true, () => attempted = true)?.Contains("不能覆盖") == true && !attempted,
+                "已有其他肥料时明确提示不能覆盖");
             potSoil.fertilizer.Value = null;
             potSoil.crop.currentPhase.Value = 1;
             Check(Pot(fertilizerId, true, () => attempted = true)?.Contains("作物已发芽") == true && !attempted,
                 "花盆作物发芽后拒绝初级肥料");
+            Check(Pot("(O)465", true, () => { potSoil.fertilizer.Value = "(O)465"; return true; }) == null
+                && potSoil.HasFertilizer(),
+                "1.6 规则：发芽后无肥的作物允许补施生长激素");
+            potSoil.fertilizer.Value = null;
+            Check(Pot("(O)919", true, () => { potSoil.fertilizer.Value = "(O)919"; return true; }) == null
+                && potSoil.HasFertilizer(),
+                "1.6 规则：发芽后无肥的作物允许补施顶级肥料");
+            potSoil.fertilizer.Value = null;
+            Check(Pot("(O)370", true, () => { potSoil.fertilizer.Value = "(O)370"; return true; }) == null
+                && potSoil.HasFertilizer(),
+                "1.6 规则：发芽后无肥的作物允许补施保湿土壤");
+            potSoil.fertilizer.Value = null;
             potSoil.crop = null;
             pot.bush.Value = new Bush();
             Check(Pot("472", false, () => attempted = true)?.Contains("已有灌木") == true

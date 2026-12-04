@@ -71,6 +71,7 @@ partial class Program
         TestPlacementSelfTrap(tActions);
         TestLocationWeather(asm);
         TestRest(tActions, schema);
+        await TestCoalesceScytheAndRarecrow(asm, tMain, tActions, schema);
 
         var exec = tTools.GetMethod("Execute");
         string r1 = await (Task<string>)exec.Invoke(tools, new object[] { "update_notes", "{\"notes\":\"种防风草\"}" });

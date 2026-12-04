@@ -11,8 +11,8 @@ partial class Program
     static void TestPrepareField(Type actions, JsonArray schema)
     {
         var fn = schema.Single(s => (string)s["function"]["name"] == "prepare_field")["function"];
-        Check(new[] { "mode", "plan_id", "near", "count", "x1", "y1", "x2", "y2", "seed", "sprinkler", "scarecrow", "path" }
-            .All(k => fn["parameters"]["properties"][k] != null), "整田工具声明区域、设备、留路和续跑参数");
+        Check(new[] { "mode", "plan_id", "near", "count", "x1", "y1", "x2", "y2", "seed", "fertilizer", "sprinkler", "scarecrow", "path" }
+            .All(k => fn["parameters"]["properties"][k] != null), "整田工具声明区域、设备、施肥、留路和续跑参数");
 
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
         object Call(string name, params object[] args) => actions.GetMethod(name, flags).Invoke(null, args);
@@ -191,5 +191,80 @@ partial class Program
         Check(covWinter != null && covWinter.Contains("2 台洒水器") && covWinter.Contains("5 格杂物")
             && covWinter.Contains("clear_area") && !covWinter.Contains("荒地") && !covWinter.Contains("空耕地") && !covWinter.Contains("plant_seeds"),
             "冬天户外杂物达 5 格只提示清杂物：" + covWinter);
+
+        // ── 肥料分类与说明（核对 SDV 1.6 HoeDirt ID）──
+        foreach (string id in new[] { "465", "(O)465", "466", "(O)466", "918", "(O)918" })
+        {
+            Check((bool)Call("IsKnownSoilFertilizer", id) && (string)Call("FertilizerKind", id) == "speed"
+                && ((string)Call("FertilizerEffectNote", id)).Contains("加速类"),
+                $"加速类肥料 {id} 识别与说明正确");
+        }
+        foreach (string id in new[] { "368", "(O)368", "369", "(O)369", "919", "(O)919" })
+        {
+            Check((bool)Call("IsKnownSoilFertilizer", id) && (string)Call("FertilizerKind", id) == "quality"
+                && ((string)Call("FertilizerEffectNote", id)).Contains("品质类"),
+                $"品质类肥料 {id} 识别与说明正确");
+        }
+        foreach (string id in new[] { "370", "(O)370", "371", "(O)371", "920", "(O)920" })
+        {
+            Check((bool)Call("IsKnownSoilFertilizer", id) && (string)Call("FertilizerKind", id) == "water"
+                && ((string)Call("FertilizerEffectNote", id)).Contains("保水类"),
+                $"保水类肥料 {id} 识别与说明正确");
+        }
+        Check(!(bool)Call("IsKnownSoilFertilizer", "805") && (string)Call("FertilizerKind", "805") == "other",
+            "树肥 805 不归入土壤肥料");
+
+        // ── 1.6 施肥规则提示（已施/可补施/已发芽）──
+        Check(Call("FormatFertilizerRuleHint", 0, 0, 0) == null, "无受限格不输出施肥规则提示");
+        var ruleHint = (string)Call("FormatFertilizerRuleHint", 3, 2, 4);
+        Check(ruleHint != null && ruleHint.Contains("4 格已施过肥") && ruleHint.Contains("不能覆盖")
+            && ruleHint.Contains("3 格已种作物尚未施肥且按规则可补施") && ruleHint.Contains("2 格已种作物已发芽"),
+            "1.6 施肥规则提示区分已有肥料、可补施与已发芽：" + ruleHint);
+
+        // ── 预览物资盘点含肥料 ──
+        var supFert = (string)Call("FormatPreviewSuppliesWithFertilizer",
+            "防风草种子", 12, 12, 0,
+            "生长激素", 10, 4, 2,
+            "优质洒水器", 1, 1, 0,
+            0, 0, 0);
+        Check(supFert != null && supFert.Contains("生长激素需 10（身上 4/箱子 2，缺 4）")
+            && supFert.Contains("防风草种子需 12（身上 12/箱子 0，够用）"),
+            "预览物资盘点包含肥料数量与缺口：" + supFert);
+
+        // ── 开田施肥结果报告 ──
+        var repFull = (string)Call("FormatFieldFertilizeReport", "生长激素", "465", 10, 2, 0);
+        Check(repFull != null && repFull.Contains("施肥 10 格") && repFull.Contains("生长激素")
+            && repFull.Contains("加速类") && repFull.Contains("跳过已有肥料 2 格") && !repFull.Contains("缺"),
+            "开田施肥全部完成报告正确：" + repFull);
+        var repShort = (string)Call("FormatFieldFertilizeReport", "生长激素", "465", 5, 0, 7);
+        Check(repShort != null && repShort.Contains("施肥 5 格") && repShort.Contains("加速类")
+            && repShort.Contains("还缺 7 份"),
+            "开田肥料不足部分施工报告正确：" + repShort);
+
+        // ── RemainingFieldWork 施肥阶段顺序（锄地后、播种前）与退耕补锄 ──
+        var fertPlan = Layout(new List<Point>(), 0, false, 4);
+        var fertJobs = (IList)Prop(fertPlan, "Jobs");
+        var pt = new Point(2, 2);
+        foreach (string t in new[] { "seed", "sprinkler", "fertilize", "hoe", "clear" })
+            fertJobs.Add(Activator.CreateInstance(jobType, new object[] { pt, t, null }));
+        var ordered = ((IList)Call("RemainingFieldWork", fertPlan, unfinished, bare)).Cast<object>()
+            .Select(j => (string)Prop(j, "Task")).ToList();
+        Check(ordered.SequenceEqual(new[] { "clear", "hoe", "fertilize", "sprinkler", "seed" }),
+            "开田任务顺序为 clear -> hoe -> fertilize -> sprinkler -> seed：" + string.Join("->", ordered));
+        var bareFertPlan = Layout(new List<Point>(), 0, false, 4);
+        ((IList)Prop(bareFertPlan, "Jobs")).Add(Activator.CreateInstance(jobType, new object[] { pt, "fertilize", null }));
+        var bareRebuilt = ((IList)Call("RemainingFieldWork", bareFertPlan, unfinished, dried)).Cast<object>()
+            .Select(j => (string)Prop(j, "Task")).ToList();
+        Check(bareRebuilt.SequenceEqual(new[] { "hoe", "fertilize" }),
+            "仅有施肥待办且格子退耕时自动补锄并排在施肥前：" + string.Join("->", bareRebuilt));
+
+        // ── 旧版 FieldBook JSON 向后兼容（无 Fertilizer 字段、无 fertilize 任务）──
+        string legacyJson = "{\"NextId\":3,\"Plans\":[{\"Id\":2,\"Location\":\"Farm\",\"Seed\":\"472\",\"Sprinkler\":\"quality\",\"CrowRadius\":9,\"Raised\":false,\"Jobs\":[{\"Tile\":{\"X\":5,\"Y\":6},\"Task\":\"seed\",\"Expected\":null}]}],\"FinishedToday\":[]}";
+        var legacyBook = System.Text.Json.JsonSerializer.Deserialize(legacyJson, bookType);
+        var legacyPlans = (IList)Prop(legacyBook, "Plans");
+        Check(legacyPlans.Count == 1 && Prop(legacyPlans[0], "Fertilizer") == null
+            && (string)Prop(legacyPlans[0], "Seed") == "472"
+            && ((IList)Prop(legacyPlans[0], "Jobs")).Count == 1,
+            "旧版 FieldBook JSON 无 Fertilizer 字段可正常反序列化");
     }
 }

@@ -25,8 +25,8 @@ namespace BlindWhaleFarmer
         public static ActionResult Fail(string msg) => new ActionResult(false, "失败：" + msg);
     }
 
-    /// <summary>把获得明细单独交给工具，在现有的提醒之后输出。</summary>
-    internal readonly record struct ActionCompletion(string Message, string InventoryNote = null);
+    /// <summary>把获得明细单独交给工具，在现有的提醒之后输出。Joined 为真表示并入正在执行的同名动作一起等待最终结果。</summary>
+    internal readonly record struct ActionCompletion(string Message, string InventoryNote = null, bool Joined = false);
 
     /// <summary>子协程用来回传结果的容器（子协程只 yield null 等待）。</summary>
     internal sealed class Outcome
@@ -141,7 +141,7 @@ namespace BlindWhaleFarmer
             return InventoryDiff.Snapshot(items.Where(item => item != null).Select(item =>
             {
                 string id = item.QualifiedItemId;
-                return (id, Safe(() => item.DisplayName, id), item.Quality, item.Stack);
+                return (id, Safe(() => Util.ItemDisplayName(item), id), item.Quality, item.Stack);
             }));
         });
 
@@ -245,10 +245,10 @@ namespace BlindWhaleFarmer
                     CancelIdle(haltPlayer: true);
                 if (IsBusy && preemptWhenStuck && Safe(() => Game1.eventUp || Game1.activeClickableMenu != null))
                     Finish("失败：被剧情/界面打断，已中止（先处理剧情或界面，再重新执行）");
-                // 同一步里连发两个 wait（MCP 客户端会并行调用）：第二个不报“还在执行”，并进正在跑的那个，一起返回
-                if (IsBusy && name == "wait" && currentName == "wait")
+                // 同名可合并动作（wait 并行调用，或 sleep/rest 被上层打断后重发）：不报“还在执行”，并进正在跑的那个，一起拿最终结果
+                if (IsBusy && CanJoinRunningAction(currentName, name))
                 {
-                    waitFollowers.Add(tcs);
+                    joinedFollowers.Add(tcs);
                     return;
                 }
                 if (IsBusy)
@@ -401,8 +401,31 @@ namespace BlindWhaleFarmer
             });
         }
 
-        /// <summary>并进正在跑的 wait 的其他 wait 调用，等它结束时一起返回。</summary>
-        private readonly List<TaskCompletionSource<ActionCompletion>> waitFollowers = new();
+        /// <summary>并进正在跑的同名动作（wait/sleep/rest）的后续调用，等它结束时一起返回。</summary>
+        private readonly List<TaskCompletionSource<ActionCompletion>> joinedFollowers = new();
+
+        /// <summary>正在跑的动作能否接纳同名重复调用并一起等同一个最终结果。</summary>
+        internal static bool CanJoinRunningAction(string runningName, string incomingName) =>
+            !string.IsNullOrEmpty(runningName)
+            && runningName == incomingName
+            && runningName is "wait" or "sleep" or "rest";
+
+        /// <summary>给并入等待的同名调用格式化最终结果，明确说明是接着等上一次动作，避免 AI 误以为执行了两次。</summary>
+        internal static string FormatJoinedResult(string actionName, string message)
+        {
+            if (string.IsNullOrEmpty(message))
+                return message;
+            if (actionName == "wait")
+                return message.StartsWith("成功：") ? "成功：（和同时发出的上一个 wait 合并成了一次）" + message.Substring(3) : message;
+            string tag = $"（接着等上一次的 {actionName}，未重复执行）";
+            if (message.StartsWith("成功："))
+                return "成功：" + tag + message.Substring(3);
+            if (message.StartsWith("失败："))
+                return "失败：" + tag + message.Substring(3);
+            if (message.StartsWith("错误："))
+                return "错误：" + tag + message.Substring(3);
+            return tag + message;
+        }
 
         /// <summary>中止正在执行的动作（cancel_action）：返回中止了什么、跑了多久。</summary>
         public Task<string> CancelForTool()
@@ -431,6 +454,7 @@ namespace BlindWhaleFarmer
         private void Finish(string message)
         {
             var tcs = currentTcs;
+            string finishedName = currentName;
             string inventoryNote = null;
             try
             {
@@ -490,13 +514,13 @@ namespace BlindWhaleFarmer
                 currentTcs = null;
                 lastIdleOrActionEndUtc = DateTime.UtcNow;
             }
-            tcs?.TrySetResult(new ActionCompletion(message, inventoryNote));
-            if (waitFollowers.Count > 0)
+            tcs?.TrySetResult(new ActionCompletion(message, inventoryNote, Joined: false));
+            if (joinedFollowers.Count > 0)
             {
-                string merged = message.StartsWith("成功：") ? "成功：（和同时发出的上一个 wait 合并成了一次）" + message.Substring(3) : message;
-                foreach (var f in waitFollowers)
-                    f.TrySetResult(new ActionCompletion(merged, inventoryNote));
-                waitFollowers.Clear();
+                string merged = FormatJoinedResult(finishedName, message);
+                foreach (var f in joinedFollowers)
+                    f.TrySetResult(new ActionCompletion(merged, inventoryNote, Joined: true));
+                joinedFollowers.Clear();
             }
         }
     }
