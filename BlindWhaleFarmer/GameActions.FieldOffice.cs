@@ -57,7 +57,7 @@ namespace BlindWhaleFarmer
             var office = FieldOffice();
             if (office == null || !Game1.player.hasOrWillReceiveMail("islandNorthCaveOpened"))
             {
-                yield return ActionResult.Fail("考察站还没开：要先去姜岛北边（IslandNorth），从洞里把蜗牛教授救出来（洞口要先开），他才会去考察站收化石");
+                yield return ActionResult.Fail("考察站还没开：要先去姜岛北边（IslandNorth）挖掘场旁，用炸弹炸开堵在 (21,47)/(22,47) 的大石头（带炸弹到 IslandNorth 后调用 use_bomb x=21 y=48 或 x=22 y=48，用工具敲没用），再进 IslandNorthCave1 救出蜗牛教授，他才会去考察站收化石");
                 yield break;
             }
             if (action == "status")

@@ -1542,9 +1542,20 @@ namespace BlindWhaleFarmer
                     SpecialOrderStatus.Failed => "（已失败）",
                     _ => ""
                 };
+                string objPart = "";
+                if (order.questState.Value == SpecialOrderStatus.InProgress)
+                {
+                    var parts = order.objectives
+                        .Select(ob => (text: GameActions.FormatOrderObjective(order, ob), ob))
+                        .Where(x => !string.IsNullOrEmpty(x.text))
+                        .Select(x => $"{x.text}（{x.ob.GetCount()}/{x.ob.GetMaxCount()}）")
+                        .ToList();
+                    if (parts.Count > 0)
+                        objPart = "：" + string.Join("；", parts);
+                }
                 bool urgent = order.questState.Value == SpecialOrderStatus.InProgress && order.IsTimedQuest() && order.GetDaysLeft() <= 1;
                 string next = urgent ? "。快到期，先用 special_orders 查剩余目标和投递位置" : "";
-                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{next}");
+                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{objPart}{next}");
             }
         }
 

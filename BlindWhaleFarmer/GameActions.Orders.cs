@@ -83,6 +83,26 @@ namespace BlindWhaleFarmer
             QuestLabels(order.IsTimedQuest() && order.questState.Value == SpecialOrderStatus.InProgress,
                 order.GetDaysLeft(), order.GetData()?.Repeatable);
 
+        internal static string GiftLikeLevelHint(GiftObjective.LikeLevels level) => level switch
+        {
+            GiftObjective.LikeLevels.Loved => "只算对方最爱的礼物，送前用 gift_info 查",
+            GiftObjective.LikeLevels.Liked => "只算对方喜欢或最爱的礼物，送前用 gift_info 查",
+            GiftObjective.LikeLevels.Neutral => "只算对方一般及以上的礼物，送前用 gift_info 查",
+            GiftObjective.LikeLevels.Disliked => "只算对方不喜欢及以上的礼物（讨厌的不算），送前用 gift_info 查",
+            _ => null
+        };
+
+        /// <summary>格式化特别订单的单条目标文字，对带喜好档位要求的送礼目标补上明确说明。</summary>
+        internal static string FormatOrderObjective(SpecialOrder order, OrderObjective obj)
+        {
+            string text = order.Parse(obj.GetDescription() ?? "")?.Trim() ?? "";
+            if (string.IsNullOrEmpty(text))
+                return text;
+            if (obj is GiftObjective gift && GiftLikeLevelHint(gift.minimumLikeLevel.Value) is string note)
+                text += $"（{note}）";
+            return text;
+        }
+
         /// <summary>一个特别订单给 AI 看的说明：名字、委托人的话、目标、期限、报酬。</summary>
         private static string DescribeSpecialOrder(SpecialOrder order, bool progress)
         {
@@ -102,7 +122,7 @@ namespace BlindWhaleFarmer
             foreach (var obj in order.objectives)
             {
                 // 目标文字是 [Pierre_Objective_0_Text] 这样的占位符，要用订单的 Parse 换成本地化文字（任务日志也是这么做的）
-                string text = order.Parse(obj.GetDescription() ?? "")?.Trim();
+                string text = FormatOrderObjective(order, obj);
                 if (string.IsNullOrEmpty(text))
                     continue;
                 string where = obj is DonateObjective d && !string.IsNullOrEmpty(d.dropBox.Value)
@@ -279,7 +299,7 @@ namespace BlindWhaleFarmer
                 {
                     var s0 = doneBox[0];
                     var left = s0.objectives.Where(ob => !ob.IsComplete())
-                        .Select(ob => $"{s0.Parse(ob.GetDescription() ?? "")?.Trim()}（{ob.GetCount()}/{ob.GetMaxCount()}）").ToList();
+                        .Select(ob => $"{FormatOrderObjective(s0, ob)}（{ob.GetCount()}/{ob.GetMaxCount()}）").ToList();
                     yield return ActionResult.Fail($"“{s0.GetName()}”投递箱那一项已经放够了，不用再放"
                         + (left.Count > 0 ? $"；订单还差：{string.Join("；", left)}。用 special_orders 看每个目标怎么算" : ""));
                     yield break;
@@ -292,7 +312,7 @@ namespace BlindWhaleFarmer
             if (order == null)
             {
                 var t0 = targets[0];
-                yield return ActionResult.Fail($"背包里没有“{t0.order.GetName()}”要的东西：{t0.order.Parse(t0.obj.GetDescription() ?? "")}（{t0.obj.GetCount()}/{t0.obj.GetMaxCount()}）");
+                yield return ActionResult.Fail($"背包里没有“{t0.order.GetName()}”要的东西：{FormatOrderObjective(t0.order, t0.obj)}（{t0.obj.GetCount()}/{t0.obj.GetMaxCount()}）");
                 yield break;
             }
             string locName = goal.GetDropboxLocationName();
@@ -347,7 +367,7 @@ namespace BlindWhaleFarmer
             menu.exitThisMenu(); // 关上箱子时游戏确认交付（ConfirmCompleteDonations），交够数订单就完成
             foreach (var s in WaitTicks(20))
                 yield return s;
-            string progress = $"“{order.GetName()}”：{order.Parse(goal.GetDescription() ?? "")}（{goal.GetCount()}/{goal.GetMaxCount()}）";
+            string progress = $"“{order.GetName()}”：{FormatOrderObjective(order, goal)}（{goal.GetCount()}/{goal.GetMaxCount()}）";
             if (put.Count == 0)
             {
                 yield return ActionResult.Fail("投递箱打开了，但没有放进去东西（订单已经收够了？）。" + progress);

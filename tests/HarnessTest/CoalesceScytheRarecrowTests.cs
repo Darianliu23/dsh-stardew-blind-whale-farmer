@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
 
@@ -82,6 +83,198 @@ partial class Program
         Check((bool)tCompletion.GetProperty("Joined").GetValue(rc2)
             && ((string)tCompletion.GetProperty("Message").GetValue(rc2)).Contains("接着等上一次的 rest"),
             "重复 rest 并入等待且 Joined=true");
+
+        // ── 1b. sleep 断连与打断重发防重复睡两次 ──
+        var disconnectTokenField = tMain.GetField("CallerDisconnectToken", flags);
+        var disconnectLocal = (AsyncLocal<CancellationToken>)disconnectTokenField.GetValue(null);
+        Task RunNamedWithToken(string name, Func<IEnumerable<object>> factory, CancellationToken ct)
+        {
+            var prev = disconnectLocal.Value;
+            disconnectLocal.Value = ct;
+            try { return RunNamed(name, factory); }
+            finally { disconnectLocal.Value = prev; }
+        }
+        IEnumerable<object> ThreeTickCoroutine()
+        {
+            yield return null;
+            yield return null;
+            yield return okResult;
+        }
+
+        // 情况 A：单调用方断连 -> 中止正在执行的动作
+        using (var ctsSolo = new CancellationTokenSource())
+        {
+            var sSolo = RunNamedWithToken("sleep", ThreeTickCoroutine, ctsSolo.Token);
+            tick.Invoke(main, new object[] { true });
+            ctsSolo.Cancel();
+            tick.Invoke(main, new object[] { true });
+            await sSolo;
+            string soloMsg = (string)tCompletion.GetProperty("Message").GetValue(sSolo.GetType().GetProperty("Result").GetValue(sSolo));
+            Check(soloMsg.StartsWith("失败：MCP 客户端断开了连接"), "单调用方断连仍中止当前动作：" + soloMsg);
+        }
+
+        // 情况 B：第一个 sleep 断连前第二个 sleep 已并入 -> 第一个断连不误杀动作，第二个正常等到“睡醒了”
+        using (var cts1 = new CancellationTokenSource())
+        using (var cts2 = new CancellationTokenSource())
+        {
+            var s1 = RunNamedWithToken("sleep", ThreeTickCoroutine, cts1.Token);
+            tick.Invoke(main, new object[] { true }); // tick 1
+            var s2 = RunNamedWithToken("sleep", ThreeTickCoroutine, cts2.Token);
+            tick.Invoke(main, new object[] { true }); // s2 joins, tick 2
+            cts1.Cancel();                            // 旧连接迟到断连
+            tick.Invoke(main, new object[] { true }); // 处理断连并推进 tick 3 -> 正常睡醒
+            await Task.WhenAll(s1, s2);
+            object cs1 = s1.GetType().GetProperty("Result").GetValue(s1);
+            object cs2 = s2.GetType().GetProperty("Result").GetValue(s2);
+            string ms1 = (string)tCompletion.GetProperty("Message").GetValue(cs1);
+            string ms2 = (string)tCompletion.GetProperty("Message").GetValue(cs2);
+            Check(ms1.StartsWith("失败：MCP 客户端断开了连接"), "旧连接收到断连结果：" + ms1);
+            Check(ms2.StartsWith("成功：") && ms2.Contains("接着等上一次的 sleep") && ms2.Contains("睡醒了"),
+                "旧连接断连不误杀已并入的新 sleep：" + ms2);
+        }
+
+        // 情况 C：两个调用方都断连 -> 动作中止
+        using (var cts1 = new CancellationTokenSource())
+        using (var cts2 = new CancellationTokenSource())
+        {
+            var s1 = RunNamedWithToken("sleep", ThreeTickCoroutine, cts1.Token);
+            tick.Invoke(main, new object[] { true });
+            var s2 = RunNamedWithToken("sleep", ThreeTickCoroutine, cts2.Token);
+            tick.Invoke(main, new object[] { true });
+            cts1.Cancel();
+            cts2.Cancel();
+            tick.Invoke(main, new object[] { true });
+            await Task.WhenAll(s1, s2);
+            string ms2 = (string)tCompletion.GetProperty("Message").GetValue(s2.GetType().GetProperty("Result").GetValue(s2));
+            Check(ms2.StartsWith("失败：MCP 客户端断开了连接"), "所有调用方都断连时中止动作：" + ms2);
+            Check(!(bool)tMain.GetProperty("IsBusy").GetValue(main), "所有调用方断连后 MainThread 不再繁忙");
+        }
+
+        // 情况 D：夜间过场/已睡完判定（防打断后再次 sleep 连续睡两次）
+        var isNightTrans = tActions.GetMethod("IsNightTransition", flags);
+        var decideSleep = tActions.GetMethod("DecideSleepEntry", flags);
+        var markSleep = tActions.GetMethod("MarkSleepCommitted", flags);
+        var clearOnOther = tActions.GetMethod("ClearUnreportedSleepOnOtherAction", flags);
+        var resetSleep = tActions.GetMethod("ResetSleepTracking", flags);
+        var unreportedField = tActions.GetField("unreportedSleepFromDay", flags);
+
+        Check((bool)isNightTrans.Invoke(null, new object[] { true, false, false, false }), "Game1.newDay 属于夜间过场");
+        Check((bool)isNightTrans.Invoke(null, new object[] { false, true, false, false }), "farmEvent 属于夜间过场");
+        Check((bool)isNightTrans.Invoke(null, new object[] { false, false, true, false }), "ShippingMenu/SaveGameMenu/LevelUpMenu 属于夜间过场");
+        Check((bool)isNightTrans.Invoke(null, new object[] { false, false, false, true }), "在床上黑屏淡出属于夜间过场");
+        Check(!(bool)isNightTrans.Invoke(null, new object[] { false, false, false, false }), "白天正常状态不属于夜间过场");
+
+        string Decide(bool ready, bool night, uint day, uint? prev) =>
+            decideSleep.Invoke(null, new object[] { ready, night, day, prev }).ToString();
+
+        Check(Decide(false, false, 5, null) == "Normal", "普通白天/晚上首次 sleep 走正常流程");
+        Check(Decide(true, false, 5, 5u) == "WaitCoopReady", "联机 ReadyCheckDialog 期间继续等待");
+        Check(Decide(false, true, 5, 5u) == "WaitNightTransition", "夜间黑屏过场中跳过上床直接等天亮");
+        Check(Decide(false, true, 6, 5u) == "WaitNightTransition", "跨天后结算界面仍在时优先等夜间过场结束");
+        Check(Decide(false, false, 6, 5u) == "AlreadySleptAfterInterrupt", "被打断的 sleep 已睡到第二天早上时不再重复睡");
+        Check(Decide(false, false, 5, 5u) == "Normal", "同一天内未跨天仍可正常重试 sleep");
+
+        resetSleep.Invoke(null, null);
+        markSleep.Invoke(null, new object[] { 5u });
+        Check((uint?)unreportedField.GetValue(null) == 5u, "记录已触发上床的起始天数");
+        markSleep.Invoke(null, new object[] { 6u });
+        Check((uint?)unreportedField.GetValue(null) == 5u, "未汇报前不覆盖最初的起始天数");
+        clearOnOther.Invoke(null, new object[] { "sleep", false, false });
+        Check((uint?)unreportedField.GetValue(null) == 5u, "sleep 自身不清空未汇报记录");
+        clearOnOther.Invoke(null, new object[] { "choose_profession", true, false });
+        Check((uint?)unreportedField.GetValue(null) == 5u, "夜间过场中的动作不清空未汇报记录");
+        clearOnOther.Invoke(null, new object[] { "water_crops", false, false });
+        Check(unreportedField.GetValue(null) == null, "新的一天执行其他正常动作后清空未汇报记录");
+        resetSleep.Invoke(null, null);
+
+        // 情况 E：结果送达确认（主调用断开且无人并入 / 写回失败时保留标记，重发 sleep 命中 AlreadySleptAfterInterrupt）
+        var scheduleClear = tActions.GetMethod("ScheduleUnreportedSleepClear", flags);
+        var deliveryRegField = tMain.GetField("CallerDeliveryRegistrar", flags);
+        var deliveryRegLocal = (AsyncLocal<Action<Action>>)deliveryRegField.GetValue(null);
+        Task RunNamedWithContext(string name, Func<IEnumerable<object>> factory, CancellationToken ct, Action<Action> registrar)
+        {
+            var prevCt = disconnectLocal.Value;
+            var prevReg = deliveryRegLocal.Value;
+            disconnectLocal.Value = ct;
+            deliveryRegLocal.Value = registrar;
+            try { return RunNamed(name, factory); }
+            finally
+            {
+                disconnectLocal.Value = prevCt;
+                deliveryRegLocal.Value = prevReg;
+            }
+        }
+        IEnumerable<object> SleepWakeCoroutine(uint fromDay)
+        {
+            markSleep.Invoke(null, new object[] { fromDay });
+            yield return null;
+            scheduleClear.Invoke(null, null);
+            yield return okResult;
+        }
+
+        // E1：主调用断开（token 已取消）、无人并入、动作完成 -> 标记保留；之后重发 sleep -> DecideSleepEntry 返回 AlreadySleptAfterInterrupt
+        resetSleep.Invoke(null, null);
+        using (var ctsLost = new CancellationTokenSource())
+        {
+            var tLost = RunNamedWithContext("sleep", () => SleepWakeCoroutine(5u), ctsLost.Token, null);
+            tick.Invoke(main, new object[] { true }); // 启动并 MarkSleepCommitted(5)
+            // 模拟在动作完成瞬间主调用已断连（尚无 follower）
+            ctsLost.Cancel();
+            tick.Invoke(main, new object[] { true }); // Finish
+            await tLost;
+            Check((uint?)unreportedField.GetValue(null) == 5u, "主调用断开且无人并入时，sleep 完成后保留 unreportedSleepFromDay");
+            Check(Decide(false, false, 6, (uint?)unreportedField.GetValue(null)) == "AlreadySleptAfterInterrupt",
+                "标记保留后次日重发 sleep 命中 AlreadySleptAfterInterrupt");
+        }
+
+        // E2：模拟 SSE 在 keep-alive 前断开（动作跑完但写回对端失败，不触发 ack）-> 标记保留；重发 sleep 并成功送达 -> 标记清空
+        resetSleep.Invoke(null, null);
+        {
+            var lostAcks = new List<Action>();
+            var tSseLost = RunNamedWithContext("sleep", () => SleepWakeCoroutine(5u), CancellationToken.None, ack => lostAcks.Add(ack));
+            tick.Invoke(main, new object[] { true });
+            tick.Invoke(main, new object[] { true }); // Finish -> 注册 ack 但未调用（模拟 Send 抛异常）
+            await tSseLost;
+            Check(lostAcks.Count == 1, "传输层收到待确认的清除回调");
+            Check((uint?)unreportedField.GetValue(null) == 5u, "SSE 写回失败未确认送达时保留 unreportedSleepFromDay");
+            Check(Decide(false, false, 6, (uint?)unreportedField.GetValue(null)) == "AlreadySleptAfterInterrupt",
+                "SSE 写回失败后次日重发 sleep 命中 AlreadySleptAfterInterrupt");
+
+            // 模拟次日重发 sleep 走 AlreadySleptAfterInterrupt 分支并成功写回对端
+            var retryAcks = new List<Action>();
+            IEnumerable<object> AlreadySleptCoroutine()
+            {
+                Check(Decide(false, false, 6, (uint?)unreportedField.GetValue(null)) == "AlreadySleptAfterInterrupt",
+                    "重发 sleep 进入 AlreadySleptAfterInterrupt");
+                scheduleClear.Invoke(null, null);
+                yield return tActionResult.GetMethod("Success").Invoke(null, new object[] { "上一次被打断的 sleep 已经睡完并进入新的一天，本次未重复睡觉" });
+            }
+            var tRetry = RunNamedWithContext("sleep", AlreadySleptCoroutine, CancellationToken.None, ack => retryAcks.Add(ack));
+            tick.Invoke(main, new object[] { true });
+            await tRetry;
+            Check((uint?)unreportedField.GetValue(null) == 5u, "重发 sleep 送达确认前标记尚未清");
+            foreach (var ack in retryAcks) ack();
+            Check(unreportedField.GetValue(null) == null, "重发 sleep 真正送达后清空 unreportedSleepFromDay");
+        }
+
+        // E3：主调用断开，但有 follower 并入且成功送达 -> 标记清空
+        resetSleep.Invoke(null, null);
+        using (var ctsPrimary = new CancellationTokenSource())
+        using (var ctsFollower = new CancellationTokenSource())
+        {
+            var primaryAcks = new List<Action>();
+            var followerAcks = new List<Action>();
+            var tP = RunNamedWithContext("sleep", () => SleepWakeCoroutine(5u), ctsPrimary.Token, ack => primaryAcks.Add(ack));
+            tick.Invoke(main, new object[] { true });
+            var tF = RunNamedWithContext("sleep", () => SleepWakeCoroutine(5u), ctsFollower.Token, ack => followerAcks.Add(ack));
+            ctsPrimary.Cancel();
+            tick.Invoke(main, new object[] { true }); // tF 并入、tP 断连、动作完成
+            await Task.WhenAll(tP, tF);
+            Check(primaryAcks.Count == 0 && followerAcks.Count == 1, "仅向在线 follower 注册送达回调");
+            foreach (var ack in followerAcks) ack();
+            Check(unreportedField.GetValue(null) == null, "follower 收到结果后清空 unreportedSleepFromDay");
+        }
+        resetSleep.Invoke(null, null);
 
         // ── 2. 铱镰刀成片收获规划 ──
         var offsets = (Point[][])tActions.GetField("IridiumScytheOffsets", flags).GetValue(null);

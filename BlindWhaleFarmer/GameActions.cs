@@ -990,10 +990,16 @@ namespace BlindWhaleFarmer
             name = name.Trim();
             if (IsAiHomeAlias(name))
                 return name.Trim() == "回家" ? ResolveSleepHome().house : ResolveAiHome().house;
-            // 秘密森林的内部名是 Woods，AI 常写 SecretWoods
-            if (name.Replace(" ", "").Replace("_", "") is var compact
-                && (compact.Equals("SecretWoods", StringComparison.OrdinalIgnoreCase) || compact.Equals("SecretForest", StringComparison.OrdinalIgnoreCase) || compact is "秘密森林" or "秘密树林"))
+            // 秘密森林、蜗牛教授的洞、女巫沼泽等常见中英文别名
+            string compact = name.Replace(" ", "").Replace("_", "");
+            if (compact.Equals("SecretWoods", StringComparison.OrdinalIgnoreCase) || compact.Equals("SecretForest", StringComparison.OrdinalIgnoreCase) || compact is "秘密森林" or "秘密树林")
                 name = "Woods";
+            else if (compact is "蜗牛教授的洞" or "蜗牛教授洞" or "教授蜗牛的洞" or "蜗牛洞")
+                name = "IslandNorthCave1";
+            else if (compact is "女巫沼泽" or "女巫的沼泽")
+                name = "WitchSwamp";
+            else if (compact is "女巫小屋" or "女巫的小屋")
+                name = "WitchHut";
             var loc = Game1.getLocationFromName(name);
             if (loc != null)
                 return loc;
@@ -1296,6 +1302,17 @@ namespace BlindWhaleFarmer
                 {
                     if (Exits.BugLandBlockedReason(targetName, Player.mailReceived.Contains("krobusUnseal"), Player.hasQuest("28"), Player.hasRustyKey) is string sealReason)
                         o.Fail(sealReason);
+                    else if (Game1.getLocationFromName("IslandNorth") is StardewValley.Locations.IslandNorth inorth
+                        && Exits.IslandNorthCaveBlockedReason(targetName, inorth.caveOpened.Value, Exits.BoatRepaired,
+                            Game1.MasterPlayer?.hasOrWillReceiveMail("Island_FirstParrot") ?? false, inorth.bridgeFixed.Value) is string caveReason)
+                        o.Fail(caveReason);
+                    else if (Exits.WitchSwampBlockedReason(targetName,
+                            (Game1.getLocationFromName("Railroad") is StardewValley.Locations.Railroad rr && rr.witchStatueGone.Value)
+                                || (Game1.MasterPlayer?.mailReceived.Contains("witchStatueGone") ?? false)
+                                || Player.mailReceived.Contains("witchStatueGone"),
+                            Player.hasDarkTalisman,
+                            Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mt && Pathfinder.IsMountainRailroadBlocked(mt)) is string witchReason)
+                        o.Fail(witchReason);
                     else
                         o.Fail(blockedWhy != null
                             ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
@@ -4164,6 +4181,9 @@ namespace BlindWhaleFarmer
             var fruitPickupNotes = new List<string>();
             string err = null;
             var o = new Outcome();
+            var harvestTimer = System.Diagnostics.Stopwatch.StartNew();
+            const double SoftTimeBudgetSec = 240;
+            bool timeLimited = false;
 
             // 背包有铱镰刀（ItemId "66"）时：先按“一次覆盖最多成熟作物/耕地野菜”的站位成片挥镰刀。
             // 原版源码核对：HoeDirt.performToolAction 对铱镰刀不论收获方式都会收成熟作物（Crop.harvest 返回 false 时不毁坏会再生的作物）
@@ -4182,6 +4202,11 @@ namespace BlindWhaleFarmer
 
                 while (cropsDone + wildPicked < limit && !Blocked(out _))
                 {
+                    if (harvestTimer.Elapsed.TotalSeconds >= SoftTimeBudgetSec)
+                    {
+                        timeLimited = true;
+                        break;
+                    }
                     if (Player.isInventoryFull())
                     {
                         err = "背包满了";
@@ -4288,7 +4313,8 @@ namespace BlindWhaleFarmer
 
                 if (anyScytheHit && !Blocked(out _))
                 {
-                    foreach (var s in CollectDebris(new Rectangle(minX - 4, minY - 4, maxX - minX + 9, maxY - minY + 9), fruitPickupNotes, 45))
+                    foreach (var s in CollectDebris(new Rectangle(minX - 4, minY - 4, maxX - minX + 9, maxY - minY + 9), fruitPickupNotes, 45,
+                        maxRounds: Math.Max(40, cropsDone * 2 + 20), deadline: harvestTimer, maxSeconds: 275))
                         yield return s;
                 }
             }
@@ -4297,8 +4323,13 @@ namespace BlindWhaleFarmer
             remainingList.AddRange(remainingCrops);
             remainingList.AddRange(remainingWild);
             int remainingBudget = Math.Max(0, limit - cropsDone - wildPicked);
-            foreach (var p in err == "背包满了" || Blocked(out _) ? Enumerable.Empty<Point>() : Util.NearestOrder(Player.TilePoint, remainingList).Take(remainingBudget))
+            foreach (var p in err == "背包满了" || timeLimited || Blocked(out _) ? Enumerable.Empty<Point>() : Util.NearestOrder(Player.TilePoint, remainingList).Take(remainingBudget))
             {
+                if (harvestTimer.Elapsed.TotalSeconds >= SoftTimeBudgetSec)
+                {
+                    timeLimited = true;
+                    break;
+                }
                 if (Player.isInventoryFull())
                 {
                     err = "背包满了";
@@ -4443,6 +4474,16 @@ namespace BlindWhaleFarmer
             if (totalDone > 0)
                 msg += "。" + AfterGatherNote();
             var extraNotes = fruitPickupNotes.Distinct().ToList();
+            int stillReady = loc.terrainFeatures.Pairs.Count(p => p.Value is HoeDirt hd && hd.crop != null && hd.readyForHarvest());
+            if (stillReady > 0)
+            {
+                if (timeLimited)
+                    extraNotes.Add($"已接近本次时限，地上还剩 {stillReady} 株成熟作物未收，请再调一次 harvest_crops 继续");
+                else if (cropsDone + wildPicked >= limit)
+                    extraNotes.Add($"已达单次上限（{limit} 株），地上还剩 {stillReady} 株成熟作物未收，请再调一次 harvest_crops 继续");
+                else if (err != "背包满了")
+                    extraNotes.Add($"地上还剩 {stillReady} 株成熟作物未收");
+            }
             if (err != null && !extraNotes.Any(n => n.Contains(err)))
                 extraNotes.Add(err);
             string tail = extraNotes.Count > 0 ? "；" + string.Join("；", extraNotes) : "";
@@ -4473,7 +4514,8 @@ namespace BlindWhaleFarmer
         /// 把 area 里的掉落物捡起来：游戏只在掉落物落地停稳后、玩家在磁吸半径（默认 2 格）内时才吸过来，
         /// 所以走到每个掉落物旁边等它被吸走。背包放不下的不去追，记进 notes。
         /// </summary>
-        private IEnumerable<object> CollectDebris(Rectangle area, List<string> notes, int settleTicks = 45)
+        private IEnumerable<object> CollectDebris(Rectangle area, List<string> notes, int settleTicks = 45,
+            int? maxRounds = null, System.Diagnostics.Stopwatch deadline = null, double maxSeconds = 0)
         {
             // 先等最后一下敲出来的东西落地
             foreach (var s in WaitTicks(settleTicks))
@@ -4481,10 +4523,18 @@ namespace BlindWhaleFarmer
             var loc = Loc;
             var skip = new HashSet<Debris>();
             var o = new Outcome();
-            for (int round = 0; round < 40; round++)
+            int initialCount = loc.debris.Count(d => IsPickupDebris(d) && area.Contains(DebrisTile(d)));
+            int rounds = maxRounds ?? Math.Max(40, initialCount + 20);
+            bool timedOut = false;
+            for (int round = 0; round < rounds; round++)
             {
                 if (Loc != loc || Blocked(out _))
                     break;
+                if (deadline != null && maxSeconds > 0 && deadline.Elapsed.TotalSeconds >= maxSeconds)
+                {
+                    timedOut = true;
+                    break;
+                }
                 var pending = loc.debris.Where(d => IsPickupDebris(d) && !skip.Contains(d) && area.Contains(DebrisTile(d))).ToList();
                 var full = pending.Where(d => !CanAccept(d)).ToList();
                 if (full.Count > 0)
@@ -4521,6 +4571,13 @@ namespace BlindWhaleFarmer
             var stranded = skip.Where(d => loc.debris.Contains(d) && CanAccept(d)).Select(DebrisName).Distinct().ToList();
             if (stranded.Count > 0)
                 notes.Add($"{string.Join("、", stranded)} 走不过去，没捡到");
+            var uncollected = loc.debris.Where(d => IsPickupDebris(d) && !skip.Contains(d) && CanAccept(d) && area.Contains(DebrisTile(d))).ToList();
+            if (uncollected.Count > 0)
+            {
+                var pt = DebrisTile(uncollected[0]);
+                string names = string.Join("、", uncollected.Select(DebrisName).Distinct().Take(4));
+                notes.Add($"地上还剩 {uncollected.Count} 处掉落物未捡完（{names}，如 ({pt.X},{pt.Y})）{(timedOut ? "，已接近本次时限，可再调一次继续" : "，走过去或再调一次即可捡起")}");
+            }
         }
 
         /// <summary>不给坐标时清自己周围（左右上下各 radius 格）；坐标只给了一半算参数错误。</summary>
@@ -6561,10 +6618,117 @@ namespace BlindWhaleFarmer
 
         // ───────────────────────── 时间 ─────────────────────────
 
+        /// <summary>记录已触发上床/夜里过场但还没向 AI 汇报“睡醒了”的那一天（防 sleep 中途被打断后重发导致连续睡两次）。</summary>
+        private static readonly object sleepTrackLock = new();
+        private static uint? unreportedSleepFromDay;
+        private static uint? pendingSleepClearForDay;
+
+        internal enum SleepEntryDecision
+        {
+            Normal,
+            WaitCoopReady,
+            WaitNightTransition,
+            AlreadySleptAfterInterrupt
+        }
+
+        internal static bool IsNightTransition(bool newDay, bool hasFarmEvent, bool isNightMenu, bool inBedAndFading) =>
+            newDay || hasFarmEvent || isNightMenu || inBedAndFading;
+
+        internal static bool IsNightTransitionActive() =>
+            IsNightTransition(
+                Game1.newDay,
+                Game1.farmEvent != null,
+                Game1.activeClickableMenu is ShippingMenu or SaveGameMenu or LevelUpMenu,
+                Player != null && Player.isInBed.Value && Game1.fadeToBlack);
+
+        internal static SleepEntryDecision DecideSleepEntry(bool readyCheckSleep, bool nightTransition, uint currentDay, uint? unreportedFromDay)
+        {
+            if (nightTransition)
+                return SleepEntryDecision.WaitNightTransition;
+            if (readyCheckSleep)
+                return SleepEntryDecision.WaitCoopReady;
+            if (unreportedFromDay is uint prev && currentDay > prev)
+                return SleepEntryDecision.AlreadySleptAfterInterrupt;
+            return SleepEntryDecision.Normal;
+        }
+
+        internal static void MarkSleepCommitted(uint day)
+        {
+            lock (sleepTrackLock)
+                unreportedSleepFromDay ??= day;
+        }
+
+        internal static void ClearUnreportedSleep()
+        {
+            lock (sleepTrackLock)
+            {
+                unreportedSleepFromDay = null;
+                pendingSleepClearForDay = null;
+            }
+        }
+
+        public static void ResetSleepTracking() => ClearUnreportedSleep();
+
+        internal static void ScheduleUnreportedSleepClear()
+        {
+            lock (sleepTrackLock)
+            {
+                if (unreportedSleepFromDay is uint day)
+                    pendingSleepClearForDay = day;
+            }
+        }
+
+        internal static Action TakePendingSleepClear()
+        {
+            uint? day;
+            lock (sleepTrackLock)
+            {
+                day = pendingSleepClearForDay;
+                pendingSleepClearForDay = null;
+            }
+            return day is uint d ? () => ClearUnreportedSleepIfDay(d) : null;
+        }
+
+        internal static void ClearUnreportedSleepIfDay(uint day)
+        {
+            lock (sleepTrackLock)
+            {
+                if (unreportedSleepFromDay == day)
+                    unreportedSleepFromDay = null;
+            }
+        }
+
+        internal static void ClearUnreportedSleepOnOtherAction(string actionName, bool nightTransition, bool readyCheckSleep)
+        {
+            if (actionName != "sleep" && !nightTransition && !readyCheckSleep)
+                ClearUnreportedSleep();
+        }
+
+        internal static void OnActionStarted(string actionName)
+        {
+            if (unreportedSleepFromDay == null || !Context.IsWorldReady)
+                return;
+            ClearUnreportedSleepOnOtherAction(
+                actionName,
+                IsNightTransitionActive(),
+                Game1.activeClickableMenu is ReadyCheckDialog { checkName: "sleep" });
+        }
+
         public IEnumerable<object> Sleep(bool force = false, string with = null, string location = null)
         {
             var o = new Outcome();
-            if (!force && Game1.timeOfDay < 1800 && Game1.activeClickableMenu is not ReadyCheckDialog { checkName: "sleep" })
+            bool readyCheckSleep = Game1.activeClickableMenu is ReadyCheckDialog { checkName: "sleep" };
+            bool nightTransition = IsNightTransitionActive();
+            var entry = DecideSleepEntry(readyCheckSleep, nightTransition, Game1.stats.DaysPlayed, unreportedSleepFromDay);
+            if (entry == SleepEntryDecision.AlreadySleptAfterInterrupt)
+            {
+                ScheduleUnreportedSleepClear();
+                yield return ActionResult.Success(
+                    $"上一次被打断的 sleep 已经睡完并进入新的一天（当前 {Util.Stamp()}），本次未重复睡觉"
+                    + (Game1.eventUp ? "，有剧情事件在播放（用 skip_event 跳过，或者 wait 看完）" : "，可以开始新的一天"));
+                yield break;
+            }
+            if (entry == SleepEntryDecision.Normal && !force && Game1.timeOfDay < 1800)
             {
                 int tod = Game1.timeOfDay;
                 yield return ActionResult.Fail($"现在才 {tod / 100}:{tod % 100:00}，一天还长，别浇完水就睡。先想想还有什么没做：矿洞/火山打怪挖矿（explore_mine）、钓鱼、采集野菜、给机器放料收货（果酱、奶酪、蛋黄酱、啤酒）、照顾动物、和村民聊天送礼、清理农场、存钱买东西。天黑（18:00 以后）再睡；确实今天没事可做，sleep force=true");
@@ -6572,8 +6736,9 @@ namespace BlindWhaleFarmer
             }
             string homeNote = null;
             string WithHomeNote(string text) => homeNote == null ? text : homeNote + "。\n" + text;
-            // 联机时已经躺下在等别人的话，接着等就行
-            if (Game1.activeClickableMenu is not ReadyCheckDialog { checkName: "sleep" })
+            uint day = unreportedSleepFromDay ?? Game1.stats.DaysPlayed;
+            // 联机已经躺下等别人、或者单人/联机已经在夜间结算/过场里：别再重新上床，接着等到天亮
+            if (entry == SleepEntryDecision.Normal)
             {
                 var home = ResolveSleepTarget(with, location);
                 if (home.error != null)
@@ -6585,13 +6750,14 @@ namespace BlindWhaleFarmer
                 foreach (var s in StoreLootHere(storedLootNotes))
                     yield return s;
                 homeNote = home.note;
+                day = Game1.stats.DaysPlayed;
                 foreach (var s in GetIntoBed(o, home.house, home.configured))
                     yield return s;
                 if (home.configured)
                 {
                     if (o.Ok)
                         homeNote = (homeNote != null ? homeNote + "；" : "") + $"已在 {home.house.NameOrUniqueName} 按原版流程上床，床还有效时明天会在这栋房子醒来";
-                    else if (!home.explicitTarget && Game1.activeClickableMenu == null && !Game1.eventUp && !Game1.fadeToBlack && !Game1.isWarping)
+                    else if (!home.explicitTarget && Game1.activeClickableMenu == null && !Game1.eventUp && !Game1.fadeToBlack && !Game1.isWarping && !Game1.newDay)
                     {
                         homeNote = $"设置的家 {home.house.NameOrUniqueName} 没能上床（{o.Message}），改回游戏登记的家";
                         foreach (var s in GetIntoBed(o, Utility.getHomeOfFarmer(Player), configured: false))
@@ -6603,12 +6769,18 @@ namespace BlindWhaleFarmer
                     yield return ActionResult.Fail(WithHomeNote(o.Message));
                     yield break;
                 }
+                MarkSleepCommitted(day);
+            }
+            else
+            {
+                MarkSleepCommitted(day);
             }
 
             // 等到第二天真正开始再返回：以前一睡下就返回，下一个动作常常撞上还没自动确认的出货结算界面
             // （AutoConfirmNightMenus 要 4 秒才点 OK），白白失败一次。最多等 3 分钟（存档慢的时候）；
             // 联机时还要等其他玩家上床，等到快到工具的时间上限为止。
-            uint day = Game1.stats.DaysPlayed;
+            bool waitNightTransition = entry == SleepEntryDecision.WaitNightTransition;
+            bool wokeUp = false;
             int maxSeconds = Context.IsMultiplayer ? 400 : 180;
             for (int i = 0; i < maxSeconds * 60; i++)
             {
@@ -6636,13 +6808,22 @@ namespace BlindWhaleFarmer
                 }
                 // 夜里的农场事件（修船、陨石、仙子、女巫、建筑完工……）在新的一天开始前播，那时 eventUp 也开着、时钟还停在 24:00，
                 // 不能当成“早上的剧情”提前返回：以前会回“睡醒了，00:00”，状态还提示“必须马上 sleep”
-                if (Game1.stats.DaysPlayed != day && !Game1.newDay && !Game1.fadeToBlack && Context.IsWorldReady && Game1.farmEvent == null)
+                if ((waitNightTransition || Game1.stats.DaysPlayed != day) && !Game1.newDay && !Game1.fadeToBlack && Context.IsWorldReady && Game1.farmEvent == null)
                 {
                     // 早上的剧情事件交给 AI 处理
                     if (Game1.eventUp || (Game1.activeClickableMenu == null && Player.CanMove))
+                    {
+                        wokeUp = true;
                         break;
+                    }
                 }
                 yield return null;
+            }
+            if (wokeUp)
+            {
+                ScheduleUnreportedSleepClear();
+                yield return ActionResult.Success(WithHomeNote($"睡醒了，{Util.Stamp()}" + (Game1.eventUp ? "，有剧情事件在播放（用 skip_event 跳过，或者 wait 看完）" : "，可以开始新的一天")));
+                yield break;
             }
             if (Game1.activeClickableMenu is ReadyCheckDialog waiting)
             {
@@ -6655,6 +6836,8 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success(WithHomeNote("睡下了，但还有界面要处理：\n" + observer.DescribeMenu()));
                 yield break;
             }
+            if (Game1.stats.DaysPlayed != day)
+                ScheduleUnreportedSleepClear();
             yield return ActionResult.Success(WithHomeNote(Game1.stats.DaysPlayed == day
                 ? "上床睡觉了，正在进入新的一天（结算界面会自动确认）"
                 : $"睡醒了，{Util.Stamp()}" + (Game1.eventUp ? "，有剧情事件在播放（用 skip_event 跳过，或者 wait 看完）" : "，可以开始新的一天")));
@@ -6711,14 +6894,19 @@ namespace BlindWhaleFarmer
                 Player.hasMoved = true;
                 house.performTouchAction("Sleep", Player.Tile);
             }
+            uint dayBeforeConfirm = Game1.stats.DaysPlayed;
             if (Game1.activeClickableMenu is DialogueBox { isQuestion: true } db && house.lastQuestionKey == "Sleep")
             {
                 int yes = Array.FindIndex(db.responses, r => r.responseKey == "Yes");
                 if (yes < 0)
                     yes = 0;
                 foreach (var s in Dialogue(yes))
+                {
+                    if (Game1.newDay || Game1.fadeToBlack || Game1.activeClickableMenu is ReadyCheckDialog { checkName: "sleep" })
+                        MarkSleepCommitted(dayBeforeConfirm);
                     if (s is not ActionResult)
                         yield return s;
+                }
             }
             else if (!touchBed && Game1.activeClickableMenu == null && house is FarmHouse fh)
             {
@@ -6737,6 +6925,7 @@ namespace BlindWhaleFarmer
                 o.Fail("没能睡下");
                 yield break;
             }
+            MarkSleepCommitted(dayBeforeConfirm);
             o.Succeed();
         }
 

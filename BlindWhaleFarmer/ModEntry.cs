@@ -123,6 +123,7 @@ namespace BlindWhaleFarmer
                 Observer.ResetScreenHistory();
                 GameActions.ResetSocialState();
                 GameActions.ResetMailTracking();
+                GameActions.ResetSleepTracking();
                 Actions.LoadFields(null);
                 Agent.Stop("回到了标题画面");
             };
@@ -245,6 +246,7 @@ namespace BlindWhaleFarmer
             Observer.ResetScreenHistory();
             GameActions.ResetSocialState();
             GameActions.ResetMailTracking();
+            GameActions.ResetSleepTracking();
             GameActions.RecordMailboxSnapshot(isNewDay: false);
             GameActions.RecordOpenQuests();
             var data = Helper.Data.ReadJsonFile<SaveData>(NotesFile) ?? new SaveData();

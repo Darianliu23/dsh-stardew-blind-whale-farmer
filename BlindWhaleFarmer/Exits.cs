@@ -230,6 +230,37 @@ namespace BlindWhaleFarmer
             return "下水道去虫穴（BugLand）的路被科罗布斯封住了：接到暗黑护身符任务后去 Sewer 找科罗布斯说话（第一次是打招呼，要再说一次）";
         }
 
+        /// <summary>目标为蜗牛教授的洞（IslandNorthCave1）且洞口大石头还没炸开时，给出石头的坐标和炸弹用法；否则返回 null。</summary>
+        internal static string IslandNorthCaveBlockedReason(string targetName, bool caveOpened, bool boatRepaired, bool firstParrot, bool bridgeFixed)
+        {
+            if (!string.Equals(targetName, "IslandNorthCave1", StringComparison.OrdinalIgnoreCase) || caveOpened)
+                return null;
+            if (!boatRepaired)
+                return "蜗牛教授的洞（IslandNorthCave1）在姜岛北边，要先修好威利的船（repair_boat）才能去姜岛";
+            if (!firstParrot)
+                return "蜗牛教授的洞（IslandNorthCave1）在姜岛北边（IslandNorth），需先喂东丛林小屋（IslandHut）的第一只鹦鹉（1 颗金核桃）才能去岛北";
+            if (!bridgeFixed)
+                return "蜗牛教授的洞（IslandNorthCave1）在姜岛北边（IslandNorth）挖掘场旁：需先喂鹦鹉修好通往挖掘场的桥（feed_parrot which=Bridge，10 颗金核桃），再带炸弹到 IslandNorth 用 use_bomb x=21 y=48（或 x=22 y=48）炸开堵在 (21,47)/(22,47) 的洞口大石头（用工具敲没用）";
+            return "蜗牛教授的洞（IslandNorthCave1）洞口被大石头堵着，在 IslandNorth 的 (21,47) 和 (22,47) 两格（用工具敲没用）。带炸弹（樱桃炸弹/炸弹/超级炸弹）到 IslandNorth 后调用 use_bomb x=21 y=48（或 x=22 y=48，站得住且爆炸范围能盖到石头）炸开，之后就能 travel_to IslandNorthCave1 进洞救出蜗牛教授";
+        }
+
+        /// <summary>目标为女巫沼泽相关地图（WitchSwamp/WitchWarpCave/WitchHut）且铁路山体滑坡或女巫雕像未解除时，给出原因和下一步；否则返回 null。</summary>
+        internal static string WitchSwampBlockedReason(string targetName, bool witchStatueGone, bool hasDarkTalisman, bool railroadBlocked, Point? statueTile = null)
+        {
+            if (targetName == null || !(targetName.Equals("WitchSwamp", StringComparison.OrdinalIgnoreCase)
+                || targetName.Equals("WitchWarpCave", StringComparison.OrdinalIgnoreCase)
+                || targetName.Equals("WitchHut", StringComparison.OrdinalIgnoreCase)))
+                return null;
+            if (railroadBlocked)
+                return $"去女巫沼泽（{targetName}）要先经过铁路（Railroad），但通往铁路的山体滑坡还没清开（第一年夏季 3 日地震后才会开放）";
+            if (witchStatueGone)
+                return null;
+            var p = statueTile ?? new Point(54, 35);
+            if (hasDarkTalisman)
+                return $"去女巫沼泽（{targetName}）的洞口被铁路的女巫雕像封住了：你已经有暗黑护身符，先 travel_to Railroad，再对 ({p.X},{p.Y}) 用 interact x={p.X} y={p.Y} 解除雕像封印，之后就能直接 travel_to WitchSwamp";
+            return $"去女巫沼泽（{targetName}）的洞口被铁路 Railroad ({p.X},{p.Y}) 的女巫雕像封住了，需要先拿到暗黑护身符（完成社区中心或 Joja 后去铁路触发法师任务，到下水道找科罗布斯开突变虫穴 BugLand 拿暗黑护身符），再带护身符去 Railroad ({p.X},{p.Y}) 用 interact 解除封印";
+        }
+
         private static List<Exit> GetTileExits(GameLocation loc)
         {
             string key = loc.NameOrUniqueName;
@@ -464,7 +495,20 @@ namespace BlindWhaleFarmer
         private static long ComputeDoorMask(GameLocation loc, string key)
         {
             if (loc.isOutdoors.Value)
-                return 0;
+            {
+                // 户外地图的动态通行变化（女巫雕像解除、姜岛北桥/洞口、沙滩东桥）：纳入缓存键，避免当天解锁后仍命中旧的连通分量缓存
+                return loc switch
+                {
+                    StardewValley.Locations.Railroad rr =>
+                        ((rr.witchStatueGone.Value || Game1.MasterPlayer?.mailReceived.Contains("witchStatueGone") == true) ? 1L : 0L)
+                        | (rr.getTileIndexAt(54, 35, "Buildings", "untitled tile sheet") != 287 ? 2L : 0L),
+                    StardewValley.Locations.IslandNorth inorth =>
+                        (inorth.bridgeFixed.Value ? 1L : 0L) | (inorth.caveOpened.Value ? 2L : 0L),
+                    StardewValley.Locations.Beach beach =>
+                        beach.bridgeFixed.Value ? 1L : 0L,
+                    _ => 0
+                };
+            }
             if (!DoorActionCache.TryGetValue(key, out var doors))
             {
                 doors = new List<string[]>();

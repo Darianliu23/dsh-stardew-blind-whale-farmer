@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using StardewModdingAPI;
 using StardewValley;
@@ -222,7 +223,20 @@ namespace BlindWhaleFarmer
             return tcs.Task;
         }
 
+        /// <summary>当前异步调用链路（如 MCP SSE 请求）的断连令牌：有其他同名调用并入等待时，单个调用方断连不会误杀正在跑的动作。</summary>
+        internal static readonly AsyncLocal<CancellationToken> CallerDisconnectToken = new();
+
+        /// <summary>
+        /// 可选的“结果送达确认”注册器：由外部传输层（如 MCP HTTP/SSE）注入。
+        /// 未注入时，动作结束且仍有未断连调用方即视为已送达；注入后，等任意一个在线调用方把响应写回对端后再触发回调。
+        /// </summary>
+        internal static readonly AsyncLocal<Action<Action>> CallerDeliveryRegistrar = new();
+
         private bool currentInterruptOnChat;
+        private bool primaryDisconnected;
+        private CancellationToken primaryDisconnectToken;
+        private Action<Action> primaryDeliveryRegistrar;
+        private CancellationTokenRegistration primaryDisconnectReg;
         /// <summary>动作还没开始跑就在等过场（游戏冻结操作）的帧数；开始跑以后为 -1。</summary>
         private int currentFreezeWait;
         /// <summary>途中冒出剧情就停下（开始时就在剧情里的不算）；连续看到剧情的帧数，防抖用。</summary>
@@ -238,6 +252,8 @@ namespace BlindWhaleFarmer
             bool interruptOnDamage = false, string name = null, bool interruptOnChat = false, bool stopOnScene = false,
             bool trackInventory = true, Action afterAction = null)
         {
+            var disconnectToken = CallerDisconnectToken.Value;
+            var deliveryRegistrar = CallerDeliveryRegistrar.Value;
             var tcs = new TaskCompletionSource<ActionCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Enqueue(() =>
             {
@@ -248,7 +264,10 @@ namespace BlindWhaleFarmer
                 // 同名可合并动作（wait 并行调用，或 sleep/rest 被上层打断后重发）：不报“还在执行”，并进正在跑的那个，一起拿最终结果
                 if (IsBusy && CanJoinRunningAction(currentName, name))
                 {
-                    joinedFollowers.Add(tcs);
+                    CancellationTokenRegistration reg = default;
+                    if (disconnectToken.CanBeCanceled)
+                        reg = disconnectToken.Register(() => OnFollowerDisconnected(tcs));
+                    joinedFollowers.Add((tcs, reg, disconnectToken, deliveryRegistrar));
                     return;
                 }
                 if (IsBusy)
@@ -274,9 +293,46 @@ namespace BlindWhaleFarmer
                 currentStopOnScene = stopOnScene && !Safe(() => Game1.eventUp, false);
                 currentSceneTicks = 0;
                 currentStartHealth = interruptOnDamage ? Safe(() => Game1.player?.health ?? -1, -1) : -1;
+                primaryDisconnected = false;
+                primaryDisconnectToken = disconnectToken;
+                primaryDeliveryRegistrar = deliveryRegistrar;
+                primaryDisconnectReg.Dispose();
+                primaryDisconnectReg = disconnectToken.CanBeCanceled
+                    ? disconnectToken.Register(() => OnPrimaryDisconnected(tcs))
+                    : default;
                 currentTcs = tcs;
             });
             return tcs.Task;
+        }
+
+        private void OnPrimaryDisconnected(TaskCompletionSource<ActionCompletion> tcs)
+        {
+            queue.Enqueue(() =>
+            {
+                if (currentTcs != tcs)
+                    return;
+                primaryDisconnected = true;
+                if (joinedFollowers.Count == 0)
+                    Finish("失败：MCP 客户端断开了连接，动作已中止");
+                else
+                    tcs.TrySetResult(new ActionCompletion("失败：MCP 客户端断开了连接，动作已中止"));
+            });
+        }
+
+        private void OnFollowerDisconnected(TaskCompletionSource<ActionCompletion> followerTcs)
+        {
+            queue.Enqueue(() =>
+            {
+                int idx = joinedFollowers.FindIndex(f => f.Tcs == followerTcs);
+                if (idx < 0)
+                    return;
+                var removed = joinedFollowers[idx];
+                joinedFollowers.RemoveAt(idx);
+                removed.Reg.Dispose();
+                followerTcs.TrySetResult(new ActionCompletion("失败：MCP 客户端断开了连接，动作已中止", Joined: true));
+                if (currentTcs != null && primaryDisconnected && joinedFollowers.Count == 0)
+                    Finish("失败：MCP 客户端断开了连接，动作已中止");
+            });
         }
 
         /// <summary>每帧由 ModEntry 调用。</summary>
@@ -370,6 +426,11 @@ namespace BlindWhaleFarmer
                         actionInventoryStart = CaptureLocalInventory();
                         UpdateOutsideInventory(actionInventoryStart);
                     }
+                    Safe(() =>
+                    {
+                        GameActions.OnActionStarted(currentName);
+                        return true;
+                    });
                     currentFactory = null;
                     current = factory().GetEnumerator();
                 }
@@ -402,7 +463,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>并进正在跑的同名动作（wait/sleep/rest）的后续调用，等它结束时一起返回。</summary>
-        private readonly List<TaskCompletionSource<ActionCompletion>> joinedFollowers = new();
+        private readonly List<(TaskCompletionSource<ActionCompletion> Tcs, CancellationTokenRegistration Reg, CancellationToken DisconnectToken, Action<Action> DeliveryRegistrar)> joinedFollowers = new();
 
         /// <summary>正在跑的动作能否接纳同名重复调用并一起等同一个最终结果。</summary>
         internal static bool CanJoinRunningAction(string runningName, string incomingName) =>
@@ -455,6 +516,8 @@ namespace BlindWhaleFarmer
         {
             var tcs = currentTcs;
             string finishedName = currentName;
+            bool primaryAlive = !primaryDisconnected && !primaryDisconnectToken.IsCancellationRequested;
+            var primaryRegistrar = primaryDeliveryRegistrar;
             string inventoryNote = null;
             try
             {
@@ -512,14 +575,51 @@ namespace BlindWhaleFarmer
                 currentAfterAction = null;
                 actionInventoryStart = null;
                 currentTcs = null;
+                primaryDisconnected = false;
+                primaryDisconnectToken = default;
+                primaryDeliveryRegistrar = null;
+                primaryDisconnectReg.Dispose();
+                primaryDisconnectReg = default;
                 lastIdleOrActionEndUtc = DateTime.UtcNow;
+            }
+            var deliveryAck = GameActions.TakePendingSleepClear();
+            if (deliveryAck != null && message != null && message.StartsWith("成功："))
+            {
+                bool deliveredImmediately = false;
+                List<Action<Action>> deferredRegistrars = null;
+                if (primaryAlive)
+                {
+                    if (primaryRegistrar == null)
+                        deliveredImmediately = true;
+                    else
+                        (deferredRegistrars ??= new()).Add(primaryRegistrar);
+                }
+                foreach (var f in joinedFollowers)
+                {
+                    if (f.DisconnectToken.IsCancellationRequested)
+                        continue;
+                    if (f.DeliveryRegistrar == null)
+                        deliveredImmediately = true;
+                    else
+                        (deferredRegistrars ??= new()).Add(f.DeliveryRegistrar);
+                }
+                if (deliveredImmediately)
+                    deliveryAck();
+                else if (deferredRegistrars != null)
+                {
+                    foreach (var reg in deferredRegistrars)
+                        reg(deliveryAck);
+                }
             }
             tcs?.TrySetResult(new ActionCompletion(message, inventoryNote, Joined: false));
             if (joinedFollowers.Count > 0)
             {
                 string merged = FormatJoinedResult(finishedName, message);
                 foreach (var f in joinedFollowers)
-                    f.TrySetResult(new ActionCompletion(merged, inventoryNote, Joined: true));
+                {
+                    f.Reg.Dispose();
+                    f.Tcs.TrySetResult(new ActionCompletion(merged, inventoryNote, Joined: true));
+                }
                 joinedFollowers.Clear();
             }
         }

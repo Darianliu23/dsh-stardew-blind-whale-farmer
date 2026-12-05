@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -188,12 +189,23 @@ namespace BlindWhaleFarmer
                          && (req.Headers["Accept"] ?? "").Contains("text/event-stream"))
                 {
                     streamedCall.Value = true;
-                    await WriteStreamed(resp, Dispatch(call));
+                    await WriteStreamed(resp, call);
                 }
                 else
                 {
-                    var r = await Dispatch(parsed as JsonObject);
-                    await Write(resp, r != null ? 200 : 202, r);
+                    var deliveryAcks = new ConcurrentBag<Action>();
+                    MainThread.CallerDeliveryRegistrar.Value = ack => { if (ack != null) deliveryAcks.Add(ack); };
+                    try
+                    {
+                        var r = await Dispatch(parsed as JsonObject);
+                        await Write(resp, r != null ? 200 : 202, r);
+                        foreach (var ack in deliveryAcks)
+                            ack();
+                    }
+                    finally
+                    {
+                        MainThread.CallerDeliveryRegistrar.Value = null;
+                    }
                 }
                 // 工具调用结束时也算一次活动，避免长动作后立刻判定为空闲
                 Interlocked.Exchange(ref lastActivityTicks, DateTime.UtcNow.Ticks);
@@ -869,8 +881,14 @@ namespace BlindWhaleFarmer
         /// 客户端用 Node 自带的 fetch 时，响应头 5 分钟内不到、或者 5 分钟没收到数据就会报 “fetch failed”，
         /// 而下矿、钓鱼最长要 15 分钟。客户端中途断开（比如用户按了停止）时，游戏里的动作也停下，不在没人看的情况下继续跑。
         /// </summary>
-        private async Task WriteStreamed(HttpListenerResponse resp, Task<JsonNode> work)
+        private async Task WriteStreamed(HttpListenerResponse resp, JsonObject call)
         {
+            var deliveryAcks = new ConcurrentBag<Action>();
+            using var disconnectCts = new CancellationTokenSource();
+            MainThread.CallerDisconnectToken.Value = disconnectCts.Token;
+            MainThread.CallerDeliveryRegistrar.Value = ack => { if (ack != null) deliveryAcks.Add(ack); };
+            var work = Dispatch(call);
+
             resp.StatusCode = 200;
             resp.ContentType = "text/event-stream; charset=utf-8";
             resp.Headers["Cache-Control"] = "no-cache";
@@ -892,18 +910,35 @@ namespace BlindWhaleFarmer
                     Interlocked.Exchange(ref lastActivityTicks, DateTime.UtcNow.Ticks);
                 }
                 var result = await work;
+                if (!deliveryAcks.IsEmpty)
+                {
+                    // Windows HttpListener 对已断连（CLOSE_WAIT）的客户端，第一次 WriteAsync 往往不会立刻抛异常，
+                    // 等内核收到对端 RST 后第二次写才会抛 HttpListenerException。先发一条 SSE 注释探活再发正式结果，
+                    // 确保只有对端真的在线时才确认送达（且在发送正式结果前探活，不会误判收到结果后立刻关流的客户端）。
+                    await Send(": delivery-check\n\n");
+                    await Task.Delay(50);
+                }
                 await Send("event: message\ndata: " + (result ?? Error(null, -32603, "no result")).ToJsonString() + "\n\n");
+                resp.Close();
+                foreach (var ack in deliveryAcks)
+                    ack();
             }
             catch (Exception ex) when (ex is IOException or HttpListenerException or ObjectDisposedException)
             {
                 if (!work.IsCompleted)
                 {
-                    mod.MainThread?.CancelCurrent("MCP 客户端断开了连接，动作已中止");
-                    mod.Monitor?.Log("MCP 客户端在动作执行中断开了连接，已中止当前动作。", LogLevel.Info);
+                    disconnectCts.Cancel();
+                    mod.Monitor?.Log("MCP 客户端在动作执行中断开了连接，已通知动作处理断连。", LogLevel.Info);
+                }
+                else
+                {
+                    mod.Monitor?.Log("MCP 客户端在返回结果前已断开连接，结果未送达。", LogLevel.Info);
                 }
             }
             finally
             {
+                MainThread.CallerDisconnectToken.Value = default;
+                MainThread.CallerDeliveryRegistrar.Value = null;
                 try
                 {
                     resp.Close();
