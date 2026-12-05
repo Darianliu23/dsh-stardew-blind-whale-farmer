@@ -92,7 +92,7 @@ namespace BlindWhaleFarmer
                 var tile = ClampToMap(loc, e.Tile, out bool edge);
                 if (edge)
                     note += "（地图边上，走到这格再往外走一步就过去了；直接 travel_to 也行）";
-                list.Add(new MapEntry { Section = door ? "doors" : "exits", Name = name, Tile = tile, Target = e.Target, Note = note });
+                list.Add(new MapEntry { Section = door ? "doors" : "exits", Name = name, Tile = tile, Target = e.DisplayTarget(), Note = note });
             }
             list.AddRange(Bridges(loc));
             return list;

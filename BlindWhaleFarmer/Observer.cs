@@ -37,33 +37,324 @@ namespace BlindWhaleFarmer
             "T树 t小树苗 S树桩 F果树 b灌木 \"草 _地板/小路 =空耕地(干) :空耕地(已浇水) v作物(需浇水) c作物(已浇水/不需浇水) !作物可收获 d枯死作物 f家具 L矿洞下楼梯 H矿洞竖井";
 
         /// <summary>
-        /// 每轮都一样的大段内容（箱子、穿戴、田地规划、图例、出口）上次给过、没变、而且没隔太久就只写一句“没变”，省 token。
+        /// 每轮都一样的大段内容（箱子、穿戴、田地规划、图例、出口等）上次给过、没变、而且没隔太久就只写一句“没变”，省 token。
         /// full=true（或 MCP 重新连接）时全部重给。
         /// </summary>
-        private readonly Dictionary<string, (int hash, DateTime at)> lastShown = new();
-        private static readonly TimeSpan RepeatAfter = TimeSpan.FromMinutes(10);
+        internal const int OnceMinCollapseLength = 80;
+        internal const string OnceCollapsedText = "（没变，略；full=true 重看）";
+
+        internal sealed class OnceCache
+        {
+            private readonly Dictionary<string, (int hash, DateTime at)> lastShown = new();
+            private readonly TimeSpan repeatAfter;
+
+            public OnceCache(TimeSpan? repeatAfter = null)
+            {
+                this.repeatAfter = repeatAfter ?? TimeSpan.FromMinutes(10);
+            }
+
+            public void Reset()
+            {
+                lock (lastShown)
+                    lastShown.Clear();
+            }
+
+            public string Check(string key, string text, bool showAll, bool record = true, bool allowShortCollapse = false, DateTime? nowUtc = null)
+            {
+                if (text == null)
+                    return null;
+                DateTime now = nowUtc ?? DateTime.UtcNow;
+                bool canCollapse = allowShortCollapse || text.Length >= OnceMinCollapseLength;
+                int h = text.GetHashCode();
+                lock (lastShown)
+                {
+                    if (!showAll && canCollapse && lastShown.TryGetValue(key, out var prev) && prev.hash == h && now - prev.at < repeatAfter)
+                        return OnceCollapsedText;
+                    if (record)
+                        lastShown[key] = (h, now);
+                }
+                return text;
+            }
+        }
+
+        private readonly OnceCache onceCache = new();
+        private readonly DailyHintTracker dailyHintTracker = new();
         private bool showAll;
+        private bool recordSeen = true;
 
         public void ResetSeen()
         {
-            lock (lastShown)
-                lastShown.Clear();
+            onceCache.Reset();
+            dailyHintTracker.Reset();
         }
 
-        /// <summary>text 和上次一样就返回一句省略说明，否则原样返回并记下。</summary>
-        private string Once(string key, string text)
+        internal readonly record struct WorldProgressSnapshot(
+            int HouseUpgradeLevel,
+            bool IsJojaMember,
+            bool CommunityDoorUnlocked,
+            bool CommunityComplete,
+            int CommunityAreasDone,
+            bool GreenhouseUnlocked,
+            bool GreenhouseTomorrow,
+            bool BusRepaired,
+            bool BusTomorrow,
+            bool MinecartsRepaired,
+            bool MinecartsTomorrow,
+            bool QuarryBridgeRepaired,
+            bool QuarryBridgeTomorrow,
+            bool PanningUnlocked,
+            bool PanningTomorrow,
+            int MineLowestLevel,
+            bool HasSkullKey,
+            bool HasRustyKey,
+            bool HasMagicInk,
+            bool HasWillyInvitation,
+            bool BoatRepaired,
+            bool BoatTomorrow,
+            string BoatMissingShort,
+            int GoldenWalnuts,
+            int GoldenWalnutsFound,
+            bool IslandNorth,
+            bool IslandWest,
+            bool IslandHouse,
+            bool IslandResort,
+            bool IslandBridge,
+            bool IslandTrader,
+            bool QiWalnutRoom,
+            int MuseumDonated,
+            int MuseumTotal,
+            int RarecrowsOwned,
+            bool RarecrowSocietyDone,
+            bool IsFarmhandCcClosed);
+
+        /// <summary>世界进度一行（常驻不折叠，控制在约 120 字以内；农场类型与模组说明由独立的 Once 行给出，这里不重复）。纯函数便于单测。</summary>
+        internal static string FormatWorldProgressLine(WorldProgressSnapshot s)
         {
-            if (text == null)
-                return null;
-            int h = text.GetHashCode();
-            lock (lastShown)
+            var parts = new List<string>();
+
+            string house = s.HouseUpgradeLevel switch
             {
-                if (!showAll && lastShown.TryGetValue(key, out var prev) && prev.hash == h && DateTime.UtcNow - prev.at < RepeatAfter)
-                    return "（和上次 get_state 一样，没变化，省略；要看就 get_state full=true）";
-                lastShown[key] = (h, DateTime.UtcNow);
+                0 => "农舍0级",
+                1 => "农舍1级(厨房)",
+                2 => "农舍2级",
+                _ => $"农舍{s.HouseUpgradeLevel}级(地窖)"
+            };
+            parts.Add(house);
+
+            static string Mark(string label, bool done, bool tomorrow) =>
+                done ? label + "✓" : tomorrow ? label + "(明天)" : label + "✗";
+
+            if (s.CommunityComplete)
+            {
+                parts.Add(s.IsJojaMember ? "Joja✓" : "社区中心✓");
             }
-            return text;
+            else
+            {
+                string route = s.IsJojaMember
+                    ? $"Joja {s.CommunityAreasDone}/5"
+                    : s.IsFarmhandCcClosed
+                        ? "社区中心未开(需主机开门)"
+                        : !s.CommunityDoorUnlocked && s.CommunityAreasDone == 0
+                            ? "社区中心未开"
+                            : $"社区中心{s.CommunityAreasDone}/6";
+                var fac = new List<string>
+                {
+                    Mark("温室", s.GreenhouseUnlocked, s.GreenhouseTomorrow),
+                    Mark("巴士", s.BusRepaired, s.BusTomorrow),
+                    Mark("矿车", s.MinecartsRepaired, s.MinecartsTomorrow),
+                    Mark("桥", s.QuarryBridgeRepaired, s.QuarryBridgeTomorrow),
+                };
+                if (s.PanningUnlocked || s.PanningTomorrow)
+                    fac.Add(Mark("淘盘", s.PanningUnlocked, s.PanningTomorrow));
+                parts.Add($"{route}（{string.Join(" ", fac)}）");
+            }
+
+            if (s.MineLowestLevel >= 120)
+                parts.Add("矿洞120✓");
+            else if (s.MineLowestLevel >= 5)
+                parts.Add($"矿洞{s.MineLowestLevel}层(电梯{s.MineLowestLevel / 5 * 5})");
+            else
+                parts.Add($"矿洞{Math.Max(0, s.MineLowestLevel)}层");
+
+            var keys = new List<string>();
+            if (s.HasRustyKey) keys.Add("生锈钥匙✓");
+            if (s.HasSkullKey) keys.Add("骷髅钥匙✓");
+            if (s.HasMagicInk) keys.Add("魔法墨水✓");
+            if (keys.Count > 0)
+                parts.Add(string.Join(" ", keys));
+
+            if (s.HasWillyInvitation)
+            {
+                if (!s.BoatRepaired)
+                {
+                    parts.Add(s.BoatTomorrow
+                        ? "船：明天通航"
+                        : string.IsNullOrEmpty(s.BoatMissingShort)
+                            ? "船：未修(repair_boat)"
+                            : $"船：差{s.BoatMissingShort}(repair_boat)");
+                }
+                else
+                {
+                    var opened = new List<string>();
+                    if (s.IslandNorth) opened.Add("北");
+                    if (s.IslandWest) opened.Add("西");
+                    if (s.IslandHouse) opened.Add("农舍");
+                    if (s.IslandResort) opened.Add("度假村");
+                    if (s.IslandBridge) opened.Add("挖掘场");
+                    if (s.IslandTrader) opened.Add("岛商");
+                    if (s.QiWalnutRoom) opened.Add("核桃房");
+                    string island = opened.Count == 7
+                        ? $"姜岛全开(核桃余{s.GoldenWalnuts}/共{s.GoldenWalnutsFound})"
+                        : opened.Count > 0
+                            ? $"姜岛(核桃余{s.GoldenWalnuts}/共{s.GoldenWalnutsFound})：{string.Join("/", opened)}✓"
+                            : $"姜岛(核桃余{s.GoldenWalnuts}/共{s.GoldenWalnutsFound})";
+                    parts.Add(island);
+                }
+            }
+
+            if (s.MuseumTotal > 0)
+                parts.Add(s.MuseumDonated >= s.MuseumTotal ? "博物馆✓" : $"博物馆{s.MuseumDonated}/{s.MuseumTotal}");
+            if (!s.RarecrowSocietyDone && s.RarecrowsOwned > 0)
+                parts.Add($"珍奇乌鸦{s.RarecrowsOwned}/8(section=背包)");
+
+            return "世界进度：" + string.Join("｜", parts);
         }
+
+        internal readonly record struct TodayActionItem(string Kind, string Target, string Tag, string FullText);
+
+        /// <summary>稳定短签名（FNV-1a 32 位十六进制），用于当天内容会变化的今日可做项：内容不变时折叠，变了当天再给一次全文。</summary>
+        internal static string ContentSignature(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return "0";
+            unchecked
+            {
+                uint h = 2166136261u;
+                foreach (char c in text)
+                {
+                    h ^= c;
+                    h *= 16777619u;
+                }
+                return h.ToString("x8");
+            }
+        }
+
+        /// <summary>
+        /// “今日可做”长提示的去重跟踪器：同一个“提示类型+日期+目标”当天第一次出现时返回全文，
+        /// 之后只留索引里的一项；换一天自动重置再给全文。纯逻辑便于单测。
+        /// </summary>
+        internal sealed class DailyHintTracker
+        {
+            private readonly object gate = new();
+            private readonly HashSet<string> shownKeys = new(StringComparer.Ordinal);
+            private int lastDay = -1;
+
+            public void Reset()
+            {
+                lock (gate)
+                {
+                    shownKeys.Clear();
+                    lastDay = -1;
+                }
+            }
+
+            internal static string BuildKey(string kind, int totalDays, string target) =>
+                $"{kind ?? ""}|{totalDays}|{target ?? ""}";
+
+            public List<TodayActionItem> FilterFirstToday(int totalDays, IReadOnlyList<TodayActionItem> items, bool record = true, bool noCollapse = false)
+            {
+                var firsts = new List<TodayActionItem>();
+                if (items == null || items.Count == 0)
+                    return firsts;
+                if (noCollapse)
+                {
+                    foreach (var it in items)
+                        if (!string.IsNullOrWhiteSpace(it.FullText))
+                            firsts.Add(it);
+                    return firsts;
+                }
+                lock (gate)
+                {
+                    if (lastDay != totalDays)
+                    {
+                        if (record)
+                        {
+                            shownKeys.Clear();
+                            lastDay = totalDays;
+                        }
+                        else
+                        {
+                            foreach (var it in items)
+                                if (!string.IsNullOrWhiteSpace(it.FullText))
+                                    firsts.Add(it);
+                            return firsts;
+                        }
+                    }
+                    foreach (var it in items)
+                    {
+                        if (string.IsNullOrWhiteSpace(it.FullText))
+                            continue;
+                        string key = BuildKey(it.Kind, totalDays, it.Target);
+                        if (!shownKeys.Contains(key))
+                        {
+                            firsts.Add(it);
+                            if (record)
+                                shownKeys.Add(key);
+                        }
+                    }
+                }
+                return firsts;
+            }
+        }
+
+        /// <summary>格式化“今日可做”一行索引与当天首次出现的全文提示。纯函数便于单测。</summary>
+        internal static string FormatTodayActionable(IReadOnlyList<TodayActionItem> items, IReadOnlyList<TodayActionItem> firstTodayDetails)
+        {
+            if (items == null || items.Count == 0)
+                return "今日可做：无";
+            var sb = new StringBuilder();
+            sb.Append("今日可做：").Append(string.Join("；", items.Select(i => i.Tag))).Append("（详情 section=今日可做）");
+            if (firstTodayDetails != null)
+            {
+                foreach (var d in firstTodayDetails)
+                {
+                    if (!string.IsNullOrWhiteSpace(d.FullText))
+                        sb.AppendLine().Append("  · ").Append(d.FullText);
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>紧凑版出口一行摘要：只列出口能去哪些地点，坐标按需用 section=出口 查。纯函数便于单测。</summary>
+        internal static string FormatCompactExits(IEnumerable<string> targets)
+        {
+            var distinct = targets?.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal).ToList();
+            if (distinct == null || distinct.Count == 0)
+                return "无";
+            return $"可直达：{string.Join("、", distinct)}（坐标见 section=出口；跨图直接用 travel_to）";
+        }
+
+        /// <summary>紧凑版人物段送礼表收窄：只给寿星和最近的 3 个村民（20 格内）。纯函数便于单测。</summary>
+        internal static bool ShouldIncludeGiftTable(bool isBirthday, int nonBirthdayVillagerRank, int manhattanDist)
+        {
+            if (isBirthday)
+                return true;
+            return nonBirthdayVillagerRank < 3 && manhattanDist <= 20;
+        }
+
+        /// <summary>紧凑版任务的“怎么做”长文：只给今天或明天到期的限时任务，其余省略。纯函数便于单测。</summary>
+        internal static bool ShouldIncludeQuestHowTo(bool compact, bool isTimed, int daysLeft, bool completed)
+        {
+            if (completed)
+                return false;
+            if (!compact)
+                return true;
+            return isTimed && daysLeft <= 1;
+        }
+
+        /// <summary>text 和上次一样就返回一句省略说明，否则原样返回并按 record 决定是否记下。forceFull=true 时（如显式点名的 section）不折叠。</summary>
+        private string Once(string key, string text, bool record = true, bool allowShortCollapse = false, bool forceFull = false) =>
+            onceCache.Check(key, text, showAll || forceFull, record: recordSeen && record, allowShortCollapse: allowShortCollapse);
 
         private readonly ScreenHistory screenHistory = new();
         private readonly Dictionary<HUDMessage, (string text, int number)> hudSeen = new(ReferenceEqualityComparer.Instance);
@@ -127,18 +418,430 @@ namespace BlindWhaleFarmer
 
         internal Func<string> FieldSummary;
 
-        public string Build(bool full = false, bool includeRecentScreen = false)
+        private static WorldProgressSnapshot CaptureWorldProgress(Farmer player)
         {
-            showAll = full;
+            var master = Game1.MasterPlayer;
+            bool HasMail(string m) => master?.mailReceived.Contains(m) == true;
+            bool WillMail(string m) => master?.hasOrWillReceiveMail(m) == true && !HasMail(m);
+
+            bool isJoja = HasMail("JojaMember");
+            bool ccComplete = HasMail("ccIsComplete") || HasMail("jojaMemberComplete");
+            bool ccDoor = HasMail("ccDoorUnlock");
+            bool greenhouse = Game1.getFarm()?.greenhouseUnlocked.Value == true;
+            bool bus = Exits.BusRepaired;
+            bool minecarts = HasMail("ccBoilerRoom") || HasMail("jojaBoilerRoom");
+            bool quarry = HasMail("ccCraftsRoom") || HasMail("jojaCraftsRoom");
+            bool panning = HasMail("ccFishTank") || HasMail("jojaFishTank");
+            bool bulletin = !isJoja && HasMail("ccBulletin");
+            int areasDone = (greenhouse ? 1 : 0) + (bus ? 1 : 0) + (minecarts ? 1 : 0) + (quarry ? 1 : 0) + (panning ? 1 : 0) + (bulletin ? 1 : 0);
+
+            bool hasWillyInv = player.mailReceived.Contains("willyBackRoomInvitation");
+            bool boatRepaired = Exits.BoatRepaired;
+            string boatMissingShort = hasWillyInv && !boatRepaired ? GameActions.BoatPartsMissingShort() : "";
+            bool boatTomorrow = hasWillyInv && !boatRepaired && string.IsNullOrEmpty(boatMissingShort);
+
+            bool islandNorth = false, islandWest = false, islandHouse = false, islandResort = false, islandBridge = false, islandTrader = false, qiRoom = false;
+            if (boatRepaired)
+            {
+                islandNorth = master?.hasOrWillReceiveMail("Island_FirstParrot") == true;
+                if (Game1.getLocationFromName("IslandSouth") is IslandSouth isouth)
+                {
+                    islandWest = isouth.westernTurtleMoved.Value;
+                    islandResort = isouth.resortRestored.Value;
+                }
+                if (Game1.getLocationFromName("IslandWest") is IslandWest iw)
+                    islandHouse = iw.farmhouseRestored.Value;
+                if (Game1.getLocationFromName("IslandNorth") is IslandNorth inorth)
+                {
+                    islandBridge = inorth.bridgeFixed.Value;
+                    islandTrader = inorth.traderActivated.Value;
+                }
+                qiRoom = IslandWest.IsQiWalnutRoomDoorUnlocked(out _);
+            }
+
+            int museumDonated = 0, museumTotal = 0;
+            if (Knowledge.MuseumCollection() is { } col)
+            {
+                museumTotal = col.Count;
+                museumDonated = col.Count(p => p.Donated);
+            }
+
+            bool rcDone = player.hasOrWillReceiveMail("RarecrowSociety");
+            int rcOwned = 0;
+            if (!rcDone)
+            {
+                var owned = new HashSet<int>();
+                Utility.ForEachItem(item =>
+                {
+                    int n = Util.RarecrowNumber(item.QualifiedItemId);
+                    if (n > 0)
+                        owned.Add(n);
+                    return owned.Count < Util.Rarecrows.Length;
+                });
+                rcOwned = owned.Count;
+            }
+
+            return new WorldProgressSnapshot(
+                HouseUpgradeLevel: player.HouseUpgradeLevel,
+                IsJojaMember: isJoja,
+                CommunityDoorUnlocked: ccDoor,
+                CommunityComplete: ccComplete,
+                CommunityAreasDone: areasDone,
+                GreenhouseUnlocked: greenhouse,
+                GreenhouseTomorrow: !greenhouse && (WillMail("ccPantry") || WillMail("jojaPantry")),
+                BusRepaired: bus,
+                BusTomorrow: !bus && (WillMail("ccVault") || WillMail("jojaVault")),
+                MinecartsRepaired: minecarts,
+                MinecartsTomorrow: !minecarts && (WillMail("ccBoilerRoom") || WillMail("jojaBoilerRoom")),
+                QuarryBridgeRepaired: quarry,
+                QuarryBridgeTomorrow: !quarry && (WillMail("ccCraftsRoom") || WillMail("jojaCraftsRoom")),
+                PanningUnlocked: panning,
+                PanningTomorrow: !panning && (WillMail("ccFishTank") || WillMail("jojaFishTank")),
+                MineLowestLevel: MineShaft.lowestLevelReached,
+                HasSkullKey: master?.hasSkullKey == true || player.hasSkullKey,
+                HasRustyKey: master?.hasRustyKey == true || player.hasRustyKey,
+                HasMagicInk: player.hasMagicInk || player.mailReceived.Contains("hasPickedUpMagicInk"),
+                HasWillyInvitation: hasWillyInv,
+                BoatRepaired: boatRepaired,
+                BoatTomorrow: boatTomorrow,
+                BoatMissingShort: boatMissingShort,
+                GoldenWalnuts: Game1.netWorldState?.Value?.GoldenWalnuts ?? 0,
+                GoldenWalnutsFound: Game1.netWorldState?.Value?.GoldenWalnutsFound ?? 0,
+                IslandNorth: islandNorth,
+                IslandWest: islandWest,
+                IslandHouse: islandHouse,
+                IslandResort: islandResort,
+                IslandBridge: islandBridge,
+                IslandTrader: islandTrader,
+                QiWalnutRoom: qiRoom,
+                MuseumDonated: museumDonated,
+                MuseumTotal: museumTotal,
+                RarecrowsOwned: rcOwned,
+                RarecrowSocietyDone: rcDone,
+                IsFarmhandCcClosed: !Game1.IsMasterGame && !ccDoor && !ccComplete && !isJoja);
+        }
+
+        private static List<TodayActionItem> CollectTodayActionItems(Farmer player, GameLocation loc)
+        {
+            var items = new List<TodayActionItem>();
+            static void SafeCollect(Action fn)
+            {
+                try { fn(); }
+                catch { /* 单项异常跳过，不连坐其余今日可做 */ }
+            }
+
+            // 1. 今日生日
+            SafeCollect(() =>
+            {
+                var bNames = new List<string>();
+                var bDetails = new List<string>();
+                Utility.ForEachVillager(n =>
+                {
+                    if (n.isBirthday() && n.CanSocialize)
+                    {
+                        bNames.Add(n.displayName);
+                        string where = n.currentLocation?.NameOrUniqueName ?? "未知";
+                        bDetails.Add($"{n.displayName}（现在在 {where}）");
+                    }
+                    return true;
+                });
+                if (bNames.Count > 0)
+                {
+                    items.Add(new TodayActionItem(
+                        "birthday",
+                        string.Join(",", bNames),
+                        $"生日：{string.Join("、", bDetails)}（今天，送最爱8倍且不受每周2次限制，gift_info）",
+                        ""));
+                }
+            });
+
+            // 2. 节日当天（入场前）
+            SafeCollect(() =>
+            {
+                var fest = Knowledge.TodaysFestival();
+                if (fest != null && Game1.timeOfDay <= fest.End && !Game1.isFestival())
+                {
+                    string festShop = GameActions.FestivalShopHintForDay(Game1.currentSeason, Game1.dayOfMonth);
+                    string shopHint = festShop != null ? $"；场内商店：{festShop}（入场后用 open_shop 逛摊）" : "";
+                    string fullFest = $"今天是{fest}：建议参加（节日上打招呼加好感，主活动有奖励{shopHint}）。先 get_guide topic=节日 看这个节日做什么，"
+                        + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → open_shop → start。"
+                        + $"节日当天镇上商店都关门；不参加的话这段时间别走 {fest.Location}（travel_to 会拦下）";
+                    items.Add(new TodayActionItem(
+                        "festival",
+                        fest.Name,
+                        $"节日：{fest.Name}（今天 {Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)}，{fest.Location}）",
+                        fullFest));
+                }
+            });
+
+            // 3. 夜市（冬 15-17）
+            SafeCollect(() =>
+            {
+                if (GameActions.NightMarketHint() is string market)
+                {
+                    bool hasPearl = player.mailReceived.Contains("gotPearl");
+                    string deadline = Game1.dayOfMonth == 17 ? "今晚最后一晚 17:00-24:00" : $"今晚 17:00-24:00，剩{17 - Game1.dayOfMonth + 1}晚";
+                    items.Add(new TodayActionItem(
+                        "night_market",
+                        hasPearl ? "market" : "pearl",
+                        $"夜市（{deadline}{(hasPearl ? "" : "，珍珠未拿")}）",
+                        market));
+                }
+            });
+
+            // 4. 旅行货车（猪车）
+            SafeCollect(() =>
+            {
+                if (Game1.getLocationFromName("Forest") is Forest cartForest)
+                {
+                    bool cartDay = cartForest.travelingMerchantDay || cartForest.ShouldTravelingMerchantVisitToday();
+                    if (cartDay && Game1.timeOfDay < 2000)
+                    {
+                        var cartTile = cartForest.GetTravelingMerchantCartTile();
+                        string cartHint = loc is Forest
+                            ? null
+                            : FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: false, new Point(cartTile.X + 4, cartTile.Y + 1));
+                        items.Add(new TodayActionItem(
+                            "cart",
+                            "Forest",
+                            "猪车（Forest，今天 20:00 收摊）",
+                            cartHint));
+                    }
+                }
+            });
+
+            // 5. 书商
+            SafeCollect(() =>
+            {
+                if (GameActions.BooksellerHint() is string books)
+                {
+                    var days = Utility.getDaysOfBooksellerThisSeason();
+                    bool isToday = days != null && days.Contains(Game1.dayOfMonth);
+                    items.Add(new TodayActionItem(
+                        "bookseller",
+                        isToday ? "today" : "tomorrow",
+                        isToday ? "书商（今天在 Town，买技能/能力书）" : "书商（明天来 Town）",
+                        books));
+                }
+            });
+
+            // 6. 特别订单快到期（剩 ≤ 1 天）
+            SafeCollect(() =>
+            {
+                foreach (var order in player.team.specialOrders.Where(o => !o.IsHidden() && o.questState.Value == SpecialOrderStatus.InProgress && o.IsTimedQuest() && o.GetDaysLeft() <= 1))
+                {
+                    int left = Math.Max(0, order.GetDaysLeft());
+                    var parts = order.objectives
+                        .Select(ob => (text: GameActions.FormatOrderObjective(order, ob), ob))
+                        .Where(x => !string.IsNullOrEmpty(x.text))
+                        .Select(x => $"{x.text}（{x.ob.GetCount()}/{x.ob.GetMaxCount()}）")
+                        .ToList();
+                    string objPart = parts.Count > 0 ? "：" + string.Join("；", parts) : "";
+                    string when = left == 0 ? "今天到期" : $"剩{left}天";
+                    string fullOrder = $"特别订单“{order.GetName()}”快到期（{when}）{objPart}，先用 special_orders 查剩余目标和投递位置。";
+                    items.Add(new TodayActionItem(
+                        "special_order_urgent",
+                        (order.questKey.Value ?? order.GetName()) + ":" + ContentSignature(fullOrder),
+                        $"特别订单“{order.GetName()}”（{when}，special_orders）",
+                        fullOrder));
+                }
+            });
+
+            // 7. 限时任务明天或今天到期（任务段已保留“下一步”全文，这里只留索引避免重复）
+            SafeCollect(() =>
+            {
+                foreach (var q in player.questLog.Where(q => !q.completed.Value && q.IsTimedQuest() && q.GetDaysLeft() <= 1))
+                {
+                    int left = Math.Max(0, q.GetDaysLeft());
+                    string when = left == 0 ? "今天到期" : "明天到期";
+                    items.Add(new TodayActionItem(
+                        "urgent_quest",
+                        q.id.Value ?? q.GetName(),
+                        $"任务“{q.GetName()}”（{when}）",
+                        ""));
+                }
+            });
+
+            // 8. 其他今日/持续可做项（首次给全文，后续留索引；当天内容会变的项用内容签名，变了再给一次全文）
+            SafeCollect(() =>
+            {
+                if (GameActions.DailyQuestHint() is string dailyQuest)
+                    items.Add(new TodayActionItem("daily_quest", "board", "告示板委托（今天，quest_board）", dailyQuest));
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.SpecialOrderHint() is string orderHint)
+                    items.Add(new TodayActionItem("special_order", ContentSignature(orderHint), "特别订单/奖券（special_orders）", orderHint));
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.FarmCaveHint() is string cave)
+                    items.Add(new TodayActionItem("farm_cave", ContentSignature(cave), "农场山洞可收（FarmCave）", cave));
+            });
+
+            // 蟹笼：只在可收 > 0 或没饵 > 0 时出现
+            SafeCollect(() =>
+            {
+                var crabParts = new List<string>();
+                int crabReady = 0, crabNoBait = 0;
+                foreach (var l in Game1.locations)
+                {
+                    int total = 0, ready = 0, noBait = 0;
+                    foreach (var obj in l.objects.Values)
+                    {
+                        if (obj is not CrabPot pot) continue;
+                        total++;
+                        if (pot.readyForHarvest.Value && pot.heldObject.Value != null) ready++;
+                        else if (pot.NeedsBait(player) && pot.bait.Value == null) noBait++;
+                    }
+                    if (ready > 0 || noBait > 0)
+                    {
+                        crabReady += ready;
+                        crabNoBait += noBait;
+                        crabParts.Add($"{l.NameOrUniqueName} {total}个（可收 {ready}，没饵 {noBait}）");
+                    }
+                }
+                if (crabParts.Count > 0)
+                {
+                    string crabFull = "蟹笼：" + string.Join("；", crabParts) + "（check_crab_pots location=地点）";
+                    items.Add(new TodayActionItem(
+                        "crab_pot",
+                        ContentSignature(crabFull),
+                        $"蟹笼（可收{crabReady}/没饵{crabNoBait}，check_crab_pots）",
+                        crabFull));
+                }
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.AffordableParrotsHint() is string parrots)
+                    items.Add(new TodayActionItem("parrots", ContentSignature(parrots), "鹦鹉可解锁（feed_parrot）", parrots));
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.MasteryHint() is string mastery)
+                    items.Add(new TodayActionItem("mastery", ContentSignature(mastery), "精通可领（mastery）", mastery));
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.SlayerRewardHint() is string slayer)
+                    items.Add(new TodayActionItem("slayer", ContentSignature(slayer), "讨伐奖励可领（AdventureGuild）", slayer));
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.UnreadItemsHint() is string unread)
+                    items.Add(new TodayActionItem("unread", ContentSignature(unread), "背包有未读书/纸条", unread));
+            });
+
+            SafeCollect(() =>
+            {
+                if (WitchStatueHint(player) is string witchStatue)
+                    items.Add(new TodayActionItem("witch_statue", "Railroad", "女巫雕像可解封（Railroad）", witchStatue));
+            });
+
+            // 博物馆/收集包背包可交项
+            SafeCollect(() =>
+            {
+                var museumDonatable = Knowledge.MuseumDonatable();
+                if (museumDonatable.Count > 0)
+                {
+                    string museumFull = $"可以捐给博物馆：{string.Join("、", museumDonatable.Select(i => i.DisplayName))}（用 donate_museum）";
+                    items.Add(new TodayActionItem(
+                        "museum",
+                        ContentSignature(museumFull),
+                        $"可捐博物馆{museumDonatable.Count}件（donate_museum）",
+                        museumFull));
+                }
+            });
+
+            SafeCollect(() =>
+            {
+                if (Knowledge.CommunityCenterUnavailable() == null)
+                {
+                    var bHints = new List<string>();
+                    var vHints = new List<string>();
+                    foreach (var b in Knowledge.Bundles().Where(b => !b.Complete && Knowledge.IsBundleAvailable(b)))
+                    {
+                        int cost = Knowledge.VaultCost(b);
+                        if (cost > 0)
+                        {
+                            if (player.Money >= cost)
+                                vHints.Add($"{b.DisplayName}({cost}g)");
+                            continue;
+                        }
+                        var have = Knowledge.InventoryMatches(b);
+                        if (have.Count > 0)
+                            bHints.Add($"{string.Join("、", have)}→{b.DisplayName}");
+                    }
+                    if (bHints.Count > 0 || vHints.Count > 0)
+                    {
+                        var fullLines = new List<string>();
+                        if (bHints.Count > 0)
+                            fullLines.Add($"可以交给社区中心收集包：{string.Join("；", bHints.Take(8))}（用 donate_bundles；bundle_info 看还缺什么）");
+                        if (vHints.Count > 0)
+                            fullLines.Add($"金库收集包钱够交：{string.Join("、", vHints)}（用 donate_bundles pay_vault=true 交钱并领奖励）");
+                        string bundleFull = string.Join("；", fullLines);
+                        items.Add(new TodayActionItem("bundles", ContentSignature(bundleFull), "社区中心收集包可交（donate_bundles）", bundleFull));
+                    }
+                }
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.SpendingAdvice() is string spend)
+                    items.Add(new TodayActionItem("spend", ContentSignature(spend), "有花钱建议（section=今日可做）", spend));
+            });
+
+            SafeCollect(() =>
+            {
+                var storageHints = new List<string>();
+                if (GameActions.StorageSpreadHint() is string spread) storageHints.Add(spread);
+                if (GameActions.BigChestUpgradeHint() is string upgrade) storageHints.Add(upgrade);
+                if (storageHints.Count > 0)
+                {
+                    string storageFull = string.Join("；", storageHints);
+                    items.Add(new TodayActionItem("storage", ContentSignature(storageFull), "存储可优化（storage_info）", storageFull));
+                }
+            });
+
+            SafeCollect(() =>
+            {
+                if (GameActions.ProactiveGiftHint() is string giftPrompt)
+                    items.Add(new TodayActionItem("proactive_gift", ContentSignature(giftPrompt), "联机送礼灵感", giftPrompt));
+            });
+
+            return items;
+        }
+
+        public string Build(bool full = false, bool includeRecentScreen = false, bool record = true, Func<string, bool> sectionFilter = null, bool compact = false, bool noCollapse = false, Func<string, bool> forceFullSection = null, bool consumeEvents = true)
+        {
+            showAll = full || noCollapse;
+            recordSeen = record;
+            bool RecordSection(string head) => sectionFilter == null || sectionFilter(head);
+            bool ForceFull(string head) => forceFullSection != null && forceFullSection(head);
+            // 传 section=... 但未显式点名“基本状态”且未传 full=true 时，附带的“基本状态”保持紧凑且不展开今日可做全文（也不写 dailyHintTracker）
+            bool compactBasic = compact || (!full && sectionFilter != null && !ForceFull("基本状态"));
             var sb = new StringBuilder();
             var player = Game1.player;
             var loc = Game1.currentLocation;
             var pt = player.TilePoint;
 
+            List<TodayActionItem> todayItems = null;
+            if (compactBasic || sectionFilter != null)
+            {
+                try { todayItems = CollectTodayActionItems(player, loc); }
+                catch { todayItems = new List<TodayActionItem>(); }
+            }
+
             sb.AppendLine("## 基本状态");
             if (FieldSummary?.Invoke() is string fields)
                 sb.AppendLine(fields);
-            if (main.TakeOutsideInventoryNote() is string outsideInventory)
+            if (consumeEvents && main.TakeOutsideInventoryNote() is string outsideInventory)
                 sb.AppendLine(outsideInventory);
             sb.AppendLine($"时间：{Util.Stamp()}（{Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth)}），{BuildWeatherSummary(loc)}");
             sb.AppendLine($"金钱：{player.Money}g  体力：{(int)player.Stamina}/{player.MaxStamina}{(player.exhausted.Value ? "（筋疲力尽：体力≤0 时跑不动，明早只有一半体力）" : "")}  生命：{player.health}/{player.maxHealth}  今日运气：{player.DailyLuck:+0.00;-0.00}");
@@ -154,108 +857,145 @@ namespace BlindWhaleFarmer
                     return true;
                 });
                 var fest = Knowledge.TodaysFestival();
-                sb.AppendLine(TodayLine(birthdays, fest?.ToString()));
+                if (compactBasic)
+                    sb.AppendLine($"今日：生日 {(birthdays.Count > 0 ? string.Join("、", birthdays) : "无")}；节日 {(string.IsNullOrEmpty(fest?.ToString()) ? "无" : fest.ToString())}");
+                else
+                    sb.AppendLine(TodayLine(birthdays, fest?.ToString()));
             });
-            Safe(sb, () => AppendCrabPotSummary(sb));
-            Safe(sb, () =>
-            {
-                if (GameActions.ToolUpgradeStatus() is string tool)
-                    sb.AppendLine("工具升级：" + tool);
-                if (player.daysUntilHouseUpgrade.Value > 0)
-                    sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
-                var building = Game1.getFarm().buildings.FirstOrDefault(b => b.isUnderConstruction());
-                if (building != null)
-                    sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
-                if (GameActions.DailyQuestHint() is string quest)
-                    sb.AppendLine(quest);
-                if (GameActions.SpecialOrderHint() is string order)
-                    sb.AppendLine(order);
-                if (GameActions.MasteryHint() is string mastery)
-                    sb.AppendLine(mastery);
-                if (GameActions.NightMarketHint() is string market)
-                    sb.AppendLine(market);
-                if (GameActions.SlayerRewardHint() is string slayer)
-                    sb.AppendLine(slayer);
-                if (GameActions.FarmCaveHint() is string cave)
-                    sb.AppendLine(cave);
-                if (GameActions.PanHint() is string panHint)
-                    sb.AppendLine(panHint);
-                if (GameActions.BooksellerHint() is string books)
-                    sb.AppendLine(books);
-                if (loc is not Forest && Game1.getLocationFromName("Forest") is Forest cartForest)
-                {
-                    bool cartDay = cartForest.travelingMerchantDay || cartForest.ShouldTravelingMerchantVisitToday();
-                    var cartTile = cartForest.GetTravelingMerchantCartTile();
-                    if (FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: false, new Point(cartTile.X + 4, cartTile.Y + 1)) is string cartHint)
-                        sb.AppendLine(cartHint);
-                }
-                if (HomeGiftboxHint(player, loc) is string giftHint)
-                    sb.AppendLine(giftHint);
-                if (GameActions.UnreadItemsHint() is string unread)
-                    sb.AppendLine(unread);
-                if (WitchStatueHint(player) is string witchStatue)
-                    sb.AppendLine(witchStatue);
-                if (GameActions.IslandHint() is string island)
-                    sb.AppendLine(island);
-                if (GameActions.AffordableParrotsHint() is string parrots)
-                    sb.AppendLine(parrots);
-                if (Once("farmtype", $"农场类型：{FarmTypeName()}（get_guide 专题“农场类型”有这种地图的要点）") is string ft && !ft.StartsWith("（"))
-                    sb.AppendLine(ft);
-                if (ModSupport.InstalledModsNote() is string modNote && Once("mods", modNote) is string mn && !mn.StartsWith("（"))
-                    sb.AppendLine(mn);
-                if (GameActions.SpendingAdvice() is string spend)
-                    sb.AppendLine(Once("spend", spend) is string sp && sp.StartsWith("（") ? "【花钱建议】和上次一样，省略" : spend);
-            });
-            Safe(sb, () =>
-            {
-                var fest = Knowledge.TodaysFestival();
-                if (fest != null && Game1.timeOfDay <= fest.End && !Game1.isFestival())
-                {
-                    string festShop = GameActions.FestivalShopHintForDay(Game1.currentSeason, Game1.dayOfMonth);
-                    string shopHint = festShop != null ? $"；场内商店：{festShop}（入场后用 open_shop 逛摊）" : "";
-                    sb.AppendLine($"今天是{fest}：建议参加（节日上打招呼加好感，主活动有奖励{shopHint}）。先 get_guide topic=节日 看这个节日做什么，"
-                        + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → open_shop → start。"
-                        + $"节日当天镇上商店都关门；不参加的话这段时间别走 {fest.Location}（travel_to 会拦下）");
-                }
-                if (Game1.CurrentEvent is { isFestival: true } festEv)
-                {
-                    if (GameActions.FestivalMainRunning(festEv))
-                        sb.AppendLine("【节日主活动已经开始了】马上用 festival start 加入（会自动过对白、捡彩蛋或钓鱼），大家要一起看完，别 festival leave");
-                    else
-                    {
-                        var shops = GameActions.ShopsHere(Game1.currentLocation);
-                        string shopHint = shops.Count > 0
-                            ? $"；场内商店：{string.Join("、", shops.Select(s => s.Describe()))}（open_shop 或 festival shop 打开，buy 购买）"
-                            : "";
-                        string tokenHint = festEv.isSpecificFestival("fall16") ? $"（当前星星币：{Game1.player.festivalScore}）" : "";
-                        sb.AppendLine(Game1.IsMasterGame
-                            ? $"你正在节日里{tokenHint}：时间不走，普通工具不能用。用 festival greet 打招呼、open_shop 逛摊位、festival start 开始主活动、festival leave 离开{shopHint}"
-                            : $"你正在节日里{tokenHint}：时间不走，普通工具不能用。用 festival greet 打招呼、open_shop 逛摊位；主活动只有主机能开始，用 festival start 做好准备并等主机开始；festival leave 离开{shopHint}");
-                    }
-                }
-                if (GameActions.ThreatWarning() is string threat)
-                    sb.AppendLine(threat);
-                if (GameActions.BedtimeWarning() is string bed)
-                    sb.AppendLine(bed);
-                if (GameActions.RestHint() is string restHint)
-                    sb.AppendLine(restHint);
-                if (GameActions.ShippingBedtimeReminder() is string shipping)
-                    sb.AppendLine(shipping);
-            });
-            if (player.mailbox.Count > 0)
-                sb.AppendLine($"邮箱里有 {player.mailbox.Count} 封未读信件：邮箱在 Farm 的 ({player.getMailboxPosition().X},{player.getMailboxPosition().Y})，用 read_mail 一次读完（会自己走过去）。信里常有任务、物品，有的剧情要先读信才会触发（比如威利送鱼竿）");
 
-            Safe(sb, () =>
+            if (compactBasic)
             {
-                if (GameActions.RomanceLine() is string romance)
-                    sb.AppendLine(romance);
-                if (GameActions.OtherPlayersLine() is string others)
-                    sb.AppendLine(others);
-                if (GameActions.ProactiveGiftHint() is string giftPrompt)
-                    sb.AppendLine(giftPrompt);
-                if (GameActions.TakeChat() is string chat)
-                    sb.AppendLine(chat);
-            });
+                Safe(sb, () => sb.AppendLine(FormatWorldProgressLine(CaptureWorldProgress(player))));
+                Safe(sb, () =>
+                {
+                    IReadOnlyList<TodayActionItem> firstToday = sectionFilter != null
+                        ? null
+                        : dailyHintTracker.FilterFirstToday(Game1.Date.TotalDays, todayItems, record: recordSeen && RecordSection("基本状态"), noCollapse: noCollapse);
+                    sb.AppendLine(FormatTodayActionable(todayItems, firstToday));
+                });
+                Safe(sb, () =>
+                {
+                    if (GameActions.ToolUpgradeStatus() is string tool)
+                        sb.AppendLine("工具升级：" + tool);
+                    if (player.daysUntilHouseUpgrade.Value > 0)
+                        sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
+                    var building = Game1.getFarm().buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
+                    if (building != null)
+                        sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
+                    if (HomeGiftboxHint(player, loc) is string giftHint)
+                        sb.AppendLine(giftHint);
+                    if (Once("farmtype", $"农场类型：{FarmTypeName()}（get_guide 专题“农场类型”有这种地图的要点）", record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string ft && !ft.StartsWith("（"))
+                        sb.AppendLine(ft);
+                    if (ModSupport.InstalledModsNote() is string modNote && Once("mods", modNote, record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string mn && !mn.StartsWith("（"))
+                        sb.AppendLine(mn);
+                    if (GameActions.ThreatWarning() is string threat)
+                        sb.AppendLine(threat);
+                    if (GameActions.BedtimeWarning() is string bed)
+                        sb.AppendLine(bed);
+                    if (GameActions.RestHint() is string restHint)
+                        sb.AppendLine(restHint);
+                    if (GameActions.ShippingBedtimeReminder() is string shipping)
+                        sb.AppendLine(shipping);
+                });
+                if (player.mailbox.Count > 0)
+                    sb.AppendLine($"邮箱：{player.mailbox.Count} 封未读（read_mail 自动去读，信里常有任务/物品/剧情）");
+                Safe(sb, () =>
+                {
+                    if (GameActions.RomanceLine() is string romance)
+                        sb.AppendLine(romance);
+                    if (GameActions.OtherPlayersLine() is string others)
+                        sb.AppendLine(others);
+                    if (consumeEvents && GameActions.TakeChat() is string chat)
+                        sb.AppendLine(chat);
+                });
+            }
+            else
+            {
+                Safe(sb, () => AppendCrabPotSummary(sb));
+                Safe(sb, () =>
+                {
+                    if (GameActions.ToolUpgradeStatus() is string tool)
+                        sb.AppendLine("工具升级：" + tool);
+                    if (player.daysUntilHouseUpgrade.Value > 0)
+                        sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
+                    var building = Game1.getFarm().buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
+                    if (building != null)
+                        sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
+                    if (GameActions.DailyQuestHint() is string quest)
+                        sb.AppendLine(quest);
+                    if (GameActions.SpecialOrderHint() is string order)
+                        sb.AppendLine(order);
+                    if (GameActions.MasteryHint() is string mastery)
+                        sb.AppendLine(mastery);
+                    if (GameActions.NightMarketHint() is string market)
+                        sb.AppendLine(market);
+                    if (GameActions.SlayerRewardHint() is string slayer)
+                        sb.AppendLine(slayer);
+                    if (GameActions.FarmCaveHint() is string cave)
+                        sb.AppendLine(cave);
+                    if (GameActions.PanHint() is string panHint)
+                        sb.AppendLine(panHint);
+                    if (GameActions.BooksellerHint() is string books)
+                        sb.AppendLine(books);
+                    if (loc is not Forest && Game1.getLocationFromName("Forest") is Forest cartForest)
+                    {
+                        bool cartDay = cartForest.travelingMerchantDay || cartForest.ShouldTravelingMerchantVisitToday();
+                        var cartTile = cartForest.GetTravelingMerchantCartTile();
+                        if (FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: false, new Point(cartTile.X + 4, cartTile.Y + 1)) is string cartHint)
+                            sb.AppendLine(cartHint);
+                    }
+                    if (HomeGiftboxHint(player, loc) is string giftHint)
+                        sb.AppendLine(giftHint);
+                    if (GameActions.UnreadItemsHint() is string unread)
+                        sb.AppendLine(unread);
+                    if (WitchStatueHint(player) is string witchStatue)
+                        sb.AppendLine(witchStatue);
+                    if (GameActions.IslandHint() is string island)
+                        sb.AppendLine(island);
+                    if (GameActions.AffordableParrotsHint() is string parrots)
+                        sb.AppendLine(parrots);
+                    if (Once("farmtype", $"农场类型：{FarmTypeName()}（get_guide 专题“农场类型”有这种地图的要点）", record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string ft && !ft.StartsWith("（"))
+                        sb.AppendLine(ft);
+                    if (ModSupport.InstalledModsNote() is string modNote && Once("mods", modNote, record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string mn && !mn.StartsWith("（"))
+                        sb.AppendLine(mn);
+                    if (GameActions.SpendingAdvice() is string spend)
+                        sb.AppendLine(Once("spend", spend, record: RecordSection("基本状态"), forceFull: ForceFull("基本状态")) is string sp && sp.StartsWith("（") ? "【花钱建议】没变，略" : spend);
+                });
+                Safe(sb, () =>
+                {
+                    var fest = Knowledge.TodaysFestival();
+                    if (fest != null && Game1.timeOfDay <= fest.End && !Game1.isFestival())
+                    {
+                        string festShop = GameActions.FestivalShopHintForDay(Game1.currentSeason, Game1.dayOfMonth);
+                        string shopHint = festShop != null ? $"；场内商店：{festShop}（入场后用 open_shop 逛摊）" : "";
+                        sb.AppendLine($"今天是{fest}：建议参加（节日上打招呼加好感，主活动有奖励{shopHint}）。先 get_guide topic=节日 看这个节日做什么，"
+                            + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → open_shop → start。"
+                            + $"节日当天镇上商店都关门；不参加的话这段时间别走 {fest.Location}（travel_to 会拦下）");
+                    }
+                    if (GameActions.ThreatWarning() is string threat)
+                        sb.AppendLine(threat);
+                    if (GameActions.BedtimeWarning() is string bed)
+                        sb.AppendLine(bed);
+                    if (GameActions.RestHint() is string restHint)
+                        sb.AppendLine(restHint);
+                    if (GameActions.ShippingBedtimeReminder() is string shipping)
+                        sb.AppendLine(shipping);
+                });
+                if (player.mailbox.Count > 0)
+                    sb.AppendLine($"邮箱里有 {player.mailbox.Count} 封未读信件：邮箱在 Farm 的 ({player.getMailboxPosition().X},{player.getMailboxPosition().Y})，用 read_mail 一次读完（会自己走过去）。信里常有任务、物品，有的剧情要先读信才会触发（比如威利送鱼竿）");
+
+                Safe(sb, () =>
+                {
+                    if (GameActions.RomanceLine() is string romance)
+                        sb.AppendLine(romance);
+                    if (GameActions.OtherPlayersLine() is string others)
+                        sb.AppendLine(others);
+                    if (GameActions.ProactiveGiftHint() is string giftPrompt)
+                        sb.AppendLine(giftPrompt);
+                    if (consumeEvents && GameActions.TakeChat() is string chat)
+                        sb.AppendLine(chat);
+                });
+            }
 
             sb.AppendLine();
             sb.AppendLine("## 当前界面");
@@ -278,6 +1018,17 @@ namespace BlindWhaleFarmer
             sb.AppendLine("## 位置");
             sb.AppendLine(LocationLine(loc.NameOrUniqueName, Safe(() => loc.DisplayName, null), loc.IsOutdoors, Pathfinder.MapWidth(loc), Pathfinder.MapHeight(loc)));
             sb.AppendLine($"你站在 ({pt.X},{pt.Y})，面朝{Util.DirName(player.FacingDirection)}");
+            if (compactBasic)
+            {
+                Safe(sb, () =>
+                {
+                    if (GameActions.PanHint() is string panHint)
+                        sb.AppendLine(panHint);
+                    int easyWalnuts = GameActions.LocalEasyWalnuts(loc);
+                    if (easyWalnuts > 0)
+                        sb.AppendLine($"本地还有 {easyWalnuts} 处灌木/地下金核桃可直接捡（collect_walnuts）");
+                });
+            }
             Safe(sb, () =>
             {
                 // 联机时的农场工人：自己的小屋在哪、自己的田算门口多少格内（till_area / plant_seeds 不给坐标就在这一片）
@@ -362,61 +1113,98 @@ namespace BlindWhaleFarmer
             sb.AppendLine();
             sb.AppendLine("## 背包（序号: 物品）");
             Safe(sb, () => AppendInventory(sb));
-            Safe(sb, () => AppendDonationHints(sb));
+            if (!compact)
+                Safe(sb, () => AppendDonationHints(sb));
 
             // 身上穿戴了什么：鞋子、戒指、帽子不在背包里，不写出来 AI 不知道戒指位还空着
             Safe(sb, () =>
             {
                 sb.AppendLine();
-                sb.AppendLine("## 穿戴（背包里有更好的鞋子、戒指会自动换上）");
-                sb.AppendLine(Once("gear", GameActions.GearOverview()));
+                if (compact)
+                {
+                    sb.AppendLine("## 穿戴");
+                    sb.AppendLine(GameActions.GearSummary());
+                }
+                else
+                {
+                    sb.AppendLine("## 穿戴（背包里有更好的鞋子、戒指会自动换上）");
+                    sb.AppendLine(Once("gear", GameActions.GearOverview(), record: RecordSection("穿戴"), forceFull: ForceFull("穿戴")));
+                }
             });
 
             // 箱子里有什么每次都给出来，不用靠记忆（东西多时只列每个箱子里最多的几样，全部用 list_chests）
             Safe(sb, () =>
             {
-                if (GameActions.ChestOverview() is string chests)
+                if (compact)
+                {
+                    if (GameActions.ChestSummary() is string summary && summary != "还没有箱子")
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("## 箱子");
+                        sb.AppendLine($"{summary}（详单用 section=箱子 或 list_chests）");
+                    }
+                }
+                else if (GameActions.ChestOverview() is string chests)
                 {
                     sb.AppendLine();
                     sb.AppendLine("## 箱子（所有地点，按数量列主要物品；找某样东西用 list_chests item=名字）");
-                    string shown = Once("chests", chests);
+                    string shown = Once("chests", chests, record: RecordSection("箱子"), forceFull: ForceFull("箱子"));
                     // 折叠时也留一行摘要，不用重新查就知道箱子里大概有什么
-                    sb.AppendLine(shown.StartsWith("（") ? $"（和上次一样，没变化，省略。摘要：{GameActions.ChestSummary()}；要看每个箱子就 get_state full=true，找某样东西用 list_chests）" : shown);
+                    sb.AppendLine(shown.StartsWith("（") ? $"（没变，略。摘要：{GameActions.ChestSummary()}；full=true 重看，查物用 list_chests）" : shown);
                 }
             });
 
-            Safe(sb, () =>
+            if (!compact)
             {
-                if (GameActions.StorageSpreadHint() is string storage)
-                    sb.AppendLine(storage);
-                if (GameActions.BigChestUpgradeHint() is string upgrade)
-                    sb.AppendLine(upgrade);
-            });
+                Safe(sb, () =>
+                {
+                    if (GameActions.StorageSpreadHint() is string storage)
+                        sb.AppendLine(storage);
+                    if (GameActions.BigChestUpgradeHint() is string upgrade)
+                        sb.AppendLine(upgrade);
+                });
+            }
 
             Safe(sb, () =>
             {
                 sb.AppendLine();
-                sb.AppendLine("## 农场机器（含室内，完整位置用 list_machines）");
-                sb.AppendLine(Once("farm_machines", GameActions.FarmMachineOverview()));
+                if (compact)
+                {
+                    sb.AppendLine("## 农场机器");
+                    sb.AppendLine(GameActions.FarmMachineSummary());
+                }
+                else
+                {
+                    sb.AppendLine("## 农场机器（含室内，完整位置用 list_machines）");
+                    sb.AppendLine(Once("farm_machines", GameActions.FarmMachineOverview(), record: RecordSection("农场机器"), forceFull: ForceFull("农场机器")));
+                }
             });
 
             sb.AppendLine();
-            sb.AppendLine("## 本地出口（travel_to 可以自动走多段路，下面只是本地点的直接出口）");
-            Safe(sb, () =>
+            if (compact)
             {
-                var exits = Exits.Get(loc);
-                var lines = new StringBuilder();
-                if (exits.Count == 0)
-                    lines.AppendLine("无");
-                foreach (var e in exits.OrderBy(e => e.Target))
-                    lines.AppendLine("- " + e.Describe());
-                sb.AppendLine(Once("exits:" + loc.NameOrUniqueName, lines.ToString().TrimEnd()));
-            });
+                sb.AppendLine("## 本地出口");
+                Safe(sb, () => sb.AppendLine(FormatCompactExits(Exits.Get(loc).Select(e => e.DisplayTarget()))));
+            }
+            else
+            {
+                sb.AppendLine("## 本地出口（travel_to 可以自动走多段路，下面只是本地点的直接出口）");
+                Safe(sb, () =>
+                {
+                    var exits = Exits.Get(loc);
+                    var lines = new StringBuilder();
+                    if (exits.Count == 0)
+                        lines.AppendLine("无");
+                    foreach (var e in exits.OrderBy(e => e.DisplayTarget(), StringComparer.Ordinal))
+                        lines.AppendLine("- " + e.Describe());
+                    sb.AppendLine(Once("exits:" + loc.NameOrUniqueName, lines.ToString().TrimEnd(), record: RecordSection("本地出口"), forceFull: ForceFull("本地出口")));
+                });
+            }
 
             sb.AppendLine();
             sb.AppendLine("## 人物");
-            Safe(sb, () => AppendCharacters(sb, loc, pt));
-            Safe(sb, () => AppendVillagerWhereabouts(sb, loc));
+            Safe(sb, () => AppendCharacters(sb, loc, pt, compact));
+            Safe(sb, () => AppendVillagerWhereabouts(sb, loc, RecordSection("人物"), compact, forceFull: ForceFull("人物")));
             Safe(sb, () => AppendAnimals(sb, loc, pt));
 
             sb.AppendLine();
@@ -425,7 +1213,7 @@ namespace BlindWhaleFarmer
             {
                 AppendCrops(sb, loc, pt);
                 if (loc is Farm && GameActions.FieldOverview(loc) is string fields)
-                    sb.AppendLine(Once("fields", fields));
+                    sb.AppendLine(Once("fields", fields, record: RecordSection("作物"), forceFull: ForceFull("作物")));
                 if (loc is Farm && FarmClutterHint(loc) is string clutter)
                     sb.AppendLine(clutter);
                 if (GameActions.SprinklerClutterHint(loc) is string sprClutter)
@@ -452,11 +1240,24 @@ namespace BlindWhaleFarmer
             else
             {
                 sb.AppendLine($"## 文字地图（以你为中心，左上角坐标=({pt.X - config.MapRadiusX},{pt.Y - config.MapRadiusY})，每个字符一格，向右 x+1，向下 y+1）");
-                sb.AppendLine(Once("legend", "图例：" + Legend));
+                sb.AppendLine(Once("legend", "图例：" + Legend, record: RecordSection("文字地图"), forceFull: ForceFull("文字地图")));
                 Safe(sb, () => AppendMap(sb, loc, pt));
             }
 
-            Safe(sb, () => AppendQuests(sb));
+            Safe(sb, () => AppendQuests(sb, compact));
+
+            if (!compact && sectionFilter != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## 今日可做");
+                if (todayItems == null || todayItems.Count == 0)
+                    sb.AppendLine("今日无特别待办。");
+                else
+                {
+                    foreach (var it in todayItems)
+                        sb.AppendLine("- " + (string.IsNullOrWhiteSpace(it.FullText) ? it.Tag : it.FullText));
+                }
+            }
             return sb.ToString();
         }
 
@@ -922,23 +1723,35 @@ namespace BlindWhaleFarmer
         /// 只列能社交、在可进入地图上的村民（跳过 SVE 的 *_WarpRoom 后台房间与地图外影子 NPC）；
         /// 用 Once 去重，避免 50+ 模组村民在没人移动时每次 get_state 都重复刷屏占 token。
         /// </summary>
-        private void AppendVillagerWhereabouts(StringBuilder sb, GameLocation here)
+        private void AppendVillagerWhereabouts(StringBuilder sb, GameLocation here, bool record = true, bool compact = false, bool forceFull = false)
         {
             var byLocation = new Dictionary<string, List<string>>();
+            int total = 0, unmet = 0, untalked = 0;
+            var birthdayElsewhere = new List<string>();
             Utility.ForEachVillager(n =>
             {
                 if (n.CanSocialize && n.currentLocation != null && n.currentLocation != here && !n.IsInvisible
                     && n.TilePoint.X >= 0 && n.TilePoint.Y >= 0
                     && !ModSupport.IsWarpRoom(n.currentLocation.NameOrUniqueName))
                 {
+                    total++;
                     string mark = "";
                     if (!Game1.player.friendshipData.TryGetValue(n.Name, out var f))
+                    {
                         mark = "(未认识)";
+                        unmet++;
+                        untalked++;
+                    }
                     else if (f.TalkedToToday)
                         mark = "✓";
-                    if (n.isBirthday())
-                        mark += "【生日】";
+                    else
+                        untalked++;
                     string key = n.currentLocation.NameOrUniqueName;
+                    if (n.isBirthday())
+                    {
+                        mark += "【生日】";
+                        birthdayElsewhere.Add($"{n.displayName}【生日】在 {key}");
+                    }
                     if (!byLocation.TryGetValue(key, out var names))
                         byLocation[key] = names = new List<string>();
                     names.Add(n.displayName + mark);
@@ -947,17 +1760,25 @@ namespace BlindWhaleFarmer
             });
             if (byLocation.Count == 0)
                 return;
+            if (compact)
+            {
+                string bPart = birthdayElsewhere.Count > 0 ? $"；{string.Join("、", birthdayElsewhere)}" : "";
+                sb.AppendLine($"其他地点村民 {total} 人（未认识 {unmet}，今未聊 {untalked}{bPart}；去向见 section=人物，找人用 interact/give_gift 自动寻路）");
+                return;
+            }
             var body = new StringBuilder();
             body.AppendLine("其他地点的村民（✓=今天聊过，未认识的标出来了；interact/give_gift 传名字会自动走过去）：");
             foreach (var (location, names) in byLocation.OrderByDescending(kv => kv.Value.Count).ThenBy(kv => kv.Key, StringComparer.Ordinal))
                 body.AppendLine($"  {location}：{string.Join("、", names)}");
-            string shown = Once("villagers", body.ToString().TrimEnd());
+            string shown = Once("villagers", body.ToString().TrimEnd(), record: record, forceFull: forceFull);
             sb.AppendLine(shown.StartsWith("（") ? "其他地点的村民：" + shown : shown);
         }
 
-        private void AppendCharacters(StringBuilder sb, GameLocation loc, Point pt)
+        private void AppendCharacters(StringBuilder sb, GameLocation loc, Point pt, bool compact = false)
         {
             int count = 0;
+            int nonBirthdayVillagerRank = 0;
+            bool narrowedAny = false;
             foreach (var npc in loc.characters.OrderBy(c => Util.Manhattan(c.TilePoint, pt)))
             {
                 if (npc.IsInvisible)
@@ -974,28 +1795,41 @@ namespace BlindWhaleFarmer
                     extra = " [马]";
                 else if (npc.IsVillager)
                 {
-                    if (Game1.player.friendshipData.TryGetValue(npc.Name, out var f))
-                        extra = $" [好感 {f.Points / 250}心({f.Points}) 今天{(f.TalkedToToday ? "已" : "未")}聊天 本周送礼{f.GiftsThisWeek}/2{(f.GiftsToday > 0 ? " 今天已送礼" : "")}]";
-                    else
-                        extra = " [还没认识]";
-                    if (npc.isBirthday())
-                        extra += " 【今天生日！】";
-                    // 背包里对他来说是最爱/喜欢/讨厌的东西，帮助送礼决策
-                    if (Util.Manhattan(npc.TilePoint, pt) <= 20)
+                    bool isBday = npc.isBirthday();
+                    int dist = Util.Manhattan(npc.TilePoint, pt);
+                    int rank = isBday ? -1 : nonBirthdayVillagerRank++;
+                    bool fullVillager = !compact || ShouldIncludeGiftTable(isBday, rank, dist);
+                    if (fullVillager)
                     {
-                        var tastes = Knowledge.InventoryTastes(npc);
-                        var parts = new List<string>();
-                        foreach (int taste in new[] { NPC.gift_taste_love, NPC.gift_taste_like, NPC.gift_taste_hate })
-                            if (tastes.TryGetValue(taste, out var items))
-                                parts.Add($"{Knowledge.TasteName(taste)}:{string.Join("、", items.Take(5))}");
-                        if (parts.Count > 0)
-                            extra += " 背包礼物[" + string.Join(" ", parts) + "]";
+                        if (Game1.player.friendshipData.TryGetValue(npc.Name, out var f))
+                            extra = $" [好感 {f.Points / 250}心({f.Points}) 今天{(f.TalkedToToday ? "已" : "未")}聊天 本周送礼{f.GiftsThisWeek}/2{(f.GiftsToday > 0 ? " 今天已送礼" : "")}]";
+                        else
+                            extra = " [还没认识]";
+                        if (isBday)
+                            extra += " 【今天生日！】";
+                        // 背包里对他来说是最爱/喜欢/讨厌的东西，帮助送礼决策
+                        if (dist <= 20 || isBday)
+                        {
+                            var tastes = Knowledge.InventoryTastes(npc);
+                            var parts = new List<string>();
+                            foreach (int taste in new[] { NPC.gift_taste_love, NPC.gift_taste_like, NPC.gift_taste_hate })
+                                if (tastes.TryGetValue(taste, out var items))
+                                    parts.Add($"{Knowledge.TasteName(taste)}:{string.Join("、", items.Take(5))}");
+                            if (parts.Count > 0)
+                                extra += " 背包礼物[" + string.Join(" ", parts) + "]";
+                        }
+                    }
+                    else
+                    {
+                        narrowedAny = true;
                     }
                 }
                 sb.AppendLine($"- {(npc is Monster mon ? GameActions.MonsterName(mon) : npc.displayName)}（{npc.Name}）在 ({t.X},{t.Y}){extra}");
                 if (++count >= 20)
                     break;
             }
+            if (narrowedAny)
+                sb.AppendLine("（其余本地村民好感与送礼喜好见 section=人物 或 gift_info）");
             // 动物由 AppendAnimals 单独列出（带好感和产物状态）
             if (count == 0 && loc.animals.Length == 0)
                 sb.AppendLine("无");
@@ -1214,7 +2048,10 @@ namespace BlindWhaleFarmer
                     return ('X', "蟹笼（等待中）", "");
                 }
                 if (o.readyForHarvest.Value && o.heldObject.Value != null)
-                    return ('&', $"{o.DisplayName}（产物：{o.heldObject.Value.DisplayName}）", "collect_machines 批量收，或 interact 收这台");
+                {
+                    var (mCh, mName, mHint) = FormatMachineNearbyFeature(o.DisplayName, readyForHarvest: true, heldName: o.heldObject.Value.DisplayName, minutesUntilReady: 0, isEmptyMachine: false);
+                    return (mCh, mName, mHint);
+                }
                 if (o is Chest { giftbox.Value: true } gift)
                 {
                     string items = string.Join("、", gift.Items.Where(i => i != null).Select(i => $"{Util.ItemDisplayName(i)}x{i.Stack}"));
@@ -1243,9 +2080,15 @@ namespace BlindWhaleFarmer
                     return ('X', $"{o.DisplayName}（音色 {sound}）", "interact 调音（可传 times=N 连调 N 下）");
                 }
                 if (o.heldObject.Value != null && o.MinutesUntilReady > 0)
-                    return ('X', $"{o.DisplayName}（加工中：{o.heldObject.Value.DisplayName}，还需 {o.MinutesUntilReady} 分钟）", "");
+                {
+                    var (mCh, mName, mHint) = FormatMachineNearbyFeature(o.DisplayName, readyForHarvest: false, heldName: o.heldObject.Value.DisplayName, minutesUntilReady: o.MinutesUntilReady, isEmptyMachine: false);
+                    return (mCh, mName, mHint);
+                }
                 if (o.heldObject.Value == null && o.bigCraftable.Value && o.GetMachineData() != null)
-                    return ('X', $"{o.DisplayName}（空着，可以放料：interact 传 item=原料名把原料放进去，收成品直接 interact）", "机器/设备");
+                {
+                    var (mCh, mName, mHint) = FormatMachineNearbyFeature(o.DisplayName, readyForHarvest: false, heldName: null, minutesUntilReady: 0, isEmptyMachine: true);
+                    return (mCh, mName, mHint);
+                }
                 return ('X', Util.ItemDisplayName(o), o.bigCraftable.Value ? "机器/设备" : "");
             }
 
@@ -1293,6 +2136,44 @@ namespace BlindWhaleFarmer
                 }
             }
             return ('\0', null, null);
+        }
+
+        internal const string ProcessingMachineHint = "剩余时间用 list_machines 看";
+
+        /// <summary>附近物体里机器按“机器名+状态/产物”合组（可收 / 加工中 / 空着），不按剩余分钟拆组，避免多台机器占满 40 组上限。纯函数便于单测。</summary>
+        internal static (char ch, string name, string hint) FormatMachineNearbyFeature(
+            string machineName, bool readyForHarvest, string heldName, int minutesUntilReady, bool isEmptyMachine)
+        {
+            if (readyForHarvest && !string.IsNullOrEmpty(heldName))
+                return ('&', $"{machineName}（可收：{heldName}）", "collect_machines 批量收，或 interact 收这台");
+            if (!string.IsNullOrEmpty(heldName) && minutesUntilReady > 0)
+                return ('X', $"{machineName}（加工中：{heldName}）", ProcessingMachineHint);
+            if (isEmptyMachine)
+                return ('X', $"{machineName}（空着，可以放料：interact 传 item=原料名把原料放进去，收成品直接 interact）", "机器/设备");
+            return ('X', machineName, "机器/设备");
+        }
+
+        /// <summary>格式化附近物体分组列表：加工中机器的“剩余时间用 list_machines 看”不在每组重复，整段末尾只写一次。纯函数便于单测。</summary>
+        internal static string FormatNearbyGroupLines(IEnumerable<(string key, string hint, string coords)> entries)
+        {
+            var sb = new StringBuilder();
+            bool hasProcessingMachine = false;
+            foreach (var (key, hint, coords) in entries)
+            {
+                if (hint == ProcessingMachineHint)
+                {
+                    hasProcessingMachine = true;
+                    sb.AppendLine($"- {key}：{coords}");
+                }
+                else
+                {
+                    string h = !string.IsNullOrEmpty(hint) ? $" [{hint}]" : "";
+                    sb.AppendLine($"- {key}{h}：{coords}");
+                }
+            }
+            if (hasProcessingMachine)
+                sb.AppendLine($"（加工中机器的{ProcessingMachineHint}）");
+            return sb.ToString().TrimEnd();
         }
 
         /// <summary>野树品种名。游戏数据（Data/WildTrees）里没有显示名，按 Tree.cs 里的类型编号对：1 橡树 2 枫树 3 松树 6/9 棕榈 7 蘑菇树 8 桃花心木 10/11/12 绿雨树 13 神秘树；冬天的 4/5 游戏本身会当成 1/2。</summary>
@@ -1354,11 +2235,7 @@ namespace BlindWhaleFarmer
                 var p = new Point((int)rc.Tile.X, (int)rc.Tile.Y);
                 Add(ClumpName(rc) + $"（{rc.width.Value}x{rc.height.Value}，坐标是左上角）", "", p);
             }
-            if (loc is Forest nearForest && (nearForest.travelingMerchantDay || nearForest.ShouldTravelingMerchantVisitToday()) && Game1.timeOfDay < 2000)
-            {
-                var cart = nearForest.GetTravelingMerchantCartTile();
-                Add("旅行货车（猪车）", "open_shop 打开商店，或 interact", new Point(cart.X + 4, cart.Y + 1));
-            }
+            // 旅行货车（猪车）在 Forest 时已在“位置”段给出柜台坐标、收摊时间与 open_shop/interact，这里不再重复列出。
             foreach (var b in loc.buildings)
             {
                 var p = new Point(b.tileX.Value, b.tileY.Value);
@@ -1409,11 +2286,12 @@ namespace BlindWhaleFarmer
                 sb.AppendLine("无");
                 return;
             }
-            foreach (var g in groups.OrderBy(g => g.Value.Min(p => Util.Manhattan(p, pt))).Take(40))
-            {
-                string hint = hints.TryGetValue(g.Key, out var h) ? $" [{h}]" : "";
-                sb.AppendLine($"- {g.Key}{hint}：{Util.Coords(g.Value.OrderBy(p => Util.Manhattan(p, pt)), 12)}");
-            }
+            var ordered = groups.OrderBy(g => g.Value.Min(p => Util.Manhattan(p, pt))).Take(40)
+                .Select(g => (
+                    key: g.Key,
+                    hint: hints.TryGetValue(g.Key, out var h) ? h : "",
+                    coords: Util.Coords(g.Value.OrderBy(p => Util.Manhattan(p, pt)), 12)));
+            sb.AppendLine(FormatNearbyGroupLines(ordered));
         }
 
         private void AppendMap(StringBuilder sb, GameLocation loc, Point pt)
@@ -1502,7 +2380,7 @@ namespace BlindWhaleFarmer
             return Pathfinder.IsPassable(loc, x, y) ? '.' : '#';
         }
 
-        private void AppendQuests(StringBuilder sb)
+        private void AppendQuests(StringBuilder sb, bool compact = false)
         {
             var quests = Game1.player.questLog;
             var orders = Game1.player.team.specialOrders.Where(order => !order.IsHidden()).ToList();
@@ -1513,6 +2391,7 @@ namespace BlindWhaleFarmer
             var ranked = quests.Select(q => (q, reminder: GameActions.QuestReminder(q)))
                 .OrderByDescending(e => e.reminder != null && e.q.IsTimedQuest() && e.q.GetDaysLeft() <= 1)
                 .ThenByDescending(e => e.reminder != null);
+            bool omittedHowTo = false;
             foreach (var (q, reminder) in ranked.Take(8))
             {
                 string obj = "";
@@ -1527,13 +2406,21 @@ namespace BlindWhaleFarmer
                 // 布告栏每天刷新，沙漠节钓鱼挑战每天可接；其余按 Data/Quests 识别剧情或信件任务。
                 bool? repeatable = q.dailyQuest.Value || q.id.Value == "98765" ? true
                     : q.id.Value is string id && DataLoader.Quests(Game1.content).ContainsKey(id) ? false : null;
-                string labels = GameActions.QuestLabels(!q.completed.Value && q.IsTimedQuest(), q.GetDaysLeft(), repeatable);
-                string how = q.completed.Value ? null : GameActions.QuestHowTo(q);
+                bool isTimed = !q.completed.Value && q.IsTimedQuest();
+                int daysLeft = q.GetDaysLeft();
+                string labels = GameActions.QuestLabels(isTimed, daysLeft, repeatable);
+                bool includeHow = ShouldIncludeQuestHowTo(compact, isTimed, daysLeft, q.completed.Value);
+                string rawHow = q.completed.Value ? null : GameActions.QuestHowTo(q);
+                string how = includeHow ? rawHow : null;
+                if (!includeHow && rawHow != null)
+                    omittedHowTo = true;
                 if (reminder != null)
-                    sb.AppendLine($"- 【任务提醒：{reminder}】{q.GetName()}{labels}：{obj}。下一步：{how ?? "先处理任务目标中能完成的一步"}");
+                    sb.AppendLine($"- 【任务提醒：{reminder}】{q.GetName()}{labels}：{obj}" + (how != null ? $"。下一步：{how}" : (compact ? "（怎么做见 section=任务）" : "。下一步：先处理任务目标中能完成的一步")));
                 else
                     sb.AppendLine($"- {q.GetName()}{labels}：{obj}{(q.completed.Value ? "（已完成）" : "")}{(how != null ? "。怎么做：" + how : "")}");
             }
+            if (omittedHowTo)
+                sb.AppendLine("（非即将到期任务的“怎么做”已省略，详情见 section=任务 或 full=true）");
             foreach (var order in orders)
             {
                 string status = order.questState.Value switch
@@ -1559,13 +2446,38 @@ namespace BlindWhaleFarmer
             }
         }
 
+        /// <summary>节日进行中的界面说明（统一放在“当前界面”段，避免与“基本状态”重复）。纯函数便于单测。</summary>
+        internal static string FormatFestivalMenuLine(bool mainRunning, bool isMasterGame, string shopSummary, int? starTokens)
+        {
+            if (mainRunning)
+                return "【节日主活动已经开始了】马上用 festival start 加入（会自动过对白、捡彩蛋或钓鱼），大家要一起看完，别 festival leave";
+            string shopHint = !string.IsNullOrEmpty(shopSummary)
+                ? $"；场内商店：{shopSummary}（open_shop 或 festival shop 打开，buy 购买）"
+                : "";
+            string tokenHint = starTokens.HasValue ? $"（当前星星币：{starTokens.Value}）" : "";
+            return isMasterGame
+                ? $"你正在节日里{tokenHint}：时间不走，普通工具不能用（对话框打开时先用 dialogue 说完）。用 festival greet 打招呼、open_shop 逛摊位、festival start 开始主活动、festival leave 离开{shopHint}"
+                : $"你正在节日里{tokenHint}：时间不走，普通工具不能用（对话框打开时先用 dialogue 说完）。用 festival greet 打招呼、open_shop 逛摊位；主活动只有主机能开始，用 festival start 做好准备并等主机开始；festival leave 离开{shopHint}";
+        }
+
         public string DescribeMenu()
         {
             var sb = new StringBuilder();
-            if (Game1.eventUp && GameActions.FestivalMainRunning(Game1.CurrentEvent))
-                sb.AppendLine("节日主活动进行中：用 festival start 接着参加（会自动过对白、捡彩蛋或钓鱼）。");
-            else if (Game1.eventUp && Game1.CurrentEvent is { isFestival: true })
-                sb.AppendLine("你在节日里：时间停止，移动和干活的工具都不能用。用 leave_festival 离开节日回去继续干活（对话框打开时先用 dialogue 说完）。");
+            if (Game1.CurrentEvent is { isFestival: true } festEv)
+            {
+                bool mainRunning = GameActions.FestivalMainRunning(festEv);
+                string shopSummary = null;
+                int? starTokens = null;
+                if (!mainRunning)
+                {
+                    var shops = GameActions.ShopsHere(Game1.currentLocation);
+                    if (shops.Count > 0)
+                        shopSummary = string.Join("、", shops.Select(s => s.Describe()));
+                    if (festEv.isSpecificFestival("fall16"))
+                        starTokens = Game1.player.festivalScore;
+                }
+                sb.AppendLine(FormatFestivalMenuLine(mainRunning, Game1.IsMasterGame, shopSummary, starTokens));
+            }
             else if (Game1.eventUp && Game1.CurrentEvent != null)
                 sb.AppendLine($"正在播放剧情/节日事件{(Game1.CurrentEvent.skippable ? "（可以用 skip_event 跳过）" : "")}。剧情中出现对话时用 dialogue 推进。");
 

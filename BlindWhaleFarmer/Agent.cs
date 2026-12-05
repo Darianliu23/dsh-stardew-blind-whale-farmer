@@ -15,7 +15,7 @@ namespace BlindWhaleFarmer
     /// <summary>AI 主循环：观察 → 调用 DeepSeek → 执行工具 → 记录 → 循环。运行在后台线程。</summary>
     internal sealed class Agent
     {
-        internal const string Rules = @"你是一个正在玩《星露谷物语》(Stardew Valley) 的 AI 玩家。你看不到画面，游戏状态会以文字形式给你：基本状态、当前界面、背包、出口、人物、作物、附近物体列表和一张以你为中心的字符地图。你通过调用工具来行动。
+        internal const string Rules = @"你是一个正在玩《星露谷物语》(Stardew Valley) 的 AI 玩家。你看不到画面，游戏状态会以文字形式给你：基本状态、当前界面、背包、出口、人物、作物、附近物体列表和一张以你为中心的字符地图。你通过调用工具来行动。默认给出的是紧凑状态：箱子、农场机器、出口坐标、其他地点村民、穿戴、非即将到期任务的做法只留摘要，要看详单用 get_state 传 section（如 箱子/machines/出口/人物/穿戴/任务）或对应查询工具，查到的结果下一步会出现在“上一步查到的信息”里。
 
 ## 坐标
 - 每个地点是一张格子地图，x 向右增大，y 向下增大。所有工具里的 x,y 都是这个地点的格子坐标。
@@ -31,6 +31,7 @@ namespace BlindWhaleFarmer
 7. 身边有会打人的怪时（状态或结果里出现“⚠ 附近有 N 只怪”“干活时被攻击了”），先用 fight 清怪再继续干活；生命低于 30% 又没有回血食物就先撤退离开这张地图。
 8. 出门前先在农场 tidy_backpack 并传 purpose（下矿 mine、钓鱼 fish、种地 farm、去镇上 town）：只带这次用得上的，空出位置装收获；背包满了也用它整理，或 store_items 存指定的东西；再把今天要换钱的作物 ship_items 放进出货箱；不要为了腾地方第一时间 sell 掉，收集包要的材料尤其不能卖。
    背包里标了【留着：…】的是任务、特别订单、收集包要交的东西：别吃、别卖、别扔。
+   【玩家要留着的东西】不卖/不出货/不吃/不扔/不种/不送（交任务可以）；写了“留到”的到那天自动放开并提醒；增删用 reserve_items。
    箱子里有什么看状态里的“箱子”一节，找某样东西用 list_chests，不要凭记忆猜；update_notes 里不用抄背包和箱子的内容。
 9. 出现剧情或对话框时，用 dialogue 推进或 skip_event 跳过；不要用 wait 等剧情结束（剧情里时间是停的）。
 10. 玩家可能给这次游玩设了时长（状态最前面的【本次游玩…】）：快到上限时把手上的活收尾、留出回家睡觉的时间；提示时间到了就 sleep，然后向玩家汇报这次做了什么、下次打算做什么。
@@ -44,6 +45,8 @@ namespace BlindWhaleFarmer
         private readonly ModEntry mod;
         private readonly object logLock = new();
         private readonly List<string> log = new();
+        private readonly object lastQueriesLock = new();
+        private List<QueryEntry> lastStepQueries = new();
         private CancellationTokenSource cts;
         private Task loop;
         private DeepSeekClient client;
@@ -55,6 +58,12 @@ namespace BlindWhaleFarmer
 
         public volatile bool IsThinking;
         public string Notes = "";
+        internal const int NotesDisplayLimit = 1500;
+        internal const int NotesPreviewLength = 500;
+        internal const int LastQueryBlockMaxChars = 3000;
+        internal readonly NotesReminderTracker NotesReminder = new();
+
+        internal readonly record struct QueryEntry(string ToolName, string Arguments, string Result);
         public long TotalPromptTokens;
         public long TotalCacheHitTokens;
         public long TotalCompletionTokens;
@@ -84,6 +93,7 @@ namespace BlindWhaleFarmer
             consecutiveErrors = 0;
             emptyTurns = 0;
             StoppedOnItsOwn = false;
+            SetLastStepQueries(null);
             mod.Hud.SetStatus("AI 已启动");
             mod.Monitor.Log("AI 已启动。", LogLevel.Info);
             loop = Task.Run(() => RunLoop(cts.Token));
@@ -121,6 +131,80 @@ namespace BlindWhaleFarmer
                 log.Clear();
                 totalLogged = 0;
             }
+            SetLastStepQueries(null);
+        }
+
+        internal void SetLastStepQueries(IEnumerable<QueryEntry> entries)
+        {
+            lock (lastQueriesLock)
+                lastStepQueries = entries?.ToList() ?? new List<QueryEntry>();
+        }
+
+        internal IReadOnlyList<QueryEntry> GetLastStepQueries()
+        {
+            lock (lastQueriesLock)
+                return lastStepQueries.ToList();
+        }
+
+        internal static bool IsQueryTool(string toolName) =>
+            !string.IsNullOrEmpty(toolName) && Tools.ReadOnlyTools.Contains(toolName);
+
+        internal static bool IsToolCallFailed(string toolName, string result)
+        {
+            if (string.IsNullOrEmpty(result))
+                return true;
+            if (toolName == "get_state")
+                return result.StartsWith("失败") || result.StartsWith("错误");
+            return !result.StartsWith("成功");
+        }
+
+        /// <summary>
+        /// 格式化“上一步查到的信息”块：只保留最近一步的只读查询结果全文，总长不超过 maxChars（默认 3000 字），
+        /// 超出时从后往前截断并注明“已截断”。纯函数便于单测。
+        /// </summary>
+        internal static string FormatLastQueryResults(IReadOnlyList<QueryEntry> entries, int maxChars = LastQueryBlockMaxChars)
+        {
+            if (entries == null || entries.Count == 0 || maxChars <= 0)
+                return null;
+            var sb = new StringBuilder();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var e = entries[i];
+                if (i > 0)
+                    sb.AppendLine().AppendLine();
+                string args = OneLine(e.Arguments ?? "{}", 120);
+                sb.Append("### ").Append(e.ToolName).Append('(').Append(args).Append(')').AppendLine();
+                sb.Append((e.Result ?? "").Trim());
+            }
+            string body = sb.ToString();
+            if (body.Length <= maxChars)
+                return body;
+            string suffix = $"\n…（已截断，超过 {maxChars} 字上限）";
+            if (maxChars <= suffix.Length)
+                return ClipPrefix(suffix.TrimStart(), maxChars);
+            int keep = maxChars - suffix.Length;
+            return ClipPrefix(body, keep) + suffix;
+        }
+
+        /// <summary>内置 AI 的 get_state 工具实现：复用 McpServer 的参数解析与段落过滤，只读且不写 Once / DailyHintTracker，也不消费聊天/动作外物品等一次性事件。</summary>
+        internal string QueryState(JsonObject args)
+        {
+            var parsed = McpServer.ParseGetStateArgs(args);
+            if (!parsed.ok)
+                return parsed.error;
+            string section = parsed.section;
+            bool full = parsed.full;
+            bool compact = !full && section == null;
+            var sectionFilter = McpServer.BuildSectionFilter(section);
+            var explicitSectionFilter = McpServer.BuildExplicitSectionFilter(section);
+            SyncNotesMilestones();
+            string raw = mod.Observer.Build(full: full, includeRecentScreen: false, record: false, sectionFilter: sectionFilter, compact: compact, noCollapse: true, forceFullSection: explicitSectionFilter, consumeEvents: false);
+            if (section != null)
+            {
+                string notesContent = FormatNotesForState(Notes, fullNotes: true, includeSectionHint: false);
+                raw = McpServer.FilterSectionsWithNotes(raw, section, notesContent);
+            }
+            return raw;
         }
 
         /// <summary>
@@ -142,14 +226,174 @@ namespace BlindWhaleFarmer
             }
         }
 
-        public string UpdateNotes(string notes)
+        /// <summary>按字符数安全截断开头，避免拆断 UTF-16 代理对。</summary>
+        internal static string ClipPrefix(string text, int maxChars)
         {
-            Notes = notes.Length > 1200 ? notes.Substring(0, 1200) : notes;
-            mod.SaveNotes();
-            return "成功：笔记已更新";
+            if (string.IsNullOrEmpty(text) || maxChars <= 0)
+                return "";
+            if (text.Length <= maxChars)
+                return text;
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(text[cut - 1]))
+                cut--;
+            return text.Substring(0, cut).TrimEnd();
         }
 
-        private JsonArray BuildMessages(string observation)
+        internal static string FormatUpdateNotesReply(string notes)
+        {
+            int len = (notes ?? "").Trim().Length;
+            if (len > NotesDisplayLimit)
+                return $"成功：笔记已更新（共 {len} 字）。笔记超过 {NotesDisplayLimit} 字，平时状态里只会显示开头；建议精简、删掉已完成或过时的内容";
+            return $"成功：笔记已更新（共 {len} 字）";
+        }
+
+        internal static string FormatNotesForState(string notes, bool fullNotes = false, bool includeSectionHint = true)
+        {
+            if (string.IsNullOrWhiteSpace(notes))
+                return includeSectionHint
+                    ? "（空。建议用 update_notes 写下目标和计划，换会话后也能接着玩）"
+                    : "（空。建议先用 update_notes 写下目标和计划）";
+            string trimmed = notes.Trim();
+            if (trimmed.Length <= NotesDisplayLimit)
+                return trimmed;
+            if (fullNotes)
+                return $"{trimmed}\n（笔记共 {trimmed.Length} 字，超过 {NotesDisplayLimit} 字；建议用 update_notes 精简、删掉过时内容）";
+            string preview = ClipPrefix(trimmed, NotesPreviewLength);
+            return includeSectionHint
+                ? $"{preview}…\n（笔记共 {trimmed.Length} 字，用 section=notes 看全文；超过 {NotesDisplayLimit} 字，建议用 update_notes 精简、删掉过时内容）"
+                : $"{preview}…\n（笔记共 {trimmed.Length} 字，已省略后文；超过 {NotesDisplayLimit} 字，建议用 update_notes 精简、删掉过时内容）";
+        }
+
+        internal readonly record struct NotesMilestoneSnapshot(
+            int TotalDays,
+            int HouseUpgradeLevel,
+            uint QuestsCompleted,
+            bool GreenhouseUnlocked,
+            bool BusRepaired,
+            bool MinecartsRepaired,
+            bool QuarryBridgeRepaired,
+            bool BoatRepaired,
+            bool CommunityComplete,
+            bool HasSkullKey,
+            bool HasRustyKey);
+
+        /// <summary>跟踪新的一天与可靠可检测的大事（交任务、房子升级、开新地图/设施等），同一件事只提醒一次更新笔记。</summary>
+        internal sealed class NotesReminderTracker
+        {
+            private readonly object gate = new();
+            private readonly HashSet<string> remindedKeys = new(StringComparer.Ordinal);
+            private NotesMilestoneSnapshot? last;
+            private readonly List<string> pendingReasons = new();
+
+            public void Reset()
+            {
+                lock (gate)
+                {
+                    remindedKeys.Clear();
+                    last = null;
+                    pendingReasons.Clear();
+                }
+            }
+
+            public void Sync(NotesMilestoneSnapshot snap)
+            {
+                lock (gate)
+                {
+                    if (last == null)
+                    {
+                        last = snap;
+                        return;
+                    }
+                    var prev = last.Value;
+                    last = snap;
+
+                    var reasons = new List<string>();
+                    void TryAdd(string key, string reason)
+                    {
+                        if (remindedKeys.Add(key))
+                            reasons.Add(reason);
+                    }
+
+                    if (snap.TotalDays > prev.TotalDays)
+                        TryAdd($"day:{snap.TotalDays}", "新的一天开始了");
+                    if (snap.HouseUpgradeLevel > prev.HouseUpgradeLevel)
+                        TryAdd($"house:{snap.HouseUpgradeLevel}", $"房子升级到了 {snap.HouseUpgradeLevel} 级");
+                    if (snap.QuestsCompleted > prev.QuestsCompleted)
+                        TryAdd($"quest:{snap.QuestsCompleted}", "刚完成了任务");
+                    if (snap.GreenhouseUnlocked && !prev.GreenhouseUnlocked)
+                        TryAdd("unlock:greenhouse", "温室解锁了");
+                    if (snap.BusRepaired && !prev.BusRepaired)
+                        TryAdd("unlock:bus", "去沙漠的巴士修好了");
+                    if (snap.MinecartsRepaired && !prev.MinecartsRepaired)
+                        TryAdd("unlock:minecarts", "矿车修好了");
+                    if (snap.QuarryBridgeRepaired && !prev.QuarryBridgeRepaired)
+                        TryAdd("unlock:quarry", "采石场的桥修好了");
+                    if (snap.BoatRepaired && !prev.BoatRepaired)
+                        TryAdd("unlock:boat", "去姜岛的船修好了");
+                    if (snap.CommunityComplete && !prev.CommunityComplete)
+                        TryAdd("unlock:cc", "社区中心/Joja 路线完成了");
+                    if (snap.HasSkullKey && !prev.HasSkullKey)
+                        TryAdd("unlock:skullkey", "拿到了头骨钥匙");
+                    if (snap.HasRustyKey && !prev.HasRustyKey)
+                        TryAdd("unlock:rustykey", "拿到了生锈钥匙");
+
+                    foreach (var reason in reasons)
+                    {
+                        if (!pendingReasons.Contains(reason))
+                            pendingReasons.Add(reason);
+                    }
+                }
+            }
+
+            public void MarkUpdated()
+            {
+                lock (gate)
+                    pendingReasons.Clear();
+            }
+
+            public string TakeReminder()
+            {
+                lock (gate)
+                {
+                    if (pendingReasons.Count == 0)
+                        return null;
+                    string reason = string.Join("、", pendingReasons.Take(3));
+                    pendingReasons.Clear();
+                    return $"（提示：{reason}，需要的话更新笔记）";
+                }
+            }
+        }
+
+        public void SyncNotesMilestones()
+        {
+            if (!Context.IsWorldReady || Game1.player == null)
+                return;
+            var master = Game1.MasterPlayer;
+            var mails = master?.mailReceived;
+            var snap = new NotesMilestoneSnapshot(
+                TotalDays: Game1.Date.TotalDays,
+                HouseUpgradeLevel: Game1.player.HouseUpgradeLevel,
+                QuestsCompleted: Game1.player.stats.QuestsCompleted,
+                GreenhouseUnlocked: Game1.getFarm()?.greenhouseUnlocked.Value == true,
+                BusRepaired: Exits.BusRepaired,
+                MinecartsRepaired: mails != null && (mails.Contains("ccBoilerRoom") || mails.Contains("jojaBoilerRoom")),
+                QuarryBridgeRepaired: mails != null && (mails.Contains("ccCraftsRoom") || mails.Contains("jojaCraftsRoom")),
+                BoatRepaired: Exits.BoatRepaired,
+                CommunityComplete: mails != null && (mails.Contains("ccIsComplete") || mails.Contains("jojaMemberComplete")),
+                HasSkullKey: master?.hasSkullKey == true,
+                HasRustyKey: master?.hasRustyKey == true);
+            NotesReminder.Sync(snap);
+        }
+
+        public string UpdateNotes(string notes)
+        {
+            Notes = notes ?? "";
+            NotesReminder.MarkUpdated();
+            mod.SaveNotes();
+            return FormatUpdateNotesReply(Notes);
+        }
+
+        internal JsonArray BuildMessages(string observation)
         {
             string system = SystemPrompt;
             if (!string.IsNullOrWhiteSpace(mod.Config.ExtraInstructions))
@@ -165,12 +409,23 @@ namespace BlindWhaleFarmer
                 user.AppendLine();
             }
             user.AppendLine("# 你的长期笔记");
-            user.AppendLine(string.IsNullOrWhiteSpace(Notes) ? "（空。建议先用 update_notes 写下目标和计划）" : Notes);
+            // 笔记照旧给内置 AI 全文并保留超长精简提醒
+            user.AppendLine(FormatNotesForState(Notes, fullNotes: true, includeSectionHint: false));
+            if (NotesReminder.TakeReminder() is string reminder)
+                user.AppendLine(reminder);
             user.AppendLine();
             user.AppendLine("# 最近的行动记录（旧 → 新）");
             user.AppendLine(RecentLog());
             user.AppendLine();
+            if (FormatLastQueryResults(GetLastStepQueries()) is string lastQueries)
+            {
+                user.AppendLine("# 上一步查到的信息");
+                user.AppendLine(lastQueries);
+                user.AppendLine();
+            }
             user.AppendLine("# 当前游戏状态");
+            if (mod.Session?.Status() is string session)
+                user.AppendLine("【" + session + "】");
             user.AppendLine(observation);
             user.AppendLine();
             user.AppendLine("请简短说明判断和计划，然后调用工具行动。");
@@ -211,7 +466,11 @@ namespace BlindWhaleFarmer
                     string observation;
                     try
                     {
-                        observation = await mod.MainThread.Invoke(() => mod.Observer.Build(full: true)).ConfigureAwait(false);
+                        observation = await mod.MainThread.Invoke(() =>
+                        {
+                            SyncNotesMilestones();
+                            return mod.Observer.Build(compact: true, record: false, noCollapse: true);
+                        }).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -281,6 +540,7 @@ namespace BlindWhaleFarmer
                     }
                     emptyTurns = 0;
 
+                    var stepQueries = new List<QueryEntry>();
                     foreach (var call in reply.ToolCalls.Take(Math.Max(1, mod.Config.MaxActionsPerStep)))
                     {
                         if (ct.IsCancellationRequested)
@@ -291,12 +551,16 @@ namespace BlindWhaleFarmer
                         AddLog($"[{mod.CurrentStamp}] {call.Name}({args}) → {OneLine(result, 400)}");
                         mod.Hud.SetAction($"{call.Name} → {OneLine(result, 80)}");
 
-                        bool failed = !result.StartsWith("成功");
+                        if (IsQueryTool(call.Name))
+                            stepQueries.Add(new QueryEntry(call.Name, call.Arguments ?? "{}", result));
+
+                        bool failed = IsToolCallFailed(call.Name, result);
                         bool menuOpen = await mod.MainThread.Invoke(() => Game1.activeClickableMenu != null || Game1.eventUp || Game1.currentMinigame != null).ConfigureAwait(false);
                         // 失败或者弹出了界面，剩下的计划可能已经不合适了，重新观察
-                        if (failed || (menuOpen && call.Name is not ("dialogue" or "buy" or "sell" or "open_shop" or "menu_click")))
+                        if (failed || (menuOpen && call.Name is not ("dialogue" or "buy" or "sell" or "open_shop" or "menu_click" or "get_state")))
                             break;
                     }
+                    SetLastStepQueries(stepQueries);
                 }
             }
             catch (OperationCanceledException)

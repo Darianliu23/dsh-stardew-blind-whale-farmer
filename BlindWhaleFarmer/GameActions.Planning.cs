@@ -195,7 +195,7 @@ namespace BlindWhaleFarmer
                 parts.Add("设置里的：" + string.Join("、", fromSettings));
             if (fromSave.Count > 0)
                 parts.Add("这个存档里记下的：" + string.Join("、", fromSave));
-            return string.Join("；", parts) + "。不卖、不出货、不吃、不扔、不种、不送（交任务可以）；写了“留到”的到那天会自动放开并提醒你。玩家说要留别的东西或说不用留了，用 reserve_items 改";
+            return string.Join("；", parts);
         }
 
         /// <summary>
@@ -720,7 +720,7 @@ namespace BlindWhaleFarmer
         internal static bool IsSprinklerWinterClutterOnly(bool isOutdoors, bool isGreenhouse, bool seedsIgnoreSeasons, bool isWinter) =>
             isOutdoors && !isGreenhouse && !seedsIgnoreSeasons && isWinter;
 
-        internal static string FormatSprinklerCoverageHint(int sprinklerCount, int bareOrClutter, int emptyDirt, bool clutterOnly = false)
+        internal static string FormatSprinklerCoverageHint(int sprinklerCount, int bareOrClutter, int emptyDirt, bool clutterOnly = false, string tillBounds = null)
         {
             if (sprinklerCount <= 0)
                 return null;
@@ -728,12 +728,14 @@ namespace BlindWhaleFarmer
                 return bareOrClutter >= 5
                     ? $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格杂物，可先 clear_area 清掉"
                     : null;
-            if (bareOrClutter + emptyDirt < 5)
+            if (bareOrClutter + emptyDirt < 1)
                 return null;
+            string bareHint = !string.IsNullOrEmpty(tillBounds) ? $"（till_area {tillBounds}）" : "";
+            string bareCmd = !string.IsNullOrEmpty(tillBounds) ? $"till_area {tillBounds}" : "till_area";
             if (bareOrClutter > 0 && emptyDirt > 0)
-                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物、{emptyDirt} 格空耕地，可先 till_area / plant_seeds 补满";
+                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物{bareHint}、{emptyDirt} 格空耕地，可先 till_area / plant_seeds 补满";
             if (bareOrClutter > 0)
-                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物，可先 till_area 补满";
+                return $"已有 {sprinklerCount} 台洒水器范围里还有 {bareOrClutter} 格荒地/杂物，可先 {bareCmd} 补满";
             return $"已有 {sprinklerCount} 台洒水器范围里还有 {emptyDirt} 格空耕地，可先 plant_seeds 补满";
         }
 
@@ -744,6 +746,7 @@ namespace BlindWhaleFarmer
             bool clutterOnly = IsSprinklerWinterClutterOnly(loc.IsOutdoors, loc.IsGreenhouse, loc.SeedsIgnoreSeasonsHere(), Game1.season == Season.Winter);
             var seen = new HashSet<Point>();
             int sprinklersWithGaps = 0, bareOrClutter = 0, emptyDirt = 0;
+            int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
             foreach (var kv in loc.objects.Pairs)
             {
                 if (!kv.Value.IsSprinkler())
@@ -774,13 +777,18 @@ namespace BlindWhaleFarmer
                     else if (Tillable(loc, p) || SprinklerClutter(loc, p))
                     {
                         bareOrClutter++;
+                        if (p.X < minX) minX = p.X;
+                        if (p.Y < minY) minY = p.Y;
+                        if (p.X > maxX) maxX = p.X;
+                        if (p.Y > maxY) maxY = p.Y;
                         hasGap = true;
                     }
                 }
                 if (hasGap)
                     sprinklersWithGaps++;
             }
-            return FormatSprinklerCoverageHint(sprinklersWithGaps, bareOrClutter, emptyDirt, clutterOnly);
+            string tillBounds = !clutterOnly && bareOrClutter > 0 ? $"{minX},{minY},{maxX},{maxY}" : null;
+            return FormatSprinklerCoverageHint(sprinklersWithGaps, bareOrClutter, emptyDirt, clutterOnly, tillBounds);
         }
 
         /// <summary>
@@ -904,9 +912,6 @@ namespace BlindWhaleFarmer
             if (scattered > 0)
                 sb.Append($"；零散耕地 {scattered} 格" + (scatteredCrops > 0 ? $"（其中 {scatteredCrops} 株作物，收完别再往这里种）" : "")
                     + "，plant_seeds 不会往零散耕地上种，空着的过几天会自己消失");
-            sb.Append("。一块田种一种作物（或者同一季、一起收的几种），不同作物可以分开开几块田；新田挑方便的地方开（离家、出货箱、水边近，留出走的路和放洒水器的位置），不用非挨着老田；每块田开得方方正正，好浇水、好放洒水器");
-            if (SprinklerSpareTiles(loc) is string spare)
-                sb.Append("；" + spare);
             if (SuggestFieldExpansion(loc) is string ext && big.Sum(f => f.Empty) < 6)
                 sb.Append("；" + ext);
             return sb.ToString();
@@ -1050,30 +1055,6 @@ namespace BlindWhaleFarmer
             for (int i = c.currentPhase.Value; i < c.phaseDays.Count - 1; i++)
                 left += c.phaseDays[i];
             return $"大约 {Math.Max(1, left)} 天后成熟，收了就能放";
-        }
-
-        /// <summary>
-        /// 洒水器浇得到、但还空着的格子：没开垦的（till_area）和空耕地（plant_seeds）。冬天户外种不了东西，不提。没有洒水器或者都种上了返回 null。
-        /// </summary>
-        internal static string SprinklerSpareTiles(GameLocation loc)
-        {
-            var covered = SprinklerCovered(loc);
-            if (covered.Count == 0 || (loc.IsOutdoors && loc.GetSeason() == Season.Winter))
-                return null;
-            var untilled = covered.Select(v => new Point((int)v.X, (int)v.Y)).Where(p => Tillable(loc, p)).ToList();
-            int emptyDirt = covered.Count(v => !loc.Objects.ContainsKey(v) && loc.terrainFeatures.TryGetValue(v, out var f)
-                && f is HoeDirt { crop: null } && loc.isTileOnMap((int)v.X, (int)v.Y) && TillSiteAllowed(loc, v.ToPoint()));
-            if (untilled.Count == 0 && emptyDirt == 0)
-                return null;
-            var parts = new List<string>();
-            if (untilled.Count > 0)
-            {
-                int x1 = untilled.Min(p => p.X), y1 = untilled.Min(p => p.Y), x2 = untilled.Max(p => p.X), y2 = untilled.Max(p => p.Y);
-                parts.Add($"{untilled.Count} 格还没开垦（till_area {x1},{y1},{x2},{y2} 会只开能开的格子）");
-            }
-            if (emptyDirt > 0)
-                parts.Add($"{emptyDirt} 格是空耕地（plant_seeds 会补种）");
-            return "洒水器浇得到、但还空着的格子：" + string.Join("，", parts) + "。种在这些格子上就不用自己浇水";
         }
 
         /// <summary>

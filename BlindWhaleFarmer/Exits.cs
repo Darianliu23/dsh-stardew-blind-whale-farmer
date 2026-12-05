@@ -46,6 +46,8 @@ namespace BlindWhaleFarmer
             FriendNpc == null || from.IsWinterHere()
             || (Game1.player.friendshipData.TryGetValue(FriendNpc, out var f) && f.Points >= FriendPoints);
 
+        public string DisplayTarget() => Exits.FriendlyExitTarget(Target, Building?.buildingType.Value, Tile);
+
         public string Describe()
         {
             string kind = Kind switch
@@ -56,13 +58,47 @@ namespace BlindWhaleFarmer
                 ExitKind.Minecart => "矿车",
                 _ => "建筑门"
             };
-            return $"{kind} ({Tile.X},{Tile.Y}) → {Target}{Note}";
+            string shownTarget = DisplayTarget();
+            return $"{kind} ({Tile.X},{Tile.Y}) → {shownTarget}{Note}";
         }
     }
 
     /// <summary>计算每个地点的出口，并在地点之间做广度优先搜索规划路线。</summary>
     internal static class Exits
     {
+        /// <summary>判断地点唯一名末尾是否带 36 位 GUID（如农场建造的 Coop/Barn/Shed 室内名）。</summary>
+        internal static bool HasGuidSuffix(string name) =>
+            !string.IsNullOrEmpty(name) && name.Length >= 36 && Guid.TryParse(name.AsSpan(name.Length - 36), out _);
+
+        internal static string BuildingDisplayName(string buildingType)
+        {
+            if (string.IsNullOrWhiteSpace(buildingType))
+                return "建筑";
+            return buildingType switch
+            {
+                "Coop" => "鸡舍",
+                "Big Coop" => "大鸡舍",
+                "Deluxe Coop" => "高级鸡舍",
+                "Barn" => "畜棚",
+                "Big Barn" => "大畜棚",
+                "Deluxe Barn" => "高级畜棚",
+                "Shed" => "棚屋",
+                "Big Shed" => "大棚屋",
+                "Slime Hutch" => "史莱姆屋",
+                "Cabin" => "小屋",
+                _ => buildingType
+            };
+        }
+
+        /// <summary>把带 36 位 GUID 的建筑室内名格式化为易读的“建筑名(x,y)”，其余地点名原样返回。纯函数便于单测。</summary>
+        internal static string FriendlyExitTarget(string target, string buildingType, Point tile)
+        {
+            if (string.IsNullOrWhiteSpace(target) || !HasGuidSuffix(target))
+                return target;
+            string prefix = target.Substring(0, target.Length - 36);
+            string label = BuildingDisplayName(!string.IsNullOrWhiteSpace(buildingType) ? buildingType : prefix);
+            return $"{label}({tile.X},{tile.Y})";
+        }
         private static readonly Dictionary<string, List<Exit>> TileExitCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, (xTile.Map Map, int[,] Grid, long DoorMask, int GateCount)> AreaCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, List<string[]>> DoorActionCache = new(StringComparer.OrdinalIgnoreCase);

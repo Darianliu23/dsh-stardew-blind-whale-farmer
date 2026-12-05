@@ -521,7 +521,13 @@ namespace BlindWhaleFarmer
                 j => () => a.Propose());
 
             Schema = BuildSchema();
-            Schema.Add(Fn("update_notes", "覆盖写入你的长期笔记（会在每一步提示给你）：写下当前目标、计划、重要发现（商店位置、NPC喜好、已开垦区域坐标等）。保持简洁，200字以内。",
+            Schema.Add(Fn("get_state", "按需查看游戏状态详单（箱子、农场机器、出口坐标、其他地点村民、穿戴、任务怎么做、今日可做、长期笔记等）。不花游戏时间，查到的结果会在下一步的“上一步查到的信息”里完整给出。",
+                new[]
+                {
+                    P("section", "string", "要查看的段落名，逗号分隔：基本状态、今日可做、当前界面、位置、背包、穿戴、箱子、农场机器、出口、人物、作物、附近物体、地图、任务、笔记（也认英文 basic/today/menu/location/inventory/equipment/chests/machines/exits/people/crops/objects/map/quests/notes）", false),
+                    P("full", "boolean", "true 时返回完整版（所有段落详单、全部提示和完整笔记）", false)
+                }));
+            Schema.Add(Fn("update_notes", "覆盖写入你的长期笔记（会在每一步提示给你）：写下当前目标、计划、重要发现（商店位置、NPC喜好、已开垦区域坐标等）。全文保存，1500 字以内直接全文显示，超过 1500 字时平时状态里只显示开头（可用 get_state section=notes 看全文）；建议定期精简、删掉过时内容。",
                 new[] { P("notes", "string", "完整的新笔记内容") }));
             Schema.Add(Fn("cancel_action", "中止正在执行的长动作（钓鱼、下矿、wait、走路……）。动作卡住、或者你改主意了想先做别的时用；被中止的动作可能只做了一半，之后先 get_state 看看情况。",
                 Array.Empty<Param>()));
@@ -586,10 +592,10 @@ namespace BlindWhaleFarmer
             };
         }
 
-        public bool IsKnown(string name) => name is "update_notes" or "cancel_action" or "play_for" || specs.ContainsKey(name);
+        public bool IsKnown(string name) => name is "update_notes" or "cancel_action" or "play_for" or "get_state" || specs.ContainsKey(name);
 
         /// <summary>只查信息、马上出结果的工具：内置 AI 在跑的时候 MCP 也能用（不占动作队列，不会打断它）。</summary>
-        public static readonly HashSet<string> ReadOnlyTools = new() { "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "museum_info", "storage_info" };
+        public static readonly HashSet<string> ReadOnlyTools = new() { "get_state", "gift_info", "bundle_info", "list_chests", "list_machines", "map_info", "museum_info", "storage_info" };
 
         /// <summary>在主线程上直接跑一个只读工具，取它的第一个结果；不经过动作队列。</summary>
         public string Peek(string name, string arguments)
@@ -618,12 +624,18 @@ namespace BlindWhaleFarmer
         /// <summary>本次游玩的时长限制（见 PlaySession）；为 null 时不限制。</summary>
         public PlaySession Session { get; set; }
 
+        /// <summary>内置 AI 调用 get_state 时的只读处理函数（在主线程上调用，不写 Once、不打断动作队列）。</summary>
+        public Func<JsonObject, string> GetStateHandler { get; set; }
+
+        /// <summary>世界就绪检查（默认走 SMAPI Context.IsWorldReady，离线单测可注入）。</summary>
+        internal Func<bool> IsWorldReadyCheck { get; set; }
+
         public async Task<string> Execute(string name, string arguments)
         {
             string inventoryNote = null;
             string result = await ExecuteCore(name, arguments, note => inventoryNote = note).ConfigureAwait(false);
             // 玩家说了“玩半小时”：每个动作后面写还剩几分钟，免得 AI 做完一件事就停下汇报
-            if (Session != null && name is not ("play_for" or "update_notes" or "reserve_items") && Session.GoalReminder() is string goal)
+            if (Session != null && name is not ("play_for" or "update_notes" or "reserve_items" or "get_state") && Session.GoalReminder() is string goal)
                 result += "\n" + goal;
             return inventoryNote == null ? result : result + "\n这次拿到了：" + inventoryNote;
         }
@@ -644,6 +656,22 @@ namespace BlindWhaleFarmer
             // 中止当前动作：不排队（动作通道正被占着），也不受游玩时长限制
             if (name == "cancel_action")
                 return await main.CancelForTool().ConfigureAwait(false);
+
+            // 内置 AI 按需查状态：只读、不排队、不打断、不受游玩时长限制
+            if (name == "get_state")
+            {
+                var parsed = McpServer.ParseGetStateArgs(args);
+                if (!parsed.ok)
+                    return parsed.error;
+                return await main.Invoke(() =>
+                {
+                    if (!(IsWorldReadyCheck?.Invoke() ?? StardewModdingAPI.Context.IsWorldReady))
+                        return "失败：游戏世界未就绪";
+                    if (GetStateHandler == null)
+                        return "失败：get_state 未初始化";
+                    return GetStateHandler(args);
+                }).ConfigureAwait(false);
+            }
 
             if (Session != null)
             {

@@ -24,6 +24,14 @@ namespace BlindWhaleFarmer
             BoatParts.Where(p => !Game1.MasterPlayer.hasOrWillReceiveMail(p.mail))
                 .Select(p => $"{p.name} {p.count} 个（背包里有 {Player.Items.CountId(p.item)}）").ToList();
 
+        /// <summary>修船还差什么（紧凑版，用于世界进度一行）。空字符串表示材料已交齐。</summary>
+        internal static string BoatPartsMissingShort() =>
+            string.Join("/", BoatParts.Where(p => !Game1.MasterPlayer.hasOrWillReceiveMail(p.mail)).Select(p => $"{p.name}{p.count}"));
+
+        /// <summary>当前姜岛地图上可直接捡的灌木/地下金核桃数。</summary>
+        internal static int LocalEasyWalnuts(GameLocation loc) =>
+            loc?.InIslandContext() == true ? WalnutBushes(loc).Count + BuriedWalnuts(loc).Count : 0;
+
         /// <summary>姜岛相关的提示：收到威利的邀请但船没修好时说差什么；船修好了、在姜岛上时报金核桃数。</summary>
         public static string IslandHint()
         {

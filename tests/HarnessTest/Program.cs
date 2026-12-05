@@ -414,6 +414,9 @@ partial class Program
         Check(fBad.Contains("0: 锄头") && fBad.Contains("钱包 没有对应的段落"), "section 写错的名字明说：" + Shorten(fBad.Substring(fBad.LastIndexOf('（'))));
         Check(!F("背包").Contains("没有对应的段落"), "section 都对上时不报写错");
         FestivalAndSaveTests.Run(asm, Check);
+        StateSlimBatch1Tests.Run(asm, Check);
+        StateSlimBatch2Tests.Run(asm, Check);
+        StateSlimBatch3Tests.Run(asm, Check);
         if (noHttp)
         {
             var offlineInstructions = (string)tServer.GetProperty("Instructions", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);

@@ -250,6 +250,32 @@ namespace BlindWhaleFarmer
             return onGround;
         }
 
+        /// <summary>紧凑版穿戴摘要：鞋/戒/帽 + 箱中有可穿装备提醒，详单用 section=穿戴。</summary>
+        public static string GearSummary()
+        {
+            var boots = Player.boots.Value;
+            string bootsText = boots != null ? boots.DisplayName : "无";
+            string left = Player.leftRing.Value?.DisplayName ?? "空";
+            string right = Player.rightRing.Value?.DisplayName ?? "空";
+            string hat = Player.hat.Value?.DisplayName ?? "无";
+
+            bool ringFree = Player.leftRing.Value == null || Player.rightRing.Value == null;
+            int chestEquipCount = 0;
+            foreach (var (_, _, chest) in AllChests())
+            {
+                foreach (var it in chest.GetItemsForPlayer())
+                {
+                    bool better = it is Boots b && BootsScore(b) > BootsScore(boots)
+                        || it is Ring r && r.QualifiedItemId != "(O)801" && ringFree
+                        || it is Hat && Player.hat.Value == null;
+                    if (better)
+                        chestEquipCount++;
+                }
+            }
+            string chestHint = chestEquipCount > 0 ? $"；箱中有 {chestEquipCount} 件可穿装备" : "";
+            return $"鞋：{bootsText}｜戒：{left}/{right}｜帽：{hat}{chestHint}（详看 section=穿戴）";
+        }
+
         /// <summary>身上穿戴了什么；戒指位空着、箱子里有能穿的更好装备时给出提示。</summary>
         public static string GearOverview()
         {

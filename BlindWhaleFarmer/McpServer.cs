@@ -23,7 +23,43 @@ namespace BlindWhaleFarmer
     {
         private static readonly string[] SupportedVersions = { "2025-06-18", "2025-03-26", "2024-11-05" };
 
-        private static string Instructions => Agent.SystemPrompt + McpNotes;
+        internal const int MaxInstructionsBytes = 32768;
+        internal const int InstructionsHeaderReserveBytes = 256;
+        internal const string GuideOmittedNotice = "\n\n## 攻略\n（自定义攻略过长，已超出 MCP 连接说明 32768 字节上限，此处省略；请先调用 get_guide 读取完整攻略）";
+
+        internal static (string text, bool truncated, int originalBytes) BuildSafeInstructions(string rules, string guide, string mcpNotes)
+        {
+            string r = rules ?? "";
+            string m = mcpNotes ?? "";
+            string full = (string.IsNullOrWhiteSpace(guide) ? r : r + "\n\n" + guide) + m;
+            int origBytes = Encoding.UTF8.GetByteCount(full);
+            int budget = MaxInstructionsBytes - InstructionsHeaderReserveBytes;
+            if (origBytes <= budget)
+                return (full, false, origBytes);
+
+            string fallback = r + GuideOmittedNotice + m;
+            if (Encoding.UTF8.GetByteCount(fallback) <= budget)
+                return (fallback, true, origBytes);
+
+            // 极端情况下连不含攻略的文本也超限：按 UTF-8 字节安全截断（不拆代理对）
+            int hi = fallback.Length, lo = 0;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                int cut = mid > 0 && char.IsHighSurrogate(fallback[mid - 1]) ? mid - 1 : mid;
+                if (Encoding.UTF8.GetByteCount(fallback.AsSpan(0, cut)) <= budget)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            int finalCut = lo > 0 && char.IsHighSurrogate(fallback[lo - 1]) ? lo - 1 : lo;
+            return (fallback.Substring(0, finalCut), true, origBytes);
+        }
+
+        internal static (string text, bool truncated, int originalBytes) BuildSafeInstructions() =>
+            BuildSafeInstructions(Agent.Rules, Guide.Text, McpNotes);
+
+        private static string Instructions => BuildSafeInstructions().text;
 
         /// <summary>只读取信息、不在游戏里执行动作的工具：不走 Tools、不记 transcript、结果不算“失败”。</summary>
         private static readonly HashSet<string> InfoTools = new() { "get_state", "get_guide" };
@@ -35,12 +71,13 @@ namespace BlindWhaleFarmer
 
 ## 通过 MCP 玩的额外说明
 - 你看不到游戏，每次行动前先调用 get_state 读取当前状态（时间、界面、背包、地图、附近物体等），根据它决定下一步。
+- get_state 默认返回紧凑版：基本状态里常驻“世界进度”和“今日可做”（今天过时就没的事，同一项当天首次给全文、之后留索引，内容变了会再给一次，可随时传 section=今日可做 看全文）；穿戴、箱子、农场机器详单、出口坐标、其他地点村民去向、非即将到期任务的“怎么做”默认只给摘要，珍奇乌鸦缺哪几号在 section=背包 里，按需传 section（穿戴/箱子/machines/出口/人物/任务/背包/今日可做/notes）或用 list_chests、list_machines、gift_info 查，传 full=true 看全部。
 - 不确定该怎么玩时调用 get_guide 读攻略（游戏常识和第一年路线）。如果上面已经有“游戏常识”一节，就不用再读。
 - 攻略还有专题（钓鱼、采矿、节日等），get_guide 传 topic 读：去钓鱼前看看哪片水域有值钱的鱼，下矿前看看要带什么，节日当天看看怎么参加。
 - get_state 最前面的【你的长期笔记】是之前（可能是别的会话）用 update_notes 写下的目标和计划：接着它玩，计划有变化就用 update_notes 更新，换会话也不会丢。
 - 一个工具执行完会返回结果文字；动作执行期间游戏时间照常流逝，你思考时游戏时间是冻结的。
 - 长动作（fish、water_crops、wait 等）可能要几十秒到几分钟，fish 一次建议 casts 不超过 5。
-- “内置 AI”是模组自带的另一个 AI：玩家在游戏里按 F8 启动，它会自己接管游戏，花的是玩家自己的 API 额度。你就是在玩游戏的 AI，不需要、也不要去启动它。它和你不能同时操作：它运行时你只能查信息（get_state、get_guide、gift_info、bundle_info），其他工具会返回“内置 AI 正在运行”。玩家让你来玩时，用 toggle_ai 传 on=false 停掉它，或请玩家按 F8。
+- “内置 AI”是模组自带的另一个 AI：玩家在游戏里按 F8 启动，它会自己接管游戏，花的是玩家自己的 API 额度。你就是在玩游戏的 AI，不需要、也不要去启动它。它和你不能同时操作：它运行时你只能查信息（get_state、get_guide、gift_info、bundle_info、list_chests、list_machines、map_info、museum_info、storage_info），其他工具会返回“内置 AI 正在运行”。玩家让你来玩时，用 toggle_ai 传 on=false 停掉它，或请玩家按 F8。
 - get_state 说游戏还在标题画面时，先用 list_saves 看存档（标出 AI 的存档），再用 load_save 读档（不传参数优先读 AI 的存档）。
 - 玩家让你玩一段时间（“玩半小时”“玩 4 个游戏日”）时，先用 play_for 记下（现实时间传 minutes，游戏日传 days），然后一件事做完直接接着做下一件、一天做完就 sleep 醒来接着玩，玩够之前不要停下来汇报或问玩家下一步；每个动作结果后面会写还剩多少。";
 
@@ -257,12 +294,15 @@ namespace BlindWhaleFarmer
                     mod.Observer?.ResetSeen();
                     string want = p?["protocolVersion"]?.GetValue<string>();
                     string version = Array.IndexOf(SupportedVersions, want) >= 0 ? want : SupportedVersions[0];
+                    var (instr, instrTruncated, instrOrigBytes) = BuildSafeInstructions(Agent.Rules, Guide.Text, McpNotes);
+                    if (instrTruncated)
+                        mod.Monitor?.Log($"MCP instructions 原始大小 {instrOrigBytes} 字节超过安全上限 {MaxInstructionsBytes - InstructionsHeaderReserveBytes}（总限 {MaxInstructionsBytes}），已自动省略攻略并提示 AI 用 get_guide 读取（请精简自定义攻略）", LogLevel.Warn);
                     return Result(id, new JsonObject
                     {
                         ["protocolVersion"] = version,
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
                         ["serverInfo"] = new JsonObject { ["name"] = "dsh-stardew-blind-whale-farmer", ["title"] = "大肥鱼种白饭 Blind Whale Farmer（星露谷）", ["version"] = typeof(McpServer).Assembly.GetName().Version?.ToString(3) ?? "1.0.0" },
-                        ["instructions"] = Instructions
+                        ["instructions"] = instr
                     });
                 }
                 case "ping":
@@ -301,27 +341,80 @@ namespace BlindWhaleFarmer
             ["inventory"] = "背包", ["bag"] = "背包", ["backpack"] = "背包", ["items"] = "背包", ["物品"] = "背包", ["物品栏"] = "背包", ["包"] = "背包",
             ["equipment"] = "穿戴", ["gear"] = "穿戴", ["equip"] = "穿戴", ["装备"] = "穿戴",
             ["chests"] = "箱子", ["chest"] = "箱子", ["storage"] = "箱子", ["储物"] = "箱子", ["储物箱"] = "箱子",
+            ["machines"] = "农场机器", ["machine"] = "农场机器", ["机器"] = "农场机器", ["农场机器"] = "农场机器",
             ["exits"] = "出口", ["exit"] = "出口", ["doors"] = "出口", ["本地出口"] = "出口",
             ["people"] = "人物", ["npc"] = "人物", ["npcs"] = "人物", ["characters"] = "人物", ["animals"] = "人物", ["村民"] = "人物", ["动物"] = "人物",
             ["crops"] = "作物", ["crop"] = "作物", ["farm"] = "作物", ["fields"] = "作物", ["农田"] = "作物", ["庄稼"] = "作物",
             ["objects"] = "附近物体", ["object"] = "附近物体", ["nearby"] = "附近物体", ["附近"] = "附近物体", ["物体"] = "附近物体",
             ["map"] = "地图", ["文字地图"] = "地图",
             ["quests"] = "任务", ["quest"] = "任务", ["tasks"] = "任务", ["委托"] = "任务",
+            ["notes"] = "笔记", ["note"] = "笔记", ["笔记"] = "笔记", ["长期笔记"] = "笔记",
+            ["today"] = "今日可做", ["todo"] = "今日可做", ["hints"] = "今日可做", ["hint"] = "今日可做", ["提示"] = "今日可做", ["可做"] = "今日可做", ["今日可做"] = "今日可做",
         };
 
-        /// <summary>get_state 只留要看的几段（按“## 标题”切）。基本状态、当前界面和最近的提示台词总留着；第一个标题前的内容也留着。</summary>
-        internal static string FilterSections(string text, string section)
+        private static List<string> SplitSectionTokens(string section) =>
+            section.Split(new[] { ',', '，', '、', ' ', ';', '；', '/', '|' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s => s.Trim('"', '\'', '“', '”', '【', '】', '[', ']', '#', ' '))
+                .Where(s => s.Length > 0)
+                .ToList();
+
+        /// <summary>根据 section 参数生成“会保留哪些段落”的判断函数，供 Observer.Build 只给真正输出的段落记 Once。</summary>
+        internal static Func<string, bool> BuildSectionFilter(string section)
         {
-            var asked = section.Split(new[] { ',', '，', '、', ' ', ';', '；', '/', '|' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(s => s.Trim('"', '\'', '“', '”', '【', '】', '[', ']', '#', ' ')).Where(s => s.Length > 0).ToList();
+            if (string.IsNullOrWhiteSpace(section))
+                return null;
+            var want = SplitSectionTokens(section)
+                .Select(s => SectionAliases.TryGetValue(s, out var zh) ? zh : s)
+                .ToList();
+            want.Add("基本状态");
+            want.Add("当前界面");
+            want.Add("最近的提示");
+            return head => want.Any(w => head.Contains(w, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>仅匹配调用方显式点名的 section（不含默认附带的基本状态/当前界面/最近的提示），被点名的段不走 Once 折叠。</summary>
+        internal static Func<string, bool> BuildExplicitSectionFilter(string section)
+        {
+            if (string.IsNullOrWhiteSpace(section))
+                return null;
+            var want = SplitSectionTokens(section)
+                .Select(s => SectionAliases.TryGetValue(s, out var zh) ? zh : s)
+                .ToList();
+            if (want.Count == 0)
+                return null;
+            return head => want.Any(w => head.Contains(w, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>get_state 只留要看的几段（按“## 标题”切）。基本状态、当前界面和最近的提示台词总留着；第一个标题前的内容也留着。</summary>
+        internal static string FilterSections(string text, string section) => FilterSectionsWithNotes(text, section, null);
+
+        /// <summary>
+        /// 按“## 标题”过滤状态段落。notesContent 独立传入而不拼进待切原文，避免笔记正文里的 Markdown “## ”标题
+        /// 把 section=notes 截断或串进其他 section。
+        /// </summary>
+        internal static string FilterSectionsWithNotes(string text, string section, string notesContent)
+        {
+            var asked = SplitSectionTokens(section);
             var want = asked.Select(s => SectionAliases.TryGetValue(s, out var zh) ? zh : s).ToList();
             var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             want.Add("基本状态");
             want.Add("当前界面");
             want.Add("最近的提示");
-            var parts = System.Text.RegularExpressions.Regex.Split(text, @"(?=^## )", System.Text.RegularExpressions.RegexOptions.Multiline);
+            var parts = System.Text.RegularExpressions.Regex.Split(text ?? "", @"(?=^## )", System.Text.RegularExpressions.RegexOptions.Multiline);
             var kept = new List<string>();
             var names = new List<string>();
+            bool notesAdded = false;
+            if (notesContent != null)
+            {
+                names.Add("长期笔记");
+                var noteHits = want.Where(w => "长期笔记".Contains(w, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (noteHits.Count > 0)
+                {
+                    matched.UnionWith(noteHits);
+                    notesAdded = true;
+                }
+            }
+            bool insertedNotes = false;
             foreach (var p in parts)
             {
                 if (!p.StartsWith("## "))
@@ -329,6 +422,11 @@ namespace BlindWhaleFarmer
                     if (p.Trim().Length > 0)
                         kept.Add(p);
                     continue;
+                }
+                if (notesAdded && !insertedNotes)
+                {
+                    kept.Add("## 长期笔记\n" + notesContent.TrimEnd() + "\n\n");
+                    insertedNotes = true;
                 }
                 string title = p.Substring(3, Math.Max(0, p.IndexOf((char)10) - 3)).Trim();
                 names.Add(title);
@@ -341,6 +439,8 @@ namespace BlindWhaleFarmer
                     matched.UnionWith(hits);
                 }
             }
+            if (notesAdded && !insertedNotes)
+                kept.Add("## 长期笔记\n" + notesContent.TrimEnd() + "\n\n");
             // 写错的名字说一声，别让它以为那一段是空的
             var unknown = asked.Where(s => !matched.Contains(SectionAliases.TryGetValue(s, out var zh) ? zh : s)).ToList();
             string res = string.Join("", kept).TrimEnd();
@@ -357,16 +457,15 @@ namespace BlindWhaleFarmer
                 new JsonObject
                 {
                     ["name"] = "get_state",
-                    ["description"] = "读取当前游戏状态的文字描述：时间天气、体力金钱、当前界面（对话/商店/信件等）、位置、背包、出口、人物和动物、作物、附近物体坐标、以你为中心的字符地图、任务。每次决定行动前先调用。"
-                        + "箱子、穿戴、田地规划、出口、图例这几段和上次一样时只写“没变化”（10 分钟内），要全部重看传 full=true。"
-                        + "只想看一两样（比如只看背包、只看任务）就传 section，省得每次读一大段。",
+                    ["description"] = "读取当前游戏状态（默认紧凑版：含世界进度、今日可做、界面、位置、背包、地图、附近物体及各段摘要；详单传 section 或 full=true）。"
+                        + "每次决定行动前先调用。今日可做的长提示同一项当天首次给全文、之后只留索引；穿戴、箱子、农场机器详单、本地出口坐标、其他地点村民去向及非即将到期任务的怎么做默认省略详单，按需传 section 或用 list_chests/list_machines/gift_info 查，要全部重看传 full=true。",
                     ["inputSchema"] = new JsonObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["full"] = new JsonObject { ["type"] = "boolean", ["description"] = "true 时没变化的段落也全部给出（换了会话、记不清箱子里有什么时用）" },
-                            ["section"] = new JsonObject { ["type"] = "string", ["description"] = "只看某几段，逗号分隔：基本状态、当前界面、位置、背包、穿戴、箱子、出口、人物、作物、附近物体、地图、任务（也认英文 basic/menu/location/inventory/equipment/chests/exits/people/crops/objects/map/quests）。基本状态和当前界面总会带上。不传就是全部" }
+                            ["full"] = new JsonObject { ["type"] = "boolean", ["description"] = "true 时返回完整版（所有段落详单、全部提示和完整笔记；换了会话或需要全量状态时用）" },
+                            ["section"] = new JsonObject { ["type"] = "string", ["description"] = "按需查看某几段详单，逗号分隔：基本状态、今日可做、当前界面、位置、背包、穿戴、箱子、农场机器、出口、人物、作物、附近物体、地图、任务、笔记（也认英文 basic/today/menu/location/inventory/equipment/chests/machines/exits/people/crops/objects/map/quests/notes）。基本状态和当前界面总会带上。不传就是默认紧凑版" }
                         }
                     }
                 },
@@ -427,14 +526,35 @@ namespace BlindWhaleFarmer
             foreach (var t in schema)
             {
                 var fn = t["function"];
+                string toolName = fn["name"].GetValue<string>();
+                if (InfoTools.Contains(toolName) || ControlTools.Contains(toolName))
+                    continue;
                 list.Add(new JsonObject
                 {
-                    ["name"] = fn["name"].GetValue<string>(),
+                    ["name"] = toolName,
                     ["description"] = fn["description"].GetValue<string>(),
                     ["inputSchema"] = JsonNode.Parse(fn["parameters"].ToJsonString())
                 });
             }
             return list;
+        }
+
+        /// <summary>解析 get_state 的 section / full 参数（MCP 和内置 AI 共用）。</summary>
+        internal static (bool ok, string error, string section, bool full) ParseGetStateArgs(JsonObject args)
+        {
+            Tools.ApplyInfoAliases("get_state", args);
+            if (args?["full"] is JsonNode fullArg && Tools.ParseBool(fullArg) == null)
+                return (false, $"失败：get_state 的参数 full 要 true/false，你给的是 {Tools.ShowValue(fullArg)}。要看全部段落传 true，平常不传", null, false);
+            string section = args?["section"] switch
+            {
+                JsonValue sv when sv.TryGetValue(out string ss) && !string.IsNullOrWhiteSpace(ss) => ss,
+                JsonArray sa when sa.Count > 0 => string.Join(",", sa.Select(e => e is JsonValue ev && ev.TryGetValue(out string es) ? es : e?.ToJsonString())),
+                _ => null
+            };
+            if (string.IsNullOrWhiteSpace(section) || SplitSectionTokens(section).Count == 0)
+                section = null;
+            bool full = IsTrue(args?["full"]);
+            return (true, null, section, full);
         }
 
         private async Task<string> CallTool(string name, JsonObject args)
@@ -463,7 +583,7 @@ namespace BlindWhaleFarmer
                 // 只查信息的工具不打断内置 AI，直接放行
                 if (Tools.ReadOnlyTools.Contains(name))
                     return await mod.MainThread.Invoke(() => mod.Tools.Peek(name, args?.ToJsonString())).ConfigureAwait(false);
-                return "失败：游戏里的内置 AI 正在运行，它运行时只能用 get_state、get_guide、gift_info、bundle_info。"
+                return "失败：游戏里的内置 AI 正在运行，它运行时只能用 get_state、get_guide、gift_info、bundle_info、list_chests、list_machines、map_info、museum_info、storage_info。"
                        + "要自己操作就先用 toggle_ai 传 on=false 停掉它（或在游戏里按 " + mod.Config.ToggleKey + "）";
             }
             if (mod.PlayerInControl && !InfoTools.Contains(name) && name is not ("update_notes" or "reserve_items" or "play_for"))
@@ -476,21 +596,27 @@ namespace BlindWhaleFarmer
             {
                 if (name == "get_state")
                 {
-                    // part / which 这类别名换成 section（别名表在 Tools.cs）
-                    Tools.ApplyInfoAliases(name, args);
-                    if (args?["full"] is JsonNode fullArg && Tools.ParseBool(fullArg) == null)
-                        return $"失败：get_state 的参数 full 要 true/false，你给的是 {Tools.ShowValue(fullArg)}。要看全部段落传 true，平常不传";
-                    result = await mod.MainThread.Invoke(() =>
-                        Context.IsWorldReady ? mod.Observer.Build(IsTrue(args?["full"]), includeRecentScreen: true) : "游戏还没有进入存档（在标题画面或正在加载）。请玩家先读取存档。").ConfigureAwait(false);
-                    // section 写成字符串 "背包,任务" 或数组 ["背包","任务"] 都行
-                    string section = args?["section"] switch
+                    var parsed = ParseGetStateArgs(args);
+                    if (!parsed.ok)
+                        return parsed.error;
+                    string section = parsed.section;
+                    bool full = parsed.full;
+                    bool compact = !full && section == null;
+                    var sectionFilter = BuildSectionFilter(section);
+                    var explicitSectionFilter = BuildExplicitSectionFilter(section);
+                    var (worldReady, builtText) = await mod.MainThread.Invoke(() =>
                     {
-                        JsonValue sv when sv.TryGetValue(out string ss) && !string.IsNullOrWhiteSpace(ss) => ss,
-                        JsonArray sa when sa.Count > 0 => string.Join(",", sa.Select(e => e is JsonValue ev && ev.TryGetValue(out string es) ? es : e?.ToJsonString())),
-                        _ => null
-                    };
-                    if (section != null && Context.IsWorldReady)
-                        result = FilterSections(result, section);
+                        if (!Context.IsWorldReady)
+                            return (false, "游戏还没有进入存档（在标题画面或正在加载）。请玩家先读取存档。");
+                        mod.Agent?.SyncNotesMilestones();
+                        return (true, mod.Observer.Build(full, includeRecentScreen: true, record: true, sectionFilter: sectionFilter, compact: compact, forceFullSection: explicitSectionFilter));
+                    }).ConfigureAwait(false);
+                    result = builtText;
+                    if (section != null && worldReady)
+                    {
+                        string notesContent = Agent.FormatNotesForState(mod.Agent?.Notes, fullNotes: true, includeSectionHint: true);
+                        result = FilterSectionsWithNotes(result, section, notesContent);
+                    }
                     // 本次游玩进度和玩家的额外要求放最前面（它们可以在 DSH 设置里随时改，不在连接时的说明里）
                     var head = new List<string>();
                     if (mod.PlayerInControl)
@@ -499,15 +625,17 @@ namespace BlindWhaleFarmer
                         head.Add("【" + session + "】");
                     if (section == null && !string.IsNullOrWhiteSpace(mod.Config.ExtraInstructions))
                         head.Add("【玩家的额外要求】" + mod.Config.ExtraInstructions.Trim());
-                    if (Context.IsWorldReady && GameActions.TakeExpiredReserveNote() is string expired)
+                    if (worldReady && GameActions.TakeExpiredReserveNote() is string expired)
                         head.Add("【留着的东西到日子了】" + expired);
-                    if (section == null && Context.IsWorldReady && GameActions.ReservedSummary() is string keep)
+                    if (section == null && worldReady && GameActions.ReservedSummary() is string keep)
                         head.Add("【玩家要留着的东西】" + keep);
                     // 笔记按存档保存（模组 data 文件夹），内置 AI 每步都能看到；MCP 客户端换了会话也要能接着上次的计划玩
-                    if (section == null && Context.IsWorldReady)
-                        head.Add("【你的长期笔记】" + (string.IsNullOrWhiteSpace(mod.Agent?.Notes)
-                            ? "（空。建议用 update_notes 写下目标和计划，换会话后也能接着玩）"
-                            : mod.Agent.Notes.Trim()));
+                    if (section == null && worldReady)
+                    {
+                        head.Add("【你的长期笔记】" + Agent.FormatNotesForState(mod.Agent?.Notes, fullNotes: full, includeSectionHint: true));
+                        if (mod.Agent != null && !mod.Agent.Running && mod.Agent.NotesReminder.TakeReminder() is string notesReminder)
+                            head.Add(notesReminder);
+                    }
                     if (mod.MainThread.TakeLateResult() is string late)
                         head.Insert(0, "【上一个动作的结果】" + late);
                     if (mod.MainThread.RunningSummary() is string running)

@@ -144,6 +144,57 @@ namespace BlindWhaleFarmer
         private static IEnumerable<IGrouping<string, FarmMachine>> EnumerateFarmMachines() =>
             FarmMachineLocations().SelectMany(EnumerateMachines).GroupBy(m => m.Object.QualifiedItemId);
 
+        /// <summary>紧凑版一行摘要：总台数、可收/加工中/空闲数、可收机器按类简报。纯逻辑便于单测。</summary>
+        internal static string FormatFarmMachineSummary(int total, int ready, int working, int idle, IEnumerable<(string name, int count)> readyByType)
+        {
+            if (total <= 0)
+                return "农场目前没有已摆放的机器。";
+            string baseText = $"农场机器共 {total} 台（可收 {ready}、加工中 {working}、空闲 {idle}）";
+            if (ready > 0)
+            {
+                var ordered = readyByType?.Where(x => x.count > 0)
+                    .OrderByDescending(x => x.count)
+                    .ThenBy(x => x.name, StringComparer.Ordinal)
+                    .ToList();
+                string readyPart;
+                if (ordered is { Count: > 0 })
+                {
+                    const int maxShown = 4;
+                    var shown = ordered.Take(maxShown).Select(x => $"{x.name}{x.count}").ToList();
+                    int omitted = ordered.Skip(maxShown).Sum(x => x.count);
+                    string list = string.Join("、", shown) + (omitted > 0 ? $"等另{omitted}台" : "");
+                    readyPart = $"；可收：{list}，用 collect_machines 收";
+                }
+                else
+                {
+                    readyPart = "，用 collect_machines 收";
+                }
+                return baseText + readyPart + "（详单用 section=machines 或 list_machines）";
+            }
+            return baseText + "（详单用 section=machines 或 list_machines）";
+        }
+
+        internal static string FarmMachineSummary()
+        {
+            var groups = EnumerateFarmMachines().ToList();
+            if (groups.Count == 0)
+                return FormatFarmMachineSummary(0, 0, 0, 0, null);
+            int total = 0, ready = 0, idle = 0;
+            var readyByType = new List<(string name, int count)>();
+            foreach (var g in groups)
+            {
+                int gCount = g.Count();
+                int gReady = g.Count(m => m.State == MachineState.Ready);
+                int gIdle = g.Count(m => m.State == MachineState.Idle);
+                total += gCount;
+                ready += gReady;
+                idle += gIdle;
+                if (gReady > 0)
+                    readyByType.Add((g.First().Object.DisplayName, gReady));
+            }
+            return FormatFarmMachineSummary(total, ready, total - ready - idle, idle, readyByType);
+        }
+
         internal static string FarmMachineOverview()
         {
             const int maxTypes = 12;

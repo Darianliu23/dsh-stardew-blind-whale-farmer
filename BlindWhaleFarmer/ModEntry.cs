@@ -66,7 +66,11 @@ namespace BlindWhaleFarmer
             Observer.FieldSummary = Actions.FieldSummary;
             Agent = new Agent(this);
             Session = new PlaySession(Config);
-            Tools = new Tools(MainThread, Actions, notes => Agent.UpdateNotes(notes)) { Session = Session };
+            Tools = new Tools(MainThread, Actions, notes => Agent.UpdateNotes(notes))
+            {
+                Session = Session,
+                GetStateHandler = args => Agent.QueryState(args)
+            };
 
             Directory.CreateDirectory(Path.Combine(helper.DirectoryPath, "logs"));
             transcriptPath = Path.Combine(helper.DirectoryPath, "logs", $"transcript-{DateTime.Now:yyyyMMdd-HHmmss}.log");
@@ -101,6 +105,7 @@ namespace BlindWhaleFarmer
                 GameActions.RecordOpenQuests();
                 GameActions.RecordMailboxSnapshot(isNewDay: true);
                 Session.OnDayStarted();
+                Agent.SyncNotesMilestones();
             };
             helper.Events.Content.AssetsInvalidated += (_, e) =>
             {
@@ -121,10 +126,12 @@ namespace BlindWhaleFarmer
                 MainThread.CancelIdle(haltPlayer: false);
                 MainThread.ResetInventory();
                 Observer.ResetScreenHistory();
+                Observer.ResetSeen();
                 GameActions.ResetSocialState();
                 GameActions.ResetMailTracking();
                 GameActions.ResetSleepTracking();
                 Actions.LoadFields(null);
+                Agent.NotesReminder.Reset();
                 Agent.Stop("回到了标题画面");
             };
             helper.Events.GameLoop.GameLaunched += (_, _) => RestorePauseOptionIfNeeded();
@@ -142,7 +149,7 @@ namespace BlindWhaleFarmer
                     Monitor.Log("请先进入存档。", LogLevel.Info);
                     return;
                 }
-                Monitor.Log("\n" + Observer.Build(), LogLevel.Info);
+                Monitor.Log("\n" + Observer.Build(record: false, noCollapse: true), LogLevel.Info);
             });
             helper.ConsoleCommands.Add("dsai_do", "手动执行一个 AI 工具，例如：dsai_do move_to {\"x\":64,\"y\":15}", OnDoCommand);
             helper.ConsoleCommands.Add("dsai_notes", "查看或设置 AI 笔记：dsai_notes [新内容]", (_, args) =>
@@ -244,6 +251,7 @@ namespace BlindWhaleFarmer
             MainThread.CancelIdle(haltPlayer: false);
             MainThread.ResetInventory(worldReady: true);
             Observer.ResetScreenHistory();
+            Observer.ResetSeen();
             GameActions.ResetSocialState();
             GameActions.ResetMailTracking();
             GameActions.ResetSleepTracking();
@@ -262,6 +270,8 @@ namespace BlindWhaleFarmer
                 Monitor.Log("开田待办读取失败：" + ex.Message, LogLevel.Error);
             }
             Agent.ClearLog();
+            Agent.NotesReminder.Reset();
+            Agent.SyncNotesMilestones();
             Exits.ClearCache();
             GameActions.ClearShopTileCache();
             // 每次读档算新的一次游玩，时长重新计
@@ -340,6 +350,13 @@ namespace BlindWhaleFarmer
                 Guide.SetOverrides(Config.GuideOverrides);
                 if (Config.GuideOverrides.Count > 0)
                     guideLog = (guideLog != null ? guideLog + "；" : "") + $"使用 DSH 里改过的攻略：{string.Join("、", Config.GuideOverrides.Keys)}";
+                var (_, instrTruncated, instrOrigBytes) = McpServer.BuildSafeInstructions();
+                if (instrTruncated)
+                {
+                    string warn = $"自定义攻略过长（{instrOrigBytes} 字节超过 MCP 安全上限 {McpServer.MaxInstructionsBytes - McpServer.InstructionsHeaderReserveBytes}，总限 {McpServer.MaxInstructionsBytes}），MCP 连接时将自动省略攻略，请精简";
+                    Monitor?.Log(warn, LogLevel.Warn);
+                    guideLog = (guideLog != null ? guideLog + "；" : "") + warn;
+                }
             }
             if (oldDays != Config.SessionDays || oldMinutes != Config.SessionMinutes)
                 Session.Reset();

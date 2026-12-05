@@ -174,20 +174,27 @@ partial class Program
         Check(!(bool)Call("IsSprinklerWinterClutterOnly", false, true, true, true), "冬天温室不限杂物");
         Check(!(bool)Call("IsSprinklerWinterClutterOnly", true, false, true, true), "冬天姜岛（无视季节）不限杂物");
 
-        Check(Call("FormatSprinklerCoverageHint", 0, 10, 10, false) == null, "无洒水器不提示");
-        Check(Call("FormatSprinklerCoverageHint", 2, 2, 2, false) == null, "荒地+空耕地共 4 格低于阈值 5 不提示");
-        var covBoth = (string)Call("FormatSprinklerCoverageHint", 2, 3, 2, false);
+        Check(Call("FormatSprinklerCoverageHint", 0, 10, 10, false, null) == null, "无洒水器不提示");
+        Check(Call("FormatSprinklerCoverageHint", 2, 0, 0, false, null) == null, "荒地+空耕地为 0 格不提示");
+        var covOne = (string)Call("FormatSprinklerCoverageHint", 1, 1, 0, false, "60,18,60,18");
+        Check(covOne != null && covOne.Contains("1 格荒地/杂物") && covOne.Contains("till_area 60,18,60,18"),
+            "非冬天有 1 格荒地就提示：" + covOne);
+        var covOneEmpty = (string)Call("FormatSprinklerCoverageHint", 1, 0, 1, false, null);
+        Check(covOneEmpty != null && covOneEmpty.Contains("1 格空耕地") && covOneEmpty.Contains("plant_seeds"),
+            "非冬天有 1 格空耕地就提示：" + covOneEmpty);
+        var covBoth = (string)Call("FormatSprinklerCoverageHint", 2, 3, 2, false, "60,18,65,22");
         Check(covBoth != null && covBoth.Contains("2 台洒水器") && covBoth.Contains("3 格荒地/杂物")
+            && covBoth.Contains("till_area 60,18,65,22")
             && covBoth.Contains("2 格空耕地") && covBoth.Contains("till_area / plant_seeds"),
             "荒地+空耕地达 5 格给出汇总提示：" + covBoth);
-        var covBare = (string)Call("FormatSprinklerCoverageHint", 1, 5, 0, false);
-        Check(covBare != null && covBare.Contains("5 格荒地/杂物") && covBare.Contains("till_area") && !covBare.Contains("空耕地"),
+        var covBare = (string)Call("FormatSprinklerCoverageHint", 1, 5, 0, false, "60,18,62,20");
+        Check(covBare != null && covBare.Contains("5 格荒地/杂物") && covBare.Contains("till_area 60,18,62,20") && !covBare.Contains("空耕地"),
             "仅有荒地/杂物达阈值提示 till_area：" + covBare);
-        var covEmpty = (string)Call("FormatSprinklerCoverageHint", 3, 0, 6, false);
+        var covEmpty = (string)Call("FormatSprinklerCoverageHint", 3, 0, 6, false, null);
         Check(covEmpty != null && covEmpty.Contains("6 格空耕地") && covEmpty.Contains("plant_seeds") && !covEmpty.Contains("荒地"),
             "仅有空耕地达阈值提示 plant_seeds：" + covEmpty);
-        Check(Call("FormatSprinklerCoverageHint", 2, 4, 10, true) == null, "冬天户外杂物不足 5 格不提示（忽略空耕地）");
-        var covWinter = (string)Call("FormatSprinklerCoverageHint", 2, 5, 0, true);
+        Check(Call("FormatSprinklerCoverageHint", 2, 4, 10, true, null) == null, "冬天户外杂物不足 5 格不提示（忽略空耕地）");
+        var covWinter = (string)Call("FormatSprinklerCoverageHint", 2, 5, 0, true, "60,18,62,20");
         Check(covWinter != null && covWinter.Contains("2 台洒水器") && covWinter.Contains("5 格杂物")
             && covWinter.Contains("clear_area") && !covWinter.Contains("荒地") && !covWinter.Contains("空耕地") && !covWinter.Contains("plant_seeds"),
             "冬天户外杂物达 5 格只提示清杂物：" + covWinter);

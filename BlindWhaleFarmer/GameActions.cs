@@ -983,8 +983,61 @@ namespace BlindWhaleFarmer
                 + (exits != null ? $"这张地图的出口（离你近的 {MapInfo.MaxEntriesPerSection} 条以内）：{exits}。要去别的地点用 travel_to；看全部用 map_info" : "这张地图上没有出口，用 map_info 看看地图");
         }
 
-        public static GameLocation ResolveLocation(string name)
+        internal readonly record struct BuildingExitCandidate(string DisplayName, string BuildingType, string Label, string IndoorsName);
+
+        /// <summary>
+        /// 按显示名（如“鸡舍(25,16)”）或建筑名/类型（如“鸡舍”“Coop”“畜棚”“Barn”）匹配建筑室内：
+        /// 精确命中显示名直接返回；命中建筑名且只有一栋直接返回；多栋时返回歧义提示并列出各栋显示名。纯函数便于单测。
+        /// </summary>
+        internal static (string indoorsName, string ambiguousError) MatchBuildingExitName(
+            string query, IReadOnlyList<BuildingExitCandidate> candidates)
         {
+            if (string.IsNullOrWhiteSpace(query) || candidates == null || candidates.Count == 0)
+                return (null, null);
+            string raw = query.Trim();
+            string norm = raw.Replace('（', '(').Replace('）', ')').Replace('，', ',').Replace(" ", "");
+
+            foreach (var c in candidates)
+            {
+                if (string.IsNullOrEmpty(c.DisplayName))
+                    continue;
+                string cNorm = c.DisplayName.Replace('（', '(').Replace('）', ')').Replace('，', ',').Replace(" ", "");
+                if (cNorm.Equals(norm, StringComparison.OrdinalIgnoreCase))
+                    return (c.IndoorsName, null);
+            }
+
+            var matched = candidates.Where(c =>
+                (!string.IsNullOrEmpty(c.Label) && c.Label.Equals(raw, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(c.BuildingType) && (c.BuildingType.Equals(raw, StringComparison.OrdinalIgnoreCase)
+                    || c.BuildingType.Replace(" ", "").Equals(norm, StringComparison.OrdinalIgnoreCase)))
+            ).ToList();
+
+            // 兼容玩家/AI 对升级建筑简称“鸡舍/畜棚/棚屋”（如大鸡舍/高级畜棚）
+            if (matched.Count == 0)
+            {
+                string family = norm.ToLowerInvariant() switch
+                {
+                    "鸡舍" or "coop" => "Coop",
+                    "畜棚" or "barn" => "Barn",
+                    "棚屋" or "shed" => "Shed",
+                    _ => null
+                };
+                if (family != null)
+                    matched = candidates.Where(c => c.BuildingType != null && c.BuildingType.Contains(family, StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+
+            if (matched.Count == 1)
+                return (matched[0].IndoorsName, null);
+            if (matched.Count > 1)
+                return (null, $"有多栋“{raw}”，请传具体显示名：{string.Join("、", matched.Select(m => m.DisplayName))}");
+            return (null, null);
+        }
+
+        public static GameLocation ResolveLocation(string name) => ResolveLocation(name, out _);
+
+        public static GameLocation ResolveLocation(string name, out string error)
+        {
+            error = null;
             if (string.IsNullOrWhiteSpace(name))
                 return null;
             name = name.Trim();
@@ -1007,6 +1060,46 @@ namespace BlindWhaleFarmer
             {
                 if (l.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || l.DisplayName.Equals(name, StringComparison.OrdinalIgnoreCase))
                     return l;
+            }
+            // 遍历所有带建筑的地点（农场、姜岛西等），用与出口相同的 FriendlyExitTarget 规则匹配建筑室内
+            var buildingCandidates = new List<(BuildingExitCandidate cand, GameLocation indoors)>();
+            foreach (var l in Game1.locations)
+            {
+                if (l?.buildings == null || l.buildings.Count == 0)
+                    continue;
+                foreach (var b in l.buildings)
+                {
+                    if (b.isUnderConstruction())
+                        continue;
+                    GameLocation ind = null;
+                    string indName = null;
+                    try
+                    {
+                        ind = b.GetIndoors();
+                        indName = ind?.NameOrUniqueName ?? b.GetIndoorsName();
+                    }
+                    catch { }
+                    if (ind == null || string.IsNullOrEmpty(indName))
+                        continue;
+                    var door = b.humanDoor.Value;
+                    if (door.X < 0 || door.Y < 0)
+                        continue;
+                    var doorTile = new Point(b.tileX.Value + door.X, b.tileY.Value + door.Y);
+                    string display = Exits.FriendlyExitTarget(indName, b.buildingType.Value, doorTile);
+                    string label = Exits.BuildingDisplayName(b.buildingType.Value);
+                    buildingCandidates.Add((new BuildingExitCandidate(display, b.buildingType.Value ?? "", label, indName), ind));
+                }
+            }
+            if (buildingCandidates.Count > 0)
+            {
+                var (matchedIndoors, ambiguousErr) = MatchBuildingExitName(name, buildingCandidates.Select(c => c.cand).ToList());
+                if (matchedIndoors != null)
+                    return buildingCandidates.First(c => c.cand.IndoorsName == matchedIndoors).indoors;
+                if (ambiguousErr != null)
+                {
+                    error = ambiguousErr;
+                    return null;
+                }
             }
             return null;
         }
@@ -1200,10 +1293,11 @@ namespace BlindWhaleFarmer
         private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour)
         {
             // exactName：name 已经是游戏里的地点名（比如跟着主机进他的 FarmHouse），不要再换成自己的小屋
-            var target = exactName ? Game1.getLocationFromName(name) : ResolveLocation(name);
+            string resolveErr = null;
+            var target = exactName ? Game1.getLocationFromName(name) : ResolveLocation(name, out resolveErr);
             if (target == null)
             {
-                o.Fail($"不认识地点“{name}”，请使用英文内部名，例如 Farm、FarmHouse、Town、SeedShop、Beach、Mountain、Forest、BusStop");
+                o.Fail(resolveErr ?? $"不认识地点“{name}”，请使用英文内部名，例如 Farm、FarmHouse、Town、SeedShop、Beach、Mountain、Forest、BusStop");
                 yield break;
             }
             string targetName = target.NameOrUniqueName;
