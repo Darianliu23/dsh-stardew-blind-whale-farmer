@@ -36,36 +36,93 @@ namespace BlindWhaleFarmer
             Axe t => ("斧头", t.UpgradeLevel),
             Hoe t => ("锄头", t.UpgradeLevel),
             WateringCan t => ("水壶", t.UpgradeLevel),
+            Pan t => ("淘盘", t.UpgradeLevel),
+            MilkPail => ("挤奶桶", 0),
+            Shears => ("剪毛剪", 0),
+            Wand => ("回城权杖", 0),
             _ => (null, 0)
         };
 
-        /// <summary>
-        /// 整理背包时每类工具只留最好的一把，其他东西按今天要做的事筛选。
-        /// 没写目的就按通用规则留吃的、种子、肥料、鱼饵钓具、炸弹、任务物品和要摆放的机器。
-        /// 点名要留的也留在身上。
-        /// </summary>
-        private static HashSet<Item> ItemsToKeep(Func<Item, bool> keepAlso, IReadOnlyList<string> purposes = null)
-            => SelectItemsToKeep(Player.Items, keepAlso, purposes ?? Array.Empty<string>(), purposes?.Count > 0 ? ReservedChecker() : null);
-
-        private static HashSet<Item> SelectItemsToKeep(IEnumerable<Item> inventory, Func<Item, bool> keepAlso,
-            IReadOnlyList<string> purposes, Func<Item, string> reserved)
+        /// <summary>按目的整理时，至少希望留出的背包空位数；空位不够时才暂存这趟用不上的工具。纯逻辑，便于单测。</summary>
+        internal static int MinFreeSlotsForPurpose(IReadOnlyList<string> purposes)
         {
-            var items = inventory.Where(i => i != null).ToList();
-            var keep = items.Where(i => purposes.Count > 0 || i is not Slingshot)
+            if (purposes == null || purposes.Count == 0)
+                return 0;
+            return purposes.Contains("mine") ? 4 : 2;
+        }
+
+        /// <summary>
+        /// 背包空位太紧时，哪些这趟用不上的工具优先暂存进箱子（数值越小越先存，int.MaxValue 表示绝不因空位紧张存走）。纯逻辑，便于单测。
+        /// </summary>
+        internal static int ToolTrimPriority(string kind) => kind switch
+        {
+            "弹弓" => 0,
+            "挤奶桶" => 1,
+            "剪毛剪" => 2,
+            "淘盘" => 3,
+            "水壶" => 4,
+            "锄头" => 5,
+            "斧头" => 6,
+            "鱼竿" => 7,
+            "镰刀" => 8,
+            "镐子" => 9,
+            "近战武器" => 10,
+            "回城权杖" => int.MaxValue,
+            _ => 100
+        };
+
+        /// <summary>
+        /// 纯逻辑：按目的整理时默认保留每类最好的一把常用工具；只有当背包容量过紧（留下的东西导致空位低于 MinFreeSlotsForPurpose）时，
+        /// 才按 ToolTrimPriority 从低到高暂存这趟用不上、且未被 keep 点名的工具，直到空位达标。返回要暂存的工具类别列表。
+        /// </summary>
+        internal static List<string> SelectToolsToTrimForSpace(
+            IReadOnlyList<(string kind, bool usefulForPurpose, bool explicitlyKept)> bestTools,
+            int totalKeptCount, int maxSlots, IReadOnlyList<string> purposes)
+        {
+            var result = new List<string>();
+            int minFree = MinFreeSlotsForPurpose(purposes);
+            if (minFree <= 0 || maxSlots <= 0 || bestTools == null || bestTools.Count == 0)
+                return result;
+            int deficit = minFree - (maxSlots - totalKeptCount);
+            if (deficit <= 0)
+                return result;
+            foreach (var t in bestTools
+                .Where(t => !t.usefulForPurpose && !t.explicitlyKept && ToolTrimPriority(t.kind) < int.MaxValue)
+                .OrderBy(t => ToolTrimPriority(t.kind)))
+            {
+                result.Add(t.kind);
+                if (result.Count >= deficit)
+                    break;
+            }
+            return result;
+        }
+
+        /// <summary>收集背包里每类常用工具中最好的一把（弹弓只在下矿时算常用）。</summary>
+        internal static HashSet<Item> BestEverydayTools(IEnumerable<Item> inventory, IReadOnlyList<string> purposes)
+        {
+            bool keepSlingshot = purposes != null && purposes.Contains("mine");
+            return inventory.Where(i => i != null && (keepSlingshot || i is not Slingshot))
                 .Select(i => (item: i, tool: TripTool(i)))
                 .Where(x => x.tool.kind != null)
                 .GroupBy(x => x.tool.kind)
                 .Select(g => g.OrderByDescending(x => x.tool.score).First().item)
                 .ToHashSet();
-            void BestOf<T>(Func<T, int> score) where T : Item
-            {
-                var best = items.OfType<T>().OrderByDescending(score).FirstOrDefault();
-                if (best != null)
-                    keep.Add(best);
-            }
-            BestOf<Pan>(t => t.UpgradeLevel);
-            BestOf<MilkPail>(_ => 0);
-            BestOf<Shears>(_ => 0);
+        }
+
+        /// <summary>
+        /// 整理背包时每类工具只留最好的一把（按目的整理时也默认留在身上，只有背包空位太紧时才暂存这趟用不上的工具），
+        /// 其他东西按今天要做的事筛选。没写目的就按通用规则留吃的、种子、肥料、鱼饵钓具、炸弹、任务物品和要摆放的机器。
+        /// 点名要留的也留在身上。
+        /// </summary>
+        private static HashSet<Item> ItemsToKeep(Func<Item, bool> keepAlso, IReadOnlyList<string> purposes = null)
+            => SelectItemsToKeep(Player.Items, keepAlso, purposes ?? Array.Empty<string>(), purposes?.Count > 0 ? ReservedChecker() : null, Player.MaxItems);
+
+        private static HashSet<Item> SelectItemsToKeep(IEnumerable<Item> inventory, Func<Item, bool> keepAlso,
+            IReadOnlyList<string> purposes, Func<Item, string> reserved, int maxSlots = 36)
+        {
+            var items = inventory.Where(i => i != null).ToList();
+            var bestTools = BestEverydayTools(items, purposes);
+            var keep = new HashSet<Item>(bestTools);
             foreach (var i in items)
             {
                 if (i is Tool)
@@ -90,10 +147,10 @@ namespace BlindWhaleFarmer
                 .Take(Math.Max(0, 2 - keep.Count(Heals)));
             keep.UnionWith(extraFood.ToList());
 
-            // 给了出门目的：任一件事用得上的、任务要交的和点名要留的都留着。
+            // 给了出门目的：任一件事用得上的、每类最好的一把常用工具、任务要交的和点名要留的都留着；重复低级工具照旧存箱子。
             if (purposes.Count > 0)
             {
-                keep.RemoveWhere(i => !purposes.Any(p => UsefulFor(p, i)) && !keepAlso(i)
+                keep.RemoveWhere(i => !bestTools.Contains(i) && !purposes.Any(p => UsefulFor(p, i)) && !keepAlso(i)
                     && !(i is SObject q && (q.questItem.Value || reserved(i)?.StartsWith("任务") == true || reserved(i)?.StartsWith("特别订单") == true)));
                 if (purposes.Contains("mine"))
                 {
@@ -102,6 +159,24 @@ namespace BlindWhaleFarmer
                     keep.UnionWith(items.Where(i => Heals(i) && reserved(i) == null)
                         .OrderBy(i => ((SObject)i).sellToStorePrice() / Math.Max(1, ((SObject)i).healthRecoveredOnConsumption()))
                         .Take(Math.Max(0, 5 - keep.Count(Heals))).ToList());
+                }
+                // 背包容量过紧（比如 12 格初期背包，工具+食物占满导致空位不够下矿装战利品）：
+                // 按优先级把这趟用不上的常用工具暂存进箱子腾空位（被 keep 点名或这趟用得上的不存）
+                var bestToolMeta = bestTools.Where(keep.Contains)
+                    .Select(i => (item: i, kind: TripTool(i).kind, useful: purposes.Any(p => UsefulFor(p, i)), kept: keepAlso(i)))
+                    .Where(x => x.kind != null)
+                    .ToList();
+                var trimKinds = SelectToolsToTrimForSpace(
+                    bestToolMeta.Select(x => (x.kind, x.useful, x.kept)).ToList(),
+                    keep.Count, maxSlots, purposes);
+                if (trimKinds.Count > 0)
+                {
+                    var trimSet = new HashSet<string>(trimKinds);
+                    foreach (var x in bestToolMeta)
+                    {
+                        if (trimSet.Contains(x.kind))
+                            keep.Remove(x.item);
+                    }
                 }
             }
             return keep;
@@ -189,7 +264,7 @@ namespace BlindWhaleFarmer
             msg = prefix + msg;
             var toolsAway = ToolsAway(storedTools, Player.Items, purposes).Select(i => i.DisplayName).Distinct().ToList();
             if (toolsAway.Count > 0)
-                msg += $"。注意：{string.Join("、", toolsAway)} 存进箱子了，今天还要用的话先 take_items 拿回来，或者重新 tidy_backpack，把今天要干的事都写进 purpose，要带的写进 keep";
+                msg += $"。注意：背包空位较紧（共 {Player.MaxItems} 格），把这趟用不上的 {string.Join("、", toolsAway)} 暂存进箱子腾出了空位，今天还要用的话先 take_items 拿回来（升级背包后每类常用工具都会直接留在身上）";
             if (missing != null)
                 msg += "。" + missing;
             yield return stored.Count > 0 ? ActionResult.Success(msg) : ActionResult.Fail(msg);

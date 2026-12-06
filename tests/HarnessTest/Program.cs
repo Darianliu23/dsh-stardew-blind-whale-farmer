@@ -68,6 +68,10 @@ partial class Program
         TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);
         TestDarkTalismanQuestLine(asm, tActions);
+        TestSlayerRewardCollected(tActions);
+        TestMountRingBuff(asm, tActions);
+        TestFishingMazeTidy(asm, tActions);
+        TestMapSeat(asm, tActions);
         TestPlacementSelfTrap(tActions);
         TestLocationWeather(asm);
         TestRest(tActions, schema);

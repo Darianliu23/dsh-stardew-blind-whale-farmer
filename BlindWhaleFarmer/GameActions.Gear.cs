@@ -60,20 +60,160 @@ namespace BlindWhaleFarmer
             return added.Count > 0 ? $"给 {rod.DisplayName} 装上了 {string.Join("、", added)}" : null;
         }
 
+        private const string ManualLeftRingKey = "BlindWhaleFarmer/ManualEquip/LeftRing";
+        private const string ManualRightRingKey = "BlindWhaleFarmer/ManualEquip/RightRing";
+        private const string ManualBootsKey = "BlindWhaleFarmer/ManualEquip/Boots";
+
+        private static bool gearBaselineInitialized;
+        private static Ring lastObservedLeftRing;
+        private static Ring lastObservedRightRing;
+        private static Boots lastObservedBoots;
+
+        internal readonly record struct RingEval(int Score, bool IsCombined);
+        internal readonly record struct RingSlotState(bool HasRing, int Score, bool IsCombined, bool IsManual);
+
         private static int BootsScore(Boots b) => b == null ? -1 : b.defenseBonus.Value + b.immunityBonus.Value;
 
-        /// <summary>戒指好坏没有统一的数值，用游戏里的售价当参考（越稀有越贵）。</summary>
-        private static int RingScore(Ring r) => r == null ? -1 : r.salePrice();
+        /// <summary>纯逻辑：合成戒指的分值按组成戒指累加（全空时退回自身售价）。</summary>
+        internal static int ComputeCombinedRingScore(int fallbackSalePrice, IEnumerable<int> componentScores)
+        {
+            if (componentScores == null)
+                return fallbackSalePrice;
+            int sum = 0;
+            bool any = false;
+            foreach (int s in componentScores)
+            {
+                if (s > 0)
+                {
+                    sum += s;
+                    any = true;
+                }
+            }
+            return any ? sum : fallbackSalePrice;
+        }
+
+        /// <summary>戒指好坏没有统一的数值，用游戏里的售价当参考（越稀有越贵）；合成戒指按两枚组成戒指累加。</summary>
+        internal static int RingScore(Ring r)
+        {
+            if (r == null)
+                return -1;
+            if (r is CombinedRing cr && cr.combinedRings.Count > 0)
+                return ComputeCombinedRingScore(cr.salePrice(), cr.combinedRings.Where(sub => sub != null).Select(RingScore));
+            return r.salePrice();
+        }
+
+        /// <summary>纯逻辑：检测装备槽变化后更新“玩家主动穿戴”标记。脱空则清除，外部换成非空则锁定，未变则保持原样。</summary>
+        internal static bool UpdateManualFlagOnSync(bool wasManual, bool referenceChanged, bool currentIsNull)
+        {
+            if (currentIsNull)
+                return false;
+            return referenceChanged || wasManual;
+        }
+
+        /// <summary>纯逻辑：决定背包里的戒指该不该自动戴上、戴哪只手（0=左手，1=右手，-1=不换）。</summary>
+        internal static int ChooseAutoEquipRingSlot(RingEval candidate, RingSlotState left, RingSlotState right)
+        {
+            if (!left.HasRing)
+                return 0;
+            if (!right.HasRing)
+                return 1;
+            bool leftEligible = !left.IsManual && (candidate.IsCombined || !left.IsCombined);
+            bool rightEligible = !right.IsManual && (candidate.IsCombined || !right.IsCombined);
+            if (!leftEligible && !rightEligible)
+                return -1;
+            int chosen = leftEligible && rightEligible
+                ? (left.Score <= right.Score ? 0 : 1)
+                : (leftEligible ? 0 : 1);
+            int chosenScore = chosen == 0 ? left.Score : right.Score;
+            return candidate.Score > chosenScore ? chosen : -1;
+        }
+
+        /// <summary>纯逻辑：决定背包里的鞋子该不该自动穿上。脚上空着就穿；主动穿过的鞋子不自动顶掉。</summary>
+        internal static bool ShouldAutoEquipBoots(int candidateScore, bool hasCurrent, int currentScore, bool currentIsManual)
+        {
+            if (!hasCurrent)
+                return true;
+            if (currentIsManual)
+                return false;
+            return candidateScore > currentScore;
+        }
+
+        private static bool IsSlotManual(string key) =>
+            Player?.modData != null && Player.modData.ContainsKey(key);
+
+        private static void SetSlotManual(string key, bool manual)
+        {
+            if (Player?.modData == null)
+                return;
+            if (manual)
+                Player.modData[key] = "1";
+            else
+                Player.modData.Remove(key);
+        }
+
+        /// <summary>回到标题画面时清掉内存基线。</summary>
+        internal static void ResetGearTracking()
+        {
+            gearBaselineInitialized = false;
+            lastObservedLeftRing = null;
+            lastObservedRightRing = null;
+            lastObservedBoots = null;
+        }
+
+        /// <summary>读档完成时记录当前穿戴引用作基线，并保留存档中已记录的“主动穿戴”标记（槽位已空的清掉）。</summary>
+        internal static void OnGearSaveLoaded()
+        {
+            if (!StardewModdingAPI.Context.IsWorldReady || Player == null)
+            {
+                ResetGearTracking();
+                return;
+            }
+            lastObservedLeftRing = Player.leftRing.Value;
+            lastObservedRightRing = Player.rightRing.Value;
+            lastObservedBoots = Player.boots.Value;
+            gearBaselineInitialized = true;
+            if (lastObservedLeftRing == null) SetSlotManual(ManualLeftRingKey, false);
+            if (lastObservedRightRing == null) SetSlotManual(ManualRightRingKey, false);
+            if (lastObservedBoots == null) SetSlotManual(ManualBootsKey, false);
+        }
 
         /// <summary>
-        /// 背包里有更好的鞋子（防御+免疫更高）或戒指（空着的手指先戴上，否则换掉售价最低的那只）就换上，
+        /// 对比当前身上装备与上次 AutoEquip 记录的引用：若在 AutoEquip 之外发生了变更，视为玩家（或工具）主动穿戴，
+        /// 记入 Player.modData（跨换天、跨读档保留），后续自动换装不再顶掉。
+        /// </summary>
+        internal static void SyncManualEquipState()
+        {
+            if (!StardewModdingAPI.Context.IsWorldReady || Player == null)
+                return;
+            if (!gearBaselineInitialized)
+            {
+                OnGearSaveLoaded();
+                return;
+            }
+            SyncSlot(Player.leftRing.Value, ref lastObservedLeftRing, ManualLeftRingKey);
+            SyncSlot(Player.rightRing.Value, ref lastObservedRightRing, ManualRightRingKey);
+            SyncSlot(Player.boots.Value, ref lastObservedBoots, ManualBootsKey);
+        }
+
+        private static void SyncSlot<T>(T current, ref T lastObserved, string key) where T : Item
+        {
+            bool changed = !ReferenceEquals(current, lastObserved);
+            bool nextManual = UpdateManualFlagOnSync(IsSlotManual(key), changed, current == null);
+            SetSlotManual(key, nextManual);
+            lastObserved = current;
+        }
+
+        /// <summary>
+        /// 背包里有更好的鞋子（防御+免疫更高）或戒指（空着的手指先戴上，否则换掉分值最低的非手动/非合成那只）就换上，
         /// 换下来的放回背包原来那一格。用游戏的 Farmer.Equip，戒指的光照、加成等效果和手动换装一样生效。
+        /// 玩家主动戴上的戒指/鞋子以及合成戒指不会被普通装备自动顶掉。
         /// 返回换了什么，没换返回 null。
         /// </summary>
         public static string AutoEquip()
         {
             if (!StardewModdingAPI.Context.IsWorldReady || Game1.eventUp || Game1.activeClickableMenu != null)
                 return null;
+            SyncManualEquipState();
             var changes = new List<string>(pendingGearNotes);
             pendingGearNotes.Clear();
 
@@ -94,11 +234,13 @@ namespace BlindWhaleFarmer
 
             for (int i = 0; i < Player.Items.Count; i++)
             {
-                if (Player.Items[i] is Boots b && BootsScore(b) > BootsScore(Player.boots.Value))
+                if (Player.Items[i] is Boots b && ShouldAutoEquipBoots(BootsScore(b), Player.boots.Value != null, BootsScore(Player.boots.Value), IsSlotManual(ManualBootsKey)))
                 {
                     Player.Items[i] = null;
                     var old = Player.Equip(b, Player.boots);
                     Player.Items[i] = old;
+                    lastObservedBoots = Player.boots.Value;
+                    SetSlotManual(ManualBootsKey, false);
                     changes.Add($"穿上了 {b.DisplayName}（防御 +{b.defenseBonus.Value}，免疫 +{b.immunityBonus.Value}）");
                 }
             }
@@ -110,14 +252,28 @@ namespace BlindWhaleFarmer
                 // 结婚戒指要留着求婚，戴上也没有效果
                 if (r.QualifiedItemId == "(O)801")
                     continue;
-                var slot = Player.leftRing.Value == null ? Player.leftRing
-                         : Player.rightRing.Value == null ? Player.rightRing
-                         : RingScore(Player.leftRing.Value) <= RingScore(Player.rightRing.Value) ? Player.leftRing : Player.rightRing;
-                if (slot.Value != null && RingScore(r) <= RingScore(slot.Value))
+                var left = Player.leftRing.Value;
+                var right = Player.rightRing.Value;
+                int chosen = ChooseAutoEquipRingSlot(
+                    new RingEval(RingScore(r), r is CombinedRing),
+                    new RingSlotState(left != null, RingScore(left), left is CombinedRing, IsSlotManual(ManualLeftRingKey)),
+                    new RingSlotState(right != null, RingScore(right), right is CombinedRing, IsSlotManual(ManualRightRingKey)));
+                if (chosen < 0)
                     continue;
+                var slot = chosen == 0 ? Player.leftRing : Player.rightRing;
                 Player.Items[i] = null;
                 var old = Player.Equip(r, slot);
                 Player.Items[i] = old;
+                if (chosen == 0)
+                {
+                    lastObservedLeftRing = Player.leftRing.Value;
+                    SetSlotManual(ManualLeftRingKey, false);
+                }
+                else
+                {
+                    lastObservedRightRing = Player.rightRing.Value;
+                    SetSlotManual(ManualRightRingKey, false);
+                }
                 changes.Add($"戴上了 {r.DisplayName}" + (old != null ? $"（换下 {old.DisplayName}）" : ""));
             }
 
@@ -192,17 +348,31 @@ namespace BlindWhaleFarmer
             }
 
             // ① 直接穿上
+            SyncManualEquipState();
             Item displaced = null;
             bool worn = false;
-            if (left is Boots b && BootsScore(b) > BootsScore(Player.boots.Value))
+            if (left is Boots b && ShouldAutoEquipBoots(BootsScore(b), Player.boots.Value != null, BootsScore(Player.boots.Value), IsSlotManual(ManualBootsKey)))
             {
                 displaced = Player.Equip(b, Player.boots);
+                lastObservedBoots = Player.boots.Value;
+                SetSlotManual(ManualBootsKey, false);
                 pendingGearNotes.Add($"背包满了，直接穿上了 {b.DisplayName}（防御 +{b.defenseBonus.Value}，免疫 +{b.immunityBonus.Value}）");
                 worn = true;
             }
             else if (left is Ring r && r.QualifiedItemId != "(O)801" && (Player.leftRing.Value == null || Player.rightRing.Value == null))
             {
-                Player.Equip(r, Player.leftRing.Value == null ? Player.leftRing : Player.rightRing);
+                bool toLeft = Player.leftRing.Value == null;
+                Player.Equip(r, toLeft ? Player.leftRing : Player.rightRing);
+                if (toLeft)
+                {
+                    lastObservedLeftRing = Player.leftRing.Value;
+                    SetSlotManual(ManualLeftRingKey, false);
+                }
+                else
+                {
+                    lastObservedRightRing = Player.rightRing.Value;
+                    SetSlotManual(ManualRightRingKey, false);
+                }
                 pendingGearNotes.Add($"背包满了，直接戴上了 {r.DisplayName}");
                 worn = true;
             }

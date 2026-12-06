@@ -5,6 +5,7 @@ using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Buildings;
+using StardewValley.Characters;
 using StardewValley.GameData.Crops;
 using StardewValley.Locations;
 using StardewValley.Menus;
@@ -189,7 +190,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>沿路径逐格移动（直接驱动坐标，配合走路动画）。</summary>
-        private IEnumerable<object> WalkPath(List<Point> path, Outcome o, bool fieldWork = false)
+        private IEnumerable<object> WalkPath(List<Point> path, Outcome o, bool fieldWork = false, bool abortOnStationaryNpc = false)
         {
             var loc = Loc;
             // 鱼竿还在水里、或者停在蓄力抛竿（钓鱼被打断、鱼跑了没收竿）：先收好再走，
@@ -208,6 +209,7 @@ namespace BlindWhaleFarmer
             var passedGates = new List<Fence>();
             var walkTarget = path[^1];
             int replans = 0;
+            HashSet<Point> squeezedTiles = null;
             for (int i = 1; i < path.Count; i++)
             {
                 bool nextGate = Pathfinder.GateAt(loc, path[i]) != null;
@@ -226,6 +228,13 @@ namespace BlindWhaleFarmer
                     Player.Halt();
                     Player.FarmerSprite.StopAnimation();
                     var retry = replans < 4 ? Pathfinder.FindPath(loc, Player.TilePoint, new[] { walkTarget }) : null;
+                    if (retry == null && Player.isRidingHorse())
+                    {
+                        // 骑马碰撞箱更宽（96px），遇窄路或建筑边缘过不去时自动下马步行重算
+                        foreach (var w in Dismount())
+                            yield return w;
+                        retry = Pathfinder.FindPath(loc, Player.TilePoint, new[] { walkTarget });
+                    }
                     if (retry is { Count: > 1 })
                     {
                         replans++;
@@ -236,6 +245,47 @@ namespace BlindWhaleFarmer
                     string what = WhatIsAt(path[i]) ?? "障碍物";
                     o.Fail($"路被 ({path[i].X},{path[i].Y}) 的 {what} 挡住了，绕不过去");
                     yield break;
+                }
+                if (!fieldWork && abortOnStationaryNpc
+                    && Pathfinder.BlockingNpcAt(loc, path[i]) is { } npcBlocker && !npcBlocker.isMoving())
+                {
+                    // 去钓鱼点等需要落脚的位置时，遇到站着不动的 NPC（含钓鱼节参赛者、马、宠物）：能绕就绕，绕不开或落脚点本身被占就立刻放弃换点
+                    if (path[i] != walkTarget && replans < 4)
+                    {
+                        var retry = Pathfinder.FindPath(loc, Player.TilePoint, new[] { walkTarget });
+                        if (retry is { Count: > 1 } && retry[1] != path[i])
+                        {
+                            replans++;
+                            path = retry;
+                            i = 0;
+                            continue;
+                        }
+                    }
+                    Player.Halt();
+                    Player.FarmerSprite.StopAnimation();
+                    string who = string.IsNullOrWhiteSpace(npcBlocker.displayName) ? npcBlocker.Name : npcBlocker.displayName;
+                    o.Fail($"被 ({path[i].X},{path[i].Y}) 站着不动的 {who} 挡住了");
+                    yield break;
+                }
+                if (!fieldWork && path[i] != walkTarget && (squeezedTiles == null || !squeezedTiles.Contains(path[i]))
+                    && Pathfinder.BlockingHorseOrPetAt(loc, path[i]) is { } blocker)
+                {
+                    // 途中遇到停着的马或走过来的宠物：先尝试绕路，绕不开就记下不再反复重算，直接挤过去（宠物顺便推一下）
+                    if (replans < 4)
+                    {
+                        var retry = Pathfinder.FindPath(loc, Player.TilePoint, new[] { walkTarget });
+                        if (retry is { Count: > 1 } && retry[1] != path[i])
+                        {
+                            replans++;
+                            path = retry;
+                            i = 0;
+                            continue;
+                        }
+                    }
+                    squeezedTiles ??= new HashSet<Point>();
+                    squeezedTiles.Add(path[i]);
+                    if (blocker is Pet pet)
+                        pet.behaviorOnFarmerPushing();
                 }
                 var target = new Vector2(path[i].X * 64, path[i].Y * 64);
                 int dir = Pathfinder.DirectionTo(path[i - 1], path[i]);
@@ -333,8 +383,34 @@ namespace BlindWhaleFarmer
             }
         }
 
+        /// <summary>如果当前正坐在椅子/凳子/长椅上，先自然起身到旁边可走格，避免寻路卡在不可走格或坐姿滑行。</summary>
+        private static IEnumerable<object> StandUpIfSitting()
+        {
+            if (!Player.IsSitting())
+                yield break;
+            Player.StopSitting(animate: true);
+            for (int t = 0; t < 40 && (Player.IsSitting() || Player.isStopSitting || Player.freezePause > 0); t++)
+                yield return null;
+            if (Player.IsSitting())
+                Player.StopSitting(animate: false);
+        }
+
+        /// <summary>坐地图座位失败时给出明确原因。纯函数便于单测。</summary>
+        internal static string DescribeSeatSitFailure(bool blockedByNpc, bool full, bool ridingHorse, bool swimmingOrBathing)
+        {
+            if (blockedByNpc)
+                return "被附近的村民挡住了，换一张空座位或等村民走开";
+            if (full)
+                return "已经坐满了，换一张空座位";
+            if (ridingHorse)
+                return "骑马时不能坐下，先下马";
+            if (swimmingOrBathing)
+                return "游泳或穿泳衣时不能坐下";
+            return "离座位太远或角度被挡住，坐不上去，换一张旁边有空地的座位";
+        }
+
         /// <summary>走到 goals 里任意一格。</summary>
-        private IEnumerable<object> GoToAny(ICollection<Point> goals, Outcome o, string what)
+        private IEnumerable<object> GoToAny(ICollection<Point> goals, Outcome o, string what, bool abortOnStationaryNpc = false)
         {
             // 上一段传送还没淡入完就先等它（最多 30 秒）：联机时农场工人进主机没加载过的地图（比如 SVE 的新地点），
             // 要等主机把地图发过来，比 TakeExit 等的 10 秒长。以前这里直接报“正在切换场景”，人其实已经到了
@@ -348,7 +424,16 @@ namespace BlindWhaleFarmer
             }
             foreach (var _ in WaitPlayerFree())
                 yield return null;
+            foreach (var s in StandUpIfSitting())
+                yield return s;
             var path = Pathfinder.FindPath(Loc, Player.TilePoint, goals);
+            if (path == null && Player.isRidingHorse())
+            {
+                // 骑马碰撞箱比步行宽（96px vs 48px），窄路/建筑边过不去时下马改步行
+                foreach (var s in Dismount())
+                    yield return s;
+                path = Pathfinder.FindPath(Loc, Player.TilePoint, goals);
+            }
             if (path == null)
             {
                 // 如果自己站在不可走格、地图外或 (0,0)/孤立角落里（比如剧情结束后卡位）：先自救到最近可走入口再重算路径
@@ -367,7 +452,7 @@ namespace BlindWhaleFarmer
                 o.Fail($"找不到通往{what}的路（{WhyUnreachable(goals)}）");
                 yield break;
             }
-            foreach (var x in WalkPath(path, o))
+            foreach (var x in WalkPath(path, o, abortOnStationaryNpc: abortOnStationaryNpc))
                 yield return x;
         }
 
@@ -381,6 +466,8 @@ namespace BlindWhaleFarmer
             // 地毯（furniture_type 12）踩得上去，不算东西
             if (Loc.furniture.FirstOrDefault(f => f.furniture_type.Value != 12 && f.GetBoundingBox().Intersects(rect)) is { } furniture)
                 return furniture.DisplayName;
+            if (Loc.mapSeats.FirstOrDefault(s => s != null && s.OccupiesTile(p.X, p.Y)) is { } seat)
+                return Observer.MapSeatLabel(seat.seatType.Value);
             if (Loc.resourceClumps.FirstOrDefault(c => c.getBoundingBox().Intersects(rect)) is { } clump)
                 return Observer.ClumpName(clump);
             if (Loc.terrainFeatures.TryGetValue(v, out var tf) && !tf.isPassable(Player))
@@ -423,7 +510,7 @@ namespace BlindWhaleFarmer
             foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
                 if (Pathfinder.IsPassable(Loc, npcTile.X + dx, npcTile.Y + dy))
                     diag.Add(new Point(npcTile.X + dx, npcTile.Y + dy));
-            return diag;
+            return Pathfinder.FilterUnoccupiedStandTiles(diag, Pathfinder.NpcOccupiedTiles(Loc), allowFallback: true);
         }
 
         /// <summary>玩家是否在这一格周围一圈以内（含斜角），也就是能和站在这里的村民说话。</summary>
@@ -939,9 +1026,26 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(msg + RepeatedFailureNote(locName, target));
                 yield break;
             }
-            var goals = Pathfinder.IsPassable(Loc, x, y)
+            bool targetPassable = Pathfinder.IsPassable(Loc, x, y);
+            // 骑马时若目标格步行可站、仅因马宽碰撞箱（96px）不可站（如紧贴建筑/出货箱左侧的空地），先下马再走上目标格本身，不退到旁边的格子也不报“不可站立”
+            if (Player.isRidingHorse() && !targetPassable
+                && Pathfinder.ShouldDismountForTarget(true, false, Pathfinder.IsPassable(Loc, x, y, ridingHorse: false)))
+            {
+                foreach (var s in Dismount())
+                    yield return s;
+                targetPassable = Pathfinder.IsPassable(Loc, x, y);
+            }
+            var goals = targetPassable
                 ? new List<Point> { target }
                 : Pathfinder.NearestStandTiles(Loc, target, 2);
+            if (goals.Count == 0 && Player.isRidingHorse())
+            {
+                foreach (var s in Dismount())
+                    yield return s;
+                goals = Pathfinder.IsPassable(Loc, x, y)
+                    ? new List<Point> { target }
+                    : Pathfinder.NearestStandTiles(Loc, target, 2);
+            }
             if (goals.Count == 0)
             {
                 // 目标和它周围 2 格都站不了：绕到哪都站不上去，只说挡着的是什么；能清的说怎么清，清不掉的直说先做别的
@@ -1626,6 +1730,14 @@ namespace BlindWhaleFarmer
                     var goals = onMap && Pathfinder.IsPassable(Loc, tile.X, tile.Y)
                         ? new List<Point> { tile }
                         : Pathfinder.NearestStandTiles(Loc, clamped, onMap ? 1 : 2);
+                    if (goals.Count == 0 && Player.isRidingHorse())
+                    {
+                        foreach (var s in Dismount())
+                            yield return s;
+                        goals = onMap && Pathfinder.IsPassable(Loc, tile.X, tile.Y)
+                            ? new List<Point> { tile }
+                            : Pathfinder.NearestStandTiles(Loc, clamped, onMap ? 1 : 2);
+                    }
                     if (goals.Count == 0)
                     {
                         o.Fail($"找不到通往去 {e.Target} 的出口的路（出口 ({tile.X},{tile.Y}) 附近不可通行）。先用 clear_area 清开挡路障碍，或 travel_to 传 detour=true 绕路");
@@ -2237,7 +2349,7 @@ namespace BlindWhaleFarmer
 
             // NPC 会走动，最多追 4 次
             Point target = npc?.TilePoint ?? new Point(x.Value, y.Value);
-            // 家具常常占好几格（电视 2x2），传的那一格四周可能都是墙：换成家具上旁边能站人、离得最近的一格
+            // 家具或地图自带座位常常占好几格（电视 2x2、长椅 2x1），传的那一格四周可能都是墙：换成旁边能站人、离得最近的一格
             if (npc == null && autoMachine == null)
             {
                 var piece = Loc.furniture.FirstOrDefault(f => f.furniture_type.Value != 12 && f.GetBoundingBox().Contains(target.X * 64, target.Y * 64));
@@ -2253,6 +2365,26 @@ namespace BlindWhaleFarmer
                     if (reachable.Count > 0 && !reachable.Contains(target))
                         target = reachable[0];
                 }
+                else if (Loc.mapSeats.FirstOrDefault(s => s != null && s.OccupiesTile(target.X, target.Y)) is { } seatPiece)
+                {
+                    var sb = seatPiece.GetSeatBounds();
+                    var me = Player.TilePoint;
+                    var tiles = new List<Point>();
+                    for (int tx = sb.Left; tx < sb.Right; tx++)
+                        for (int ty = sb.Top; ty < sb.Bottom; ty++)
+                            tiles.Add(new Point(tx, ty));
+                    var reachable = tiles.Where(t => Pathfinder.AdjacentStandTiles(Loc, t).Count > 0).OrderBy(t => Util.Manhattan(t, me)).ToList();
+                    if (reachable.Count > 0 && !reachable.Contains(target))
+                        target = reachable[0];
+                }
+            }
+            if (Player.IsSitting() && npc == null && autoMachine == null
+                && (Player.TilePoint == target || (Player.sittingFurniture != null && Player.sittingFurniture.GetSeatBounds().Contains(target.X, target.Y))))
+            {
+                foreach (var s in StandUpIfSitting())
+                    yield return s;
+                yield return ActionResult.Success("已从座位起身");
+                yield break;
             }
             for (int attempt = 0; attempt < 4; attempt++)
             {
@@ -2380,6 +2512,21 @@ namespace BlindWhaleFarmer
             string giftboxItems = giftboxTarget != null
                 ? string.Join("、", giftboxTarget.Items.Where(i => i != null).Select(i => $"{i.DisplayName}x{i.Stack}"))
                 : null;
+            MapSeat mapSeatTarget = npc == null && autoMachine == null
+                ? Loc.mapSeats.FirstOrDefault(s => s != null && s.OccupiesTile(target.X, target.Y))
+                : null;
+            StardewValley.Objects.Furniture furnitureTarget = npc == null && autoMachine == null
+                ? Loc.furniture.FirstOrDefault(f => f.furniture_type.Value != 12 && f.GetBoundingBox().Contains(target.X * 64, target.Y * 64))
+                : null;
+            if ((mapSeatTarget != null || (furnitureTarget != null && furnitureTarget.GetSeatCapacity() > 0)) && Player.isRidingHorse())
+            {
+                foreach (var s in Dismount())
+                    yield return s;
+            }
+            if (mapSeatTarget != null)
+                Face(target);
+            bool sittingBeforeAction = Player.IsSitting();
+
             bool ok;
             if (npc != null)
                 ok = npc.checkAction(Player, Loc);
@@ -2389,7 +2536,7 @@ namespace BlindWhaleFarmer
                 ok = who != null && who.checkAction(Player, Loc);
                 // 游戏里家具只有按右键才打开（电视选台、坐椅子），左键是把桌上的东西拿走；
                 // checkAction 认不出这是右键，所以家具在这里直接按右键处理
-                var furniture = ok || autoMachine != null ? null : Loc.furniture.FirstOrDefault(f => f.furniture_type.Value != 12 && f.GetBoundingBox().Contains(target.X * 64, target.Y * 64));
+                var furniture = ok || autoMachine != null ? null : furnitureTarget;
                 if (furniture != null)
                     ok = (Player.ActiveObject != null && furniture.performObjectDropInAction(Player.ActiveObject, false, Player)) || furniture.checkForAction(Player);
                 if (!ok && furniture == null)
@@ -2511,6 +2658,20 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success("交互后打开了界面：\n" + observer.DescribeMenu());
             else if (Game1.currentLocation != fromLoc)
                 yield return ActionResult.Success($"进入了 {Game1.currentLocation.NameOrUniqueName}");
+            else if (!sittingBeforeAction && Player.IsSitting())
+            {
+                string seatName = mapSeatTarget != null ? Observer.MapSeatLabel(mapSeatTarget.seatType.Value) : (furnitureTarget?.DisplayName ?? "座位");
+                yield return ActionResult.Success($"已坐上 ({target.X},{target.Y}) 的{seatName}");
+            }
+            else if (!sittingBeforeAction && mapSeatTarget != null && !Player.IsSitting())
+            {
+                string reason = DescribeSeatSitFailure(
+                    blockedByNpc: mapSeatTarget.IsBlocked(Loc),
+                    full: mapSeatTarget.GetSittingFarmerCount() >= mapSeatTarget.GetSeatPositions().Count,
+                    ridingHorse: Player.isRidingHorse(),
+                    swimmingOrBathing: Player.swimming.Value || Player.bathingClothes.Value);
+                yield return ActionResult.Fail($"无法坐上 ({target.X},{target.Y}) 的{Observer.MapSeatLabel(mapSeatTarget.seatType.Value)}：{reason}");
+            }
             else if (ok)
                 yield return ActionResult.Success($"与 ({target.X},{target.Y}) 交互成功");
             else if (npc != null && Player.friendshipData.TryGetValue(npc.Name, out var friend) && friend.TalkedToToday)
@@ -2566,6 +2727,8 @@ namespace BlindWhaleFarmer
                 Add(new Point((int)pair.Key.X, (int)pair.Key.Y), pair.Value.DisplayName);
             foreach (var f in Loc.furniture.Where(f => f.furniture_type.Value != 12))
                 Add(new Point((int)f.TileLocation.X, (int)f.TileLocation.Y), f.DisplayName);
+            foreach (var s in Loc.mapSeats.Where(s => s != null))
+                Add(new Point((int)s.tilePosition.X, (int)s.tilePosition.Y), Observer.MapSeatLabel(s.seatType.Value));
             for (int x = center.X - radius; x <= center.X + radius; x++)
                 for (int y = center.Y - radius; y <= center.Y + radius; y++)
                     if (Loc.isTileOnMap(x, y) && Loc.doesTileHaveProperty(x, y, "Action", "Buildings") is { } action)

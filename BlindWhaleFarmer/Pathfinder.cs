@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using StardewValley;
+using StardewValley.Characters;
 using StardewValley.Locations;
 
 namespace BlindWhaleFarmer
@@ -67,22 +68,142 @@ namespace BlindWhaleFarmer
             }
         }
 
-        /// <summary>农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样）。</summary>
-        internal static Rectangle FarmerTileBox(int x, int y)
+        /// <summary>纯逻辑：计算农夫（步行或骑马）站在 (x, y) 时的碰撞箱。骑马时宽度为马的 96px（占 1.5 格，向右探入 x+1）。</summary>
+        internal static Rectangle TileBox(int x, int y, int farmerSpriteHeight, bool ridingHorse)
         {
-            int top = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() - 32 : 0;
+            if (ridingHorse)
+                return new Rectangle(x * 64 + 8, y * 64 + 16, 96, 32);
+            int top = farmerSpriteHeight - 32;
             return new Rectangle(x * 64 + 8, y * 64 + top, 48, 32);
         }
 
-        /// <summary>农夫能否站在这一格。用的是农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样）。</summary>
-        public static bool IsPassable(GameLocation loc, int x, int y)
+        /// <summary>纯逻辑：骑马走向目标格时，若按骑马碰撞箱不可站、但按步行碰撞箱可站，应先下马改步行直达目标格本身。</summary>
+        internal static bool ShouldDismountForTarget(bool ridingHorse, bool passableOnHorse, bool passableOnFoot) =>
+            ridingHorse && !passableOnHorse && passableOnFoot;
+
+        /// <summary>农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样，骑马时用马的碰撞箱；可传 ridingHorse 覆盖）。</summary>
+        internal static Rectangle FarmerTileBox(int x, int y, bool? ridingHorse = null)
+        {
+            bool riding = ridingHorse ?? (Game1.player?.isRidingHorse() ?? false);
+            int spriteHeight = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() : 32;
+            return TileBox(x, y, spriteHeight, riding);
+        }
+
+        /// <summary>停着的马/宠物在寻路时的额外步数惩罚：有空位时绕开，窄路绕不过去时仍允许挤过去（原版步行可挤过宠物 750ms / 马 1500ms）。</summary>
+        internal const int HorsePetPenalty = 10;
+
+        /// <summary>纯逻辑：找出地图上所有与给定碰撞箱相交的格子（马和宠物宽 96px，可能跨两格）。</summary>
+        internal static HashSet<Point> TilesIntersectingBoxes(IEnumerable<Rectangle> boxes, int mapWidth, int mapHeight, bool ridingHorse = false, int farmerSpriteHeight = 32)
+        {
+            var result = new HashSet<Point>();
+            if (boxes == null)
+                return result;
+            foreach (var box in boxes)
+            {
+                if (box.IsEmpty)
+                    continue;
+                int minX = Math.Max(0, (box.Left - 104) / 64);
+                int maxX = Math.Min(mapWidth - 1, box.Right / 64);
+                int minY = Math.Max(0, (box.Top - 64) / 64);
+                int maxY = Math.Min(mapHeight - 1, box.Bottom / 64);
+                for (int x = minX; x <= maxX; x++)
+                {
+                    for (int y = minY; y <= maxY; y++)
+                    {
+                        if (TileBox(x, y, farmerSpriteHeight, ridingHorse).Intersects(box))
+                            result.Add(new Point(x, y));
+                    }
+                }
+            }
+            return result;
+        }
+
+        /// <summary>纯逻辑：从候选站位中排除被 NPC/马/宠物碰撞箱占住的格子。allowFallback 为 true 且全部被占时回退返回原列表。</summary>
+        internal static List<Point> FilterUnoccupiedStandTiles(IReadOnlyList<Point> candidates, IReadOnlySet<Point> occupied, bool allowFallback)
+        {
+            if (candidates == null || candidates.Count == 0)
+                return new List<Point>();
+            if (occupied == null || occupied.Count == 0)
+                return candidates is List<Point> l ? new List<Point>(l) : candidates.ToList();
+            var free = new List<Point>(candidates.Count);
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (!occupied.Contains(candidates[i]))
+                    free.Add(candidates[i]);
+            }
+            if (free.Count == 0 && allowFallback)
+                return candidates is List<Point> l2 ? new List<Point>(l2) : candidates.ToList();
+            return free;
+        }
+
+        /// <summary>收集当前地图上所有会挡住农夫的 NPC（含马、宠物、钓鱼节参赛者等，不含自己正在骑的马）碰撞箱覆盖的格子。</summary>
+        internal static HashSet<Point> NpcOccupiedTiles(GameLocation loc)
+        {
+            var result = new HashSet<Point>();
+            if (loc?.characters == null || loc.characters.Count == 0)
+                return result;
+            var boxes = new List<Rectangle>();
+            var myMount = Game1.player?.mount;
+            foreach (var c in loc.characters)
+            {
+                if (c == null || c.IsInvisible || c.farmerPassesThrough || c == myMount)
+                    continue;
+                var bb = c.GetBoundingBox();
+                if (!bb.IsEmpty)
+                    boxes.Add(bb);
+            }
+            if (boxes.Count == 0)
+                return result;
+            bool riding = Game1.player?.isRidingHorse() ?? false;
+            int spriteHeight = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() : 32;
+            return TilesIntersectingBoxes(boxes, MapWidth(loc), MapHeight(loc), riding, spriteHeight);
+        }
+
+        /// <summary>判断格子上是否有会挡住农夫的 NPC（含马、宠物、钓鱼节 NPC，不含自己正在骑的马）。</summary>
+        internal static NPC BlockingNpcAt(GameLocation loc, Point tile)
+        {
+            if (loc?.characters == null)
+                return null;
+            var rect = FarmerTileBox(tile.X, tile.Y);
+            var myMount = Game1.player?.mount;
+            foreach (var c in loc.characters)
+            {
+                if (c == null || c.IsInvisible || c.farmerPassesThrough || c == myMount)
+                    continue;
+                if (c.GetBoundingBox().Intersects(rect))
+                    return c;
+            }
+            return null;
+        }
+
+        /// <summary>判断格子上是否有停着的马（不含自己正在骑的马）或不可直接穿过的宠物。</summary>
+        internal static NPC BlockingHorseOrPetAt(GameLocation loc, Point tile)
+        {
+            if (loc?.characters == null)
+                return null;
+            var rect = FarmerTileBox(tile.X, tile.Y);
+            var myMount = Game1.player?.mount;
+            foreach (var c in loc.characters)
+            {
+                if (c == null || c.IsInvisible || c.farmerPassesThrough)
+                    continue;
+                if (c is Horse h && h != myMount && h.GetBoundingBox().Intersects(rect))
+                    return h;
+                if (c is Pet p && p.GetBoundingBox().Intersects(rect))
+                    return p;
+            }
+            return null;
+        }
+
+        /// <summary>农夫能否站在这一格。用的是农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样；可传 ridingHorse 覆盖步行/骑马碰撞箱）。</summary>
+        public static bool IsPassable(GameLocation loc, int x, int y, bool? ridingHorse = null)
         {
             if (!loc.isTileOnMap(x, y))
                 return false;
             // Farmer.GetBoundingBox = (X+8, Y+精灵高-32, 48, 32)，站在格子上时 Position = 格子左上角，碰撞箱是这格的上半截。
             // 以前写成 y*64+32，下边缘正好压到下一行（Bottom/64 = y+1），等于每格都顺带检查下面一格，
             // 海滩木栈道这种下面一排是栏杆的地方就会被误判成走不通。
-            var rect = FarmerTileBox(x, y);
+            var rect = FarmerTileBox(x, y, ridingHorse);
             if (IsBlockedByLocationSpecial(loc, rect))
                 return false;
             // pathfinding + skipCollisionEffects：只做检测，不触发推开 NPC、草晃动等副作用；NPC 不算障碍（会走开）
@@ -245,31 +366,46 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>
-        /// 寻找从 start 到任一 goal 的路径（含起点），找不到返回 null。能开的室内门算可走；
-        /// throughLockedDoors 时锁着的门也算，只用来解释为什么走不到。
-        /// clearable 给了的话，它认可的格子（杂草、石头这类能清掉的障碍）也算能走，每格多算 clearCost 步，
-        /// 这样能绕就绕，绕不过去才穿过去；走的时候由调用方把路上的障碍清掉。
+        /// 停着的马（别的玩家的马或下马后留下的马）、宠物，以及站着不动的 NPC（如鳟鱼大赛/鱿鱼节站在岸边的参赛者）所在的格子：
+        /// 加软惩罚，有路就绕开，窄路绕不过去时仍允许挤过去。
         /// </summary>
-        public static List<Point> FindPath(GameLocation loc, Point start, ICollection<Point> goals, int maxNodes = 60000, bool throughLockedDoors = false,
-            Func<Point, bool> clearable = null, int clearCost = 4)
+        private static void AddHorseAndPetPenalties(GameLocation loc, ref Dictionary<Point, int> penalties)
         {
-            if (goals.Count == 0)
+            if (loc?.characters == null || loc.characters.Count == 0)
+                return;
+            var boxes = new List<Rectangle>();
+            var myMount = Game1.player?.mount;
+            foreach (var c in loc.characters)
+            {
+                if (c == null || c.IsInvisible || c.farmerPassesThrough || c == myMount)
+                    continue;
+                if (c is Horse || c is Pet || !c.isMoving())
+                {
+                    var bb = c.GetBoundingBox();
+                    if (!bb.IsEmpty)
+                        boxes.Add(bb);
+                }
+            }
+            if (boxes.Count == 0)
+                return;
+            bool riding = Game1.player?.isRidingHorse() ?? false;
+            int spriteHeight = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() : 32;
+            var blocked = TilesIntersectingBoxes(boxes, MapWidth(loc), MapHeight(loc), riding, spriteHeight);
+            if (blocked.Count == 0)
+                return;
+            penalties ??= new Dictionary<Point, int>();
+            foreach (var p in blocked)
+                penalties[p] = Math.Max(penalties.GetValueOrDefault(p), HorsePetPenalty);
+        }
+
+        /// <summary>纯逻辑 A* 寻路核心（便于离线单元测试绕开马/宠物软惩罚与窄路挤过）。</summary>
+        internal static List<Point> FindPathCore(Point start, ICollection<Point> goals, Func<Point, int> passable, Dictionary<Point, int> penalties = null, int maxNodes = 60000, int clearCost = 4)
+        {
+            if (goals == null || goals.Count == 0)
                 return null;
-            if (maxNodes >= 60000)
-                maxNodes = MapNodeBudget(loc, maxNodes, 120000);
             var goalSet = new HashSet<Point>(goals);
             if (goalSet.Contains(start))
                 return new List<Point> { start };
-
-            // 0 = 走不了，1 = 能走，2 = 有障碍但能清掉
-            var passCache = new Dictionary<Point, int>();
-            int Passable(Point p)
-            {
-                if (!passCache.TryGetValue(p, out int v))
-                    passCache[p] = v = StepPassable(loc, p, goalSet, throughLockedDoors) ? 1
-                        : clearable != null && p.X >= 0 && p.Y >= 0 && p.X < MapWidth(loc) && p.Y < MapHeight(loc) && clearable(p) ? 2 : 0;
-                return v;
-            }
 
             int Heuristic(Point p)
             {
@@ -279,7 +415,6 @@ namespace BlindWhaleFarmer
                 return best;
             }
 
-            var danger = SpikerLanes(loc);
             var open = new PriorityQueue<Point, int>();
             var cameFrom = new Dictionary<Point, Point>();
             var gScore = new Dictionary<Point, int> { [start] = 0 };
@@ -306,11 +441,11 @@ namespace BlindWhaleFarmer
                 foreach (var d in Dirs)
                 {
                     var next = new Point(cur.X + d.X, cur.Y + d.Y);
-                    int pass = Passable(next);
+                    int pass = passable(next);
                     if (pass == 0)
                         continue;
                     int ng = curG + (pass == 2 ? 1 + clearCost : 1);
-                    if (danger != null && danger.TryGetValue(next, out int extra) && !goalSet.Contains(next))
+                    if (penalties != null && penalties.TryGetValue(next, out int extra) && !goalSet.Contains(next))
                         ng += extra;
                     if (gScore.TryGetValue(next, out int old) && old <= ng)
                         continue;
@@ -322,7 +457,39 @@ namespace BlindWhaleFarmer
             return null;
         }
 
-        /// <summary>目标格四周可站立的格子（用于对目标使用工具/交互）。</summary>
+        /// <summary>
+        /// 寻找从 start 到任一 goal 的路径（含起点），找不到返回 null。能开的室内门算可走；
+        /// throughLockedDoors 时锁着的门也算，只用来解释为什么走不到。
+        /// clearable 给了的话，它认可的格子（杂草、石头这类能清掉的障碍）也算能走，每格多算 clearCost 步，
+        /// 这样能绕就绕，绕不过去才穿过去；走的时候由调用方把路上的障碍清掉。
+        /// </summary>
+        public static List<Point> FindPath(GameLocation loc, Point start, ICollection<Point> goals, int maxNodes = 60000, bool throughLockedDoors = false,
+            Func<Point, bool> clearable = null, int clearCost = 4)
+        {
+            if (goals.Count == 0)
+                return null;
+            if (maxNodes >= 60000)
+                maxNodes = MapNodeBudget(loc, maxNodes, 120000);
+            var goalSet = new HashSet<Point>(goals);
+            if (goalSet.Contains(start))
+                return new List<Point> { start };
+
+            // 0 = 走不了，1 = 能走，2 = 有障碍但能清掉
+            var passCache = new Dictionary<Point, int>();
+            int Passable(Point p)
+            {
+                if (!passCache.TryGetValue(p, out int v))
+                    passCache[p] = v = StepPassable(loc, p, goalSet, throughLockedDoors) ? 1
+                        : clearable != null && p.X >= 0 && p.Y >= 0 && p.X < MapWidth(loc) && p.Y < MapHeight(loc) && clearable(p) ? 2 : 0;
+                return v;
+            }
+
+            var penalties = SpikerLanes(loc);
+            AddHorseAndPetPenalties(loc, ref penalties);
+            return FindPathCore(start, goals, Passable, penalties, maxNodes, clearCost);
+        }
+
+        /// <summary>目标格四周可站立的格子（用于对目标使用工具/交互）；优先避开 NPC/马/宠物占住的格子。</summary>
         public static List<Point> AdjacentStandTiles(GameLocation loc, Point target)
         {
             var list = new List<Point>();
@@ -332,7 +499,7 @@ namespace BlindWhaleFarmer
                 if (IsPassable(loc, p.X, p.Y))
                     list.Add(p);
             }
-            return list;
+            return FilterUnoccupiedStandTiles(list, NpcOccupiedTiles(loc), allowFallback: true);
         }
 
         /// <summary>离 target 最近的若干可站立格（target 本身不可站时用，比如地图边缘的传送点）。</summary>

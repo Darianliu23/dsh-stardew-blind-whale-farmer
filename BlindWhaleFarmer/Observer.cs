@@ -325,6 +325,221 @@ namespace BlindWhaleFarmer
             return sb.ToString();
         }
 
+        /// <summary>当前生效的临时 buff/debuff 快照（不含戒指/鞋子等装备常驻加成）。纯数据便于单测。</summary>
+        internal readonly record struct ActiveBuffSnapshot(
+            string Id,
+            string DisplayName,
+            string DisplaySource,
+            string Source,
+            string Description,
+            int MillisecondsDuration,
+            float FarmingLevel = 0f,
+            float MiningLevel = 0f,
+            float ForagingLevel = 0f,
+            float FishingLevel = 0f,
+            float CombatLevel = 0f,
+            float LuckLevel = 0f,
+            float Speed = 0f,
+            float Defense = 0f,
+            float Attack = 0f,
+            float AttackMultiplier = 0f,
+            float Immunity = 0f,
+            float MaxStamina = 0f,
+            float MagneticRadius = 0f,
+            float KnockbackMultiplier = 0f,
+            float WeaponSpeedMultiplier = 0f,
+            float CriticalChanceMultiplier = 0f,
+            float CriticalPowerMultiplier = 0f,
+            float WeaponPrecisionMultiplier = 0f);
+
+        /// <summary>纯逻辑：把 Buff 剩余现实毫秒数换算成星露谷游戏时间（默认每 7000ms = 10 游戏分钟），输出“到 HH:MM”或“到今晚结束”。</summary>
+        internal static string FormatBuffDuration(int millisecondsDuration, int currentTimeOfDay, int msPerGameTenMinutes = 7000)
+        {
+            if (millisecondsDuration == Buff.ENDLESS)
+                return "持续整天";
+            if (millisecondsDuration <= 0)
+                return null;
+            int stepMs = msPerGameTenMinutes > 0 ? msPerGameTenMinutes : 7000;
+            int gameMinutes = Math.Max(1, (int)Math.Round(millisecondsDuration * 10.0 / stepMs));
+            int curTotalMin = (currentTimeOfDay / 100) * 60 + (currentTimeOfDay % 100);
+            int endTotalMin = curTotalMin + gameMinutes;
+            if (endTotalMin >= 26 * 60)
+                return "到今晚结束";
+            int endH = endTotalMin / 60;
+            int endM = endTotalMin % 60;
+            return $"到 {endH:D2}:{endM:D2}";
+        }
+
+        private static string FormatSignedNumber(float v)
+        {
+            float rounded = MathF.Round(v);
+            if (MathF.Abs(v - rounded) < 0.01f)
+            {
+                int iv = (int)rounded;
+                return iv >= 0 ? $"+{iv}" : iv.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            return v >= 0f
+                ? "+" + v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                : v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static string FormatSignedPercent(float v)
+        {
+            int pct = (int)MathF.Round(v * 100f);
+            return pct >= 0 ? $"+{pct}%" : $"{pct}%";
+        }
+
+        private static string KnownBuffFallbackName(string id) => id switch
+        {
+            Buff.goblinsCurse => "灼烧",
+            Buff.slimed => "史莱姆减速",
+            Buff.evilEye => "厄运",
+            Buff.tipsy => "微醺",
+            Buff.fear => "恐惧",
+            Buff.frozen => "冰冻",
+            Buff.warriorEnergy => "战士能量",
+            Buff.yobaBlessing => "由巴的祝福",
+            Buff.adrenalineRush => "肾上腺素",
+            Buff.avoidMonsters => "蒜油",
+            Buff.spawnMonsters => "怪兽香水",
+            Buff.nauseous => "中毒/反胃",
+            Buff.darkness => "黑暗",
+            Buff.weakness => "虚弱",
+            Buff.squidInkRavioli => "鱿鱼墨汁饺",
+            Buff.full => "饱腹",
+            Buff.quenched => "解渴",
+            _ => null
+        };
+
+        private static string KnownBuffFallbackEffect(string id) => id switch
+        {
+            Buff.nauseous => "无法进食",
+            Buff.darkness => "视野变暗",
+            Buff.frozen => "无法移动",
+            Buff.yobaBlessing => "暂时无敌",
+            Buff.avoidMonsters => "减少刷怪",
+            Buff.spawnMonsters => "增加刷怪",
+            Buff.squidInkRavioli => "免疫负面效果",
+            Buff.weakness => "防御降低",
+            Buff.slimed => "移动减速",
+            _ => null
+        };
+
+        private static bool IsGenericBuffSource(string s) =>
+            string.IsNullOrWhiteSpace(s)
+            || s.Equals("food", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("drink", StringComparison.OrdinalIgnoreCase)
+            || s is "食物" or "饮料";
+
+        /// <summary>纯逻辑：把当前生效的临时 buff/debuff 与疲惫状态格式化为一行紧凑说明；没有任何临时状态时返回 null（不占字数）。</summary>
+        internal static string FormatActiveBuffsLine(IReadOnlyList<ActiveBuffSnapshot> buffs, bool exhausted, int currentTimeOfDay = 600, int msPerGameTenMinutes = 7000)
+        {
+            var items = new List<string>();
+            if (buffs != null)
+            {
+                foreach (var b in buffs)
+                {
+                    var eff = new List<string>();
+                    if (b.FarmingLevel != 0f) eff.Add($"耕种 {FormatSignedNumber(b.FarmingLevel)}");
+                    if (b.MiningLevel != 0f) eff.Add($"采矿 {FormatSignedNumber(b.MiningLevel)}");
+                    if (b.ForagingLevel != 0f) eff.Add($"采集 {FormatSignedNumber(b.ForagingLevel)}");
+                    if (b.FishingLevel != 0f) eff.Add($"钓鱼 {FormatSignedNumber(b.FishingLevel)}");
+                    if (b.CombatLevel != 0f) eff.Add($"战斗 {FormatSignedNumber(b.CombatLevel)}");
+                    if (b.LuckLevel != 0f) eff.Add($"运气 {FormatSignedNumber(b.LuckLevel)}");
+                    if (b.Speed != 0f) eff.Add($"速度 {FormatSignedNumber(b.Speed)}");
+                    if (b.Defense != 0f) eff.Add($"防御 {FormatSignedNumber(b.Defense)}");
+                    if (b.Attack != 0f) eff.Add($"攻击 {FormatSignedNumber(b.Attack)}");
+                    if (b.AttackMultiplier != 0f) eff.Add($"攻击 {FormatSignedPercent(b.AttackMultiplier)}");
+                    if (b.Immunity != 0f) eff.Add($"免疫 {FormatSignedNumber(b.Immunity)}");
+                    if (b.MaxStamina != 0f) eff.Add($"体力上限 {FormatSignedNumber(b.MaxStamina)}");
+                    if (b.MagneticRadius != 0f) eff.Add($"磁力 {FormatSignedNumber(b.MagneticRadius)}");
+                    if (b.KnockbackMultiplier != 0f) eff.Add($"击退 {FormatSignedPercent(b.KnockbackMultiplier)}");
+                    if (b.WeaponSpeedMultiplier != 0f) eff.Add($"攻速 {FormatSignedPercent(b.WeaponSpeedMultiplier)}");
+                    if (b.CriticalChanceMultiplier != 0f) eff.Add($"暴击率 {FormatSignedPercent(b.CriticalChanceMultiplier)}");
+                    if (b.CriticalPowerMultiplier != 0f) eff.Add($"暴击伤害 {FormatSignedPercent(b.CriticalPowerMultiplier)}");
+                    if (b.WeaponPrecisionMultiplier != 0f) eff.Add($"精准 {FormatSignedPercent(b.WeaponPrecisionMultiplier)}");
+
+                    if (eff.Count == 0)
+                    {
+                        string desc = b.Description?.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                        if (!string.IsNullOrEmpty(desc))
+                        {
+                            if (desc.Length > 36) desc = desc.Substring(0, 36) + "…";
+                            eff.Add(desc);
+                        }
+                        else if (KnownBuffFallbackEffect(b.Id) is string fb)
+                        {
+                            eff.Add(fb);
+                        }
+                    }
+
+                    string src = !string.IsNullOrWhiteSpace(b.DisplaySource) ? b.DisplaySource.Trim()
+                               : !string.IsNullOrWhiteSpace(b.Source) ? b.Source.Trim() : null;
+                    string name = !string.IsNullOrWhiteSpace(b.DisplayName) ? b.DisplayName.Trim() : null;
+                    string label;
+                    if (!IsGenericBuffSource(src) && (b.Id is "food" or "drink" || string.IsNullOrEmpty(name) || name.Equals(src, StringComparison.OrdinalIgnoreCase)))
+                        label = src;
+                    else if (!string.IsNullOrEmpty(name) && !IsGenericBuffSource(src) && !name.Equals(src, StringComparison.OrdinalIgnoreCase))
+                        label = $"{name}[{src}]";
+                    else
+                        label = name ?? (!IsGenericBuffSource(src) ? src : null) ?? KnownBuffFallbackName(b.Id) ?? b.Id ?? "临时效果";
+
+                    string dur = FormatBuffDuration(b.MillisecondsDuration, currentTimeOfDay, msPerGameTenMinutes);
+                    var detailParts = new List<string>();
+                    if (eff.Count > 0) detailParts.Add(string.Join("、", eff));
+                    if (dur != null) detailParts.Add(dur);
+                    items.Add(detailParts.Count > 0 ? $"{label}（{string.Join("，", detailParts)}）" : label);
+                }
+            }
+            if (exhausted)
+                items.Add("疲惫");
+            if (items.Count == 0)
+                return null;
+            return $"临时增益/状态（不计入技能等级）：{string.Join("；", items)}";
+        }
+
+        private static List<ActiveBuffSnapshot> CaptureActiveBuffs(Farmer player)
+        {
+            var list = new List<ActiveBuffSnapshot>();
+            var applied = player?.buffs?.AppliedBuffs;
+            if (applied == null || applied.Count == 0)
+                return list;
+            foreach (var b in applied.Values)
+            {
+                if (b == null || !b.visible)
+                    continue;
+                if (b.millisecondsDuration != Buff.ENDLESS && b.millisecondsDuration <= 0)
+                    continue;
+                var e = b.effects;
+                list.Add(new ActiveBuffSnapshot(
+                    b.id,
+                    b.displayName,
+                    b.displaySource,
+                    b.source,
+                    b.description,
+                    b.millisecondsDuration,
+                    e?.FarmingLevel.Value ?? 0f,
+                    e?.MiningLevel.Value ?? 0f,
+                    e?.ForagingLevel.Value ?? 0f,
+                    e?.FishingLevel.Value ?? 0f,
+                    e?.CombatLevel.Value ?? 0f,
+                    e?.LuckLevel.Value ?? 0f,
+                    e?.Speed.Value ?? 0f,
+                    e?.Defense.Value ?? 0f,
+                    e?.Attack.Value ?? 0f,
+                    e?.AttackMultiplier.Value ?? 0f,
+                    e?.Immunity.Value ?? 0f,
+                    e?.MaxStamina.Value ?? 0f,
+                    e?.MagneticRadius.Value ?? 0f,
+                    e?.KnockbackMultiplier.Value ?? 0f,
+                    e?.WeaponSpeedMultiplier.Value ?? 0f,
+                    e?.CriticalChanceMultiplier.Value ?? 0f,
+                    e?.CriticalPowerMultiplier.Value ?? 0f,
+                    e?.WeaponPrecisionMultiplier.Value ?? 0f));
+            }
+            return list;
+        }
+
         /// <summary>紧凑版出口一行摘要：只列出口能去哪些地点，坐标按需用 section=出口 查。纯函数便于单测。</summary>
         internal static string FormatCompactExits(IEnumerable<string> targets)
         {
@@ -845,7 +1060,12 @@ namespace BlindWhaleFarmer
                 sb.AppendLine(outsideInventory);
             sb.AppendLine($"时间：{Util.Stamp()}（{Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth)}），{BuildWeatherSummary(loc)}");
             sb.AppendLine($"金钱：{player.Money}g  体力：{(int)player.Stamina}/{player.MaxStamina}{(player.exhausted.Value ? "（筋疲力尽：体力≤0 时跑不动，明早只有一半体力）" : "")}  生命：{player.health}/{player.maxHealth}  今日运气：{player.DailyLuck:+0.00;-0.00}");
-            sb.AppendLine($"技能等级：耕种{player.FarmingLevel} 采矿{player.MiningLevel} 采集{player.ForagingLevel} 钓鱼{player.FishingLevel} 战斗{player.CombatLevel}");
+            sb.AppendLine($"技能等级：耕种{player.farmingLevel.Value} 采矿{player.miningLevel.Value} 采集{player.foragingLevel.Value} 钓鱼{player.fishingLevel.Value} 战斗{player.combatLevel.Value}");
+            Safe(sb, () =>
+            {
+                if (FormatActiveBuffsLine(CaptureActiveBuffs(player), player.exhausted.Value, Game1.timeOfDay, Game1.realMilliSecondsPerGameTenMinutes) is string buffsLine)
+                    sb.AppendLine(buffsLine);
+            });
             Safe(sb, () =>
             {
                 // 今天谁过生日：用游戏自己的村民数据（不依赖 UI Info Suite），生日送最爱的礼物好感 8 倍
@@ -1017,7 +1237,7 @@ namespace BlindWhaleFarmer
             sb.AppendLine();
             sb.AppendLine("## 位置");
             sb.AppendLine(LocationLine(loc.NameOrUniqueName, Safe(() => loc.DisplayName, null), loc.IsOutdoors, Pathfinder.MapWidth(loc), Pathfinder.MapHeight(loc)));
-            sb.AppendLine($"你站在 ({pt.X},{pt.Y})，面朝{Util.DirName(player.FacingDirection)}");
+            sb.AppendLine(FormatPlayerPositionLine(pt, player.FacingDirection, player.IsSitting()));
             if (compactBasic)
             {
                 Safe(sb, () =>
@@ -1635,6 +1855,28 @@ namespace BlindWhaleFarmer
                 : $"你家里（{homeName}）的 ({tile.X},{tile.Y}) 还有一个未打开的礼物盒{inside}，先 travel_to 回家（{homeName}）再 interact x={tile.X} y={tile.Y} 打开";
         }
 
+        /// <summary>玩家站立/坐下状态行。纯函数便于单测。</summary>
+        internal static string FormatPlayerPositionLine(Point pt, int facingDirection, bool isSitting) => isSitting
+            ? $"你正坐在 ({pt.X},{pt.Y})，面朝{Util.DirName(facingDirection)}（再次 interact 当前格或移动即可起身）"
+            : $"你站在 ({pt.X},{pt.Y})，面朝{Util.DirName(facingDirection)}";
+
+        /// <summary>把地图自带座位（MapSeat.seatType，例如酒吧椅子/吧台凳/镇上长椅）转成可读名称。纯函数便于单测。</summary>
+        internal static string MapSeatLabel(string seatType)
+        {
+            if (string.IsNullOrWhiteSpace(seatType))
+                return "椅子";
+            string s = seatType.Trim().ToLowerInvariant();
+            if (s.StartsWith("stool"))
+                return "凳子";
+            if (s.StartsWith("bench") || s.EndsWith("bench") || s.StartsWith("picnic"))
+                return "长椅";
+            if (s.EndsWith("swings"))
+                return "秋千";
+            if (s == "playground")
+                return "游乐设施座位";
+            return "椅子";
+        }
+
         /// <summary>地图/附近物体里礼物盒的显示文字与操作提示（区分自己家与别人的开局礼物盒）。纯逻辑，便于单测。</summary>
         internal static (string name, string hint) FormatGiftboxFeature(bool isStarterGift, bool canOpen, string ownerName, string myHomeName, string itemsSummary)
         {
@@ -2249,7 +2491,18 @@ namespace BlindWhaleFarmer
                 var p = new Point((int)f.TileLocation.X, (int)f.TileLocation.Y);
                 if (Math.Abs(p.X - pt.X) > r || Math.Abs(p.Y - pt.Y) > r)
                     continue;
-                Add("家具 " + f.DisplayName, f is TV ? "interact 看电视" : "", p);
+                string fHint = f is TV ? "interact 看电视" : (f.GetSeatCapacity() > 0 ? "interact 可坐" : "");
+                Add("家具 " + f.DisplayName, fHint, p);
+            }
+            // 地图自带座位（酒吧里的椅子/吧台凳、镇上长椅、社区中心椅子等，在 loc.mapSeats 里而非 loc.furniture）
+            foreach (var seat in loc.mapSeats)
+            {
+                if (seat == null)
+                    continue;
+                var p = new Point((int)seat.tilePosition.X, (int)seat.tilePosition.Y);
+                if (Math.Abs(p.X - pt.X) > r || Math.Abs(p.Y - pt.Y) > r)
+                    continue;
+                Add("座位 " + MapSeatLabel(seat.seatType.Value), "interact 可坐", p);
             }
             int debris = loc.debris.Count(d => d.item != null || d.itemId.Value != null);
             if (debris > 0)
@@ -2324,6 +2577,15 @@ namespace BlindWhaleFarmer
                     continue;
                 for (int x = bb.Left / 64; x <= (bb.Right - 1) / 64; x++)
                     for (int y = bb.Top / 64; y <= (bb.Bottom - 1) / 64; y++)
+                        overlay[new Point(x, y)] = 'f';
+            }
+            foreach (var seat in loc.mapSeats)
+            {
+                if (seat == null)
+                    continue;
+                var bb = seat.GetSeatBounds();
+                for (int x = bb.Left; x < bb.Right; x++)
+                    for (int y = bb.Top; y < bb.Bottom; y++)
                         overlay[new Point(x, y)] = 'f';
             }
             foreach (var e in Exits.Get(loc))

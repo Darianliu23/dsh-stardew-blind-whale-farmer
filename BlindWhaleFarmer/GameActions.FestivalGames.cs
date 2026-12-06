@@ -463,28 +463,87 @@ namespace BlindWhaleFarmer
                 notes.Add("背包满了，展示柜里还有东西没拿回来（节日后在镇长家的失物招领箱里）");
         }
 
+        internal readonly record struct FestivalChestCandidate(Point Tile, bool IsFestivalPrize, bool Reachable, int PathLength);
+
         /// <summary>
-        /// 万灵节迷宫的宝箱（游戏在节日地图里放的：单数年 (33,13) 金南瓜，双数年 (63,16) 奖券）。
+        /// 从节日地图上的非玩家宝箱里选真正的迷宫宝箱：
+        /// 只要候选里存在含金南瓜 (O)373 或兑奖券 (O)PrizeTicket 的节日奖品宝箱，就只在奖品宝箱里选可达且路径最短的
+        /// （奖品宝箱都走不到时返回 null，不去误开小镇地图自带的常驻隐藏箱如 (123,58)）；
+        /// 一个奖品宝箱都没有时（比如模组改了奖品），才退回到所有可达非玩家宝箱里选路径最短的。纯逻辑，便于单测。
+        /// </summary>
+        internal static FestivalChestCandidate? PickFestivalTreasureChest(IReadOnlyList<FestivalChestCandidate> candidates)
+        {
+            if (candidates == null || candidates.Count == 0)
+                return null;
+            var prizeChests = candidates.Where(c => c.IsFestivalPrize).ToList();
+            var pool = prizeChests.Count > 0 ? prizeChests : candidates;
+            var reachable = pool.Where(c => c.Reachable).ToList();
+            if (reachable.Count == 0)
+                return null;
+            return reachable
+                .OrderBy(c => c.PathLength)
+                .First();
+        }
+
+        /// <summary>
+        /// 万灵节迷宫的宝箱（原版：单数年 (33,13) 金南瓜，双数年 (63,16) 奖券；模组地图可能改位置或奖品）。
         /// 走过去打开：第一下掀盖子，再点一下拿东西，和矿洞宝箱一样。
         /// </summary>
         private IEnumerable<object> OpenFestivalTreasure(List<string> notes)
         {
-            var chest = Loc.objects.Pairs
+            var rawChests = Loc.objects.Pairs
                 .Where(p => p.Value is Chest c && !c.playerChest.Value && c.GetItemsForPlayer().Count > 0)
-                .Select(p => new Point((int)p.Key.X, (int)p.Key.Y))
-                .Cast<Point?>()
-                .FirstOrDefault();
-            if (chest is not Point tile)
+                .Select(p => (tile: new Point((int)p.Key.X, (int)p.Key.Y), chest: (Chest)p.Value))
+                .ToList();
+            if (rawChests.Count == 0)
             {
                 notes.Add("迷宫里没找到宝箱（可能已经拿过了）");
                 yield break;
             }
+
+            var candidates = new List<FestivalChestCandidate>(rawChests.Count);
+            var paths = new Dictionary<Point, List<Point>>();
+            foreach (var (ct, c) in rawChests)
+            {
+                bool isPrize = c.GetItemsForPlayer().Any(i => i != null && i.QualifiedItemId is "(O)373" or "(O)PrizeTicket");
+                var stands = Pathfinder.AdjacentStandTiles(Loc, ct);
+                var path = stands.Count > 0 ? Pathfinder.FindPath(Loc, Player.TilePoint, stands) : null;
+                if (path != null)
+                    paths[ct] = path;
+                candidates.Add(new FestivalChestCandidate(ct, isPrize, path != null, path?.Count ?? int.MaxValue));
+            }
+
+            var picked = PickFestivalTreasureChest(candidates);
+            if (picked is not FestivalChestCandidate chosen)
+            {
+                var prizeUnreachable = candidates.Where(c => c.IsFestivalPrize).ToList();
+                if (prizeUnreachable.Count > 0)
+                {
+                    string prizeCoords = string.Join("、", prizeUnreachable.Select(c => $"({c.Tile.X},{c.Tile.Y})"));
+                    notes.Add($"万灵节迷宫奖品宝箱在 {prizeCoords}，但当前找不到路走过去（可能被节日围栏、村民或模组迷宫机关挡住）。可以请玩家手动走迷宫开箱，或直接 festival leave 离开万灵节");
+                }
+                else
+                {
+                    string allCoords = string.Join("、", candidates.Select(c => $"({c.Tile.X},{c.Tile.Y})"));
+                    notes.Add($"地图上找到的宝箱（{allCoords}）都走不到旁边（可能被节日围栏或模组迷宫机关挡住）。可以请玩家手动走迷宫开箱，或直接 festival leave 离开万灵节");
+                }
+                yield break;
+            }
+
+            var tile = chosen.Tile;
             var o = new Outcome();
-            foreach (var s in GoAdjacent(tile, o))
+            foreach (var s in WalkPath(paths[tile], o))
                 yield return s;
             if (!o.Ok)
             {
-                notes.Add($"迷宫宝箱在 ({tile.X},{tile.Y})，但找不到路走过去（迷宫里有一段要穿过树篱的暗道）：{o.Message}");
+                // 途中被走动的村民等挡住，再试一次 GoAdjacent
+                o = new Outcome();
+                foreach (var s in GoAdjacent(tile, o))
+                    yield return s;
+            }
+            if (!o.Ok)
+            {
+                notes.Add($"迷宫宝箱在 ({tile.X},{tile.Y})，但走到旁边失败：{o.Message}。可以再试一次 festival start，或请玩家手动开箱后 festival leave");
                 yield break;
             }
             Face(tile);
@@ -503,7 +562,7 @@ namespace BlindWhaleFarmer
                 foreach (var s in ClickThroughDialogue(YesChoice, 120))
                     yield return s;
             }
-            notes.Add(got.Count > 0 ? $"迷宫宝箱里拿到：{string.Join("、", got)}" : "打开了迷宫宝箱，但没拿到东西");
+            notes.Add(got.Count > 0 ? $"迷宫宝箱 ({tile.X},{tile.Y}) 里拿到：{string.Join("、", got)}" : $"打开了迷宫宝箱 ({tile.X},{tile.Y})，但没拿到东西");
         }
     }
 }

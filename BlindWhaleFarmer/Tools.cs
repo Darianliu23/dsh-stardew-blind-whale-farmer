@@ -171,7 +171,7 @@ namespace BlindWhaleFarmer
                 P("action", "string", "enter / greet / shop / start / leave / grange", true),
                 P("partner", "string", "花舞节 start 时要邀请的舞伴名字（不传会列出可邀请的人；不邀传 none）", false));
 
-            Add("tidy_backpack", "整理背包：每类工具只留最好的一把，用不上的东西存箱子，一个满了换下一个；这里没箱子会先回农场。出门前先想好今天要干的所有事，一起写进 purpose，只要有一件事用得上就留。今天会用到但规则不带的东西（比如去镇上也想带剑、要送的礼物）写进 keep。还会提醒这次该带却没带的东西。", 300,
+            Add("tidy_backpack", "整理背包：每类常用工具（斧头、镐、锄头、水壶、鱼竿、镰刀、武器、淘盘等）最好的一把会留在身上，重复低级工具和用不上的杂物存箱子（只有背包空位极紧时才暂存这趟用不上的工具），一个箱子满了换下一个；这里没箱子会先回农场。出门前把今天要干的事写进 purpose，额外要带的写进 keep。还会提醒这次该带却没带的东西。", 300,
                 j => () => a.TidyBackpack(OptStr(j, "keep"), OptStr(j, "purpose")),
                 P("keep", "string", "额外要留在身上的物品名，多个用逗号分隔（比如今天要送的礼物、要交的收集包材料）", false),
                 P("purpose", "string", "今天出门要做的所有事：mine 下矿、fish 钓鱼、farm 种地、town 去镇上。多个用逗号分隔，例如 fish,town。不传就按通用规则整理", false));
@@ -521,7 +521,7 @@ namespace BlindWhaleFarmer
                 j => () => a.Propose());
 
             Schema = BuildSchema();
-            Schema.Add(Fn("get_state", "按需查看游戏状态详单（箱子、农场机器、出口坐标、其他地点村民、穿戴、任务怎么做、今日可做、长期笔记等）。不花游戏时间，查到的结果会在下一步的“上一步查到的信息”里完整给出。",
+            Schema.Add(Fn("get_state", "按需查看游戏状态详单（基本状态含当前临时增益/负面状态，以及箱子、农场机器、出口坐标、其他地点村民、穿戴、任务怎么做、今日可做、长期笔记等）。不花游戏时间，查到的结果会在下一步的“上一步查到的信息”里完整给出。",
                 new[]
                 {
                     P("section", "string", "要查看的段落名，逗号分隔：基本状态、今日可做、当前界面、位置、背包、穿戴、箱子、农场机器、出口、人物、作物、附近物体、地图、任务、笔记（也认英文 basic/today/menu/location/inventory/equipment/chests/machines/exits/people/crops/objects/map/quests/notes）", false),

@@ -71,7 +71,7 @@ namespace BlindWhaleFarmer
 
 ## 通过 MCP 玩的额外说明
 - 你看不到游戏，每次行动前先调用 get_state 读取当前状态（时间、界面、背包、地图、附近物体等），根据它决定下一步。
-- get_state 默认返回紧凑版：基本状态里常驻“世界进度”和“今日可做”（今天过时就没的事，同一项当天首次给全文、之后留索引，内容变了会再给一次，可随时传 section=今日可做 看全文）；穿戴、箱子、农场机器详单、出口坐标、其他地点村民去向、非即将到期任务的“怎么做”默认只给摘要，珍奇乌鸦缺哪几号在 section=背包 里，按需传 section（穿戴/箱子/machines/出口/人物/任务/背包/今日可做/notes）或用 list_chests、list_machines、gift_info 查，传 full=true 看全部。
+- get_state 默认返回紧凑版：基本状态里常驻“世界进度”、“今日可做”（今天过时就没的事，同一项当天首次给全文、之后留索引，内容变了会再给一次，可随时传 section=今日可做 看全文）以及当前生效的“临时增益/状态”（食物/饮料/负面效果与疲惫，不计入技能等级，无则略）；穿戴、箱子、农场机器详单、出口坐标、其他地点村民去向、非即将到期任务的“怎么做”默认只给摘要，珍奇乌鸦缺哪几号在 section=背包 里，按需传 section（穿戴/箱子/machines/出口/人物/任务/背包/今日可做/notes）或用 list_chests、list_machines、gift_info 查，传 full=true 看全部。
 - 不确定该怎么玩时调用 get_guide 读攻略（游戏常识和第一年路线）。如果上面已经有“游戏常识”一节，就不用再读。
 - 攻略还有专题（钓鱼、采矿、节日等），get_guide 传 topic 读：去钓鱼前看看哪片水域有值钱的鱼，下矿前看看要带什么，节日当天看看怎么参加。
 - get_state 最前面的【你的长期笔记】是之前（可能是别的会话）用 update_notes 写下的目标和计划：接着它玩，计划有变化就用 update_notes 更新，换会话也不会丢。
@@ -336,6 +336,7 @@ namespace BlindWhaleFarmer
         private static readonly Dictionary<string, string> SectionAliases = new(StringComparer.OrdinalIgnoreCase)
         {
             ["basic"] = "基本状态", ["status"] = "基本状态", ["state"] = "基本状态", ["基本"] = "基本状态", ["状态"] = "基本状态",
+            ["buff"] = "基本状态", ["buffs"] = "基本状态", ["debuff"] = "基本状态", ["debuffs"] = "基本状态", ["增益"] = "基本状态",
             ["menu"] = "当前界面", ["ui"] = "当前界面", ["dialog"] = "当前界面", ["dialogue"] = "当前界面", ["界面"] = "当前界面", ["对话"] = "当前界面",
             ["location"] = "位置", ["position"] = "位置", ["where"] = "位置", ["地点"] = "位置",
             ["inventory"] = "背包", ["bag"] = "背包", ["backpack"] = "背包", ["items"] = "背包", ["物品"] = "背包", ["物品栏"] = "背包", ["包"] = "背包",
@@ -457,7 +458,7 @@ namespace BlindWhaleFarmer
                 new JsonObject
                 {
                     ["name"] = "get_state",
-                    ["description"] = "读取当前游戏状态（默认紧凑版：含世界进度、今日可做、界面、位置、背包、地图、附近物体及各段摘要；详单传 section 或 full=true）。"
+                    ["description"] = "读取当前游戏状态（默认紧凑版：含世界进度、今日可做、当前临时增益/负面状态（不计入技能等级，无则略）、界面、位置、背包、地图、附近物体及各段摘要；详单传 section 或 full=true）。"
                         + "每次决定行动前先调用。今日可做的长提示同一项当天首次给全文、之后只留索引；穿戴、箱子、农场机器详单、本地出口坐标、其他地点村民去向及非即将到期任务的怎么做默认省略详单，按需传 section 或用 list_chests/list_machines/gift_info 查，要全部重看传 full=true。",
                     ["inputSchema"] = new JsonObject
                     {

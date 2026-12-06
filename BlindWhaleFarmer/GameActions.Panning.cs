@@ -65,12 +65,13 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail("走到的时候淘盘点已经没了（过一阵会在别处再冒），再调用 pan 找下一个");
                 yield break;
             }
-            // 淘盘点在水里，站在 3 格以内的岸上就够得着（游戏算的是 4 格）
+            // 淘盘点在水里，站在 3 格以内的岸上就够得着（游戏算的是 4 格）；优先避开 NPC/马/宠物占住的格子
             var near = new List<Point>();
             for (int dx = -3; dx <= 3; dx++)
                 for (int dy = -3; dy <= 3; dy++)
                     if (dx * dx + dy * dy <= 10 && !Loc.isWaterTile(point.X + dx, point.Y + dy))
                         near.Add(new Point(point.X + dx, point.Y + dy));
+            near = Pathfinder.FilterUnoccupiedStandTiles(near, Pathfinder.NpcOccupiedTiles(Loc), allowFallback: true);
             foreach (var s in GoToAny(near, o, "淘盘点旁边的岸上"))
                 yield return s;
             if (!o.Ok)

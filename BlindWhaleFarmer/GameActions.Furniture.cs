@@ -91,6 +91,18 @@ namespace BlindWhaleFarmer
             }
         }
 
+        /// <summary>把当前地点的地图自带座位（MapSeat）按类型汇总，供 furniture list 展示。纯函数便于单测。</summary>
+        internal static string FormatMapSeatsSummary(IEnumerable<(string SeatType, Point Tile)> seats)
+        {
+            var grouped = seats
+                .GroupBy(s => Observer.MapSeatLabel(s.SeatType))
+                .Select(g => $"{g.Key} {string.Join("、", g.Select(x => $"({x.Tile.X},{x.Tile.Y})"))}")
+                .ToList();
+            if (grouped.Count == 0)
+                return null;
+            return "地图自带座位（不可搬动，可直接 interact 坐下）：" + string.Join("；", grouped);
+        }
+
         private static string DescribeFurnitureHere()
         {
             var sb = new StringBuilder();
@@ -135,6 +147,14 @@ namespace BlindWhaleFarmer
             else
             {
                 sb.AppendLine("。");
+            }
+
+            if (Loc.mapSeats.Count > 0)
+            {
+                string seatSummary = FormatMapSeatsSummary(
+                    Loc.mapSeats.Where(s => s != null).Select(s => (s.seatType.Value, new Point((int)s.tilePosition.X, (int)s.tilePosition.Y))));
+                if (!string.IsNullOrEmpty(seatSummary))
+                    sb.AppendLine(seatSummary);
             }
 
             var invFurn = new List<string>();

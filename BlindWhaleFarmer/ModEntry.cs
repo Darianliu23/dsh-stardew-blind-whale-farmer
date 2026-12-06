@@ -96,6 +96,11 @@ namespace BlindWhaleFarmer
 
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.GameLoop.SaveLoaded += OnSaveLoaded;
+            helper.Events.Display.MenuChanged += (_, e) =>
+            {
+                if (Context.ScreenId == 0 && e.OldMenu != null)
+                    GameActions.SyncManualEquipState();
+            };
             helper.Events.GameLoop.DayStarted += (_, _) =>
             {
                 if (Context.ScreenId != 0)
@@ -130,6 +135,7 @@ namespace BlindWhaleFarmer
                 GameActions.ResetSocialState();
                 GameActions.ResetMailTracking();
                 GameActions.ResetSleepTracking();
+                GameActions.ResetGearTracking();
                 Actions.LoadFields(null);
                 Agent.NotesReminder.Reset();
                 Agent.Stop("回到了标题画面");
@@ -255,6 +261,7 @@ namespace BlindWhaleFarmer
             GameActions.ResetSocialState();
             GameActions.ResetMailTracking();
             GameActions.ResetSleepTracking();
+            GameActions.OnGearSaveLoaded();
             GameActions.RecordMailboxSnapshot(isNewDay: false);
             GameActions.RecordOpenQuests();
             var data = Helper.Data.ReadJsonFile<SaveData>(NotesFile) ?? new SaveData();

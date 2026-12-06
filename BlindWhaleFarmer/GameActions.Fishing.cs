@@ -156,10 +156,11 @@ namespace BlindWhaleFarmer
         private static int ShoreGap(GameLocation loc, FishingSpot s) =>
             loc.isWaterTile(s.Stand.X + DirVec[s.Dir].X, s.Stand.Y + DirVec[s.Dir].Y) ? 0 : 1;
 
-        /// <summary>在附近找钓鱼点：能站、面朝水，落点离岸越远越好（离岸越远鱼越好），其次站得贴水边、离得近。</summary>
-        private static List<FishingSpot> FindFishingSpots(GameLocation loc, Point from, int radius)
+        /// <summary>在附近找钓鱼点：能站、没被 NPC/马/宠物占住、面朝水，落点离岸越远越好（离岸越远鱼越好），其次站得贴水边、离得近。</summary>
+        private static List<FishingSpot> FindFishingSpots(GameLocation loc, Point from, int radius, HashSet<Point> excluded = null)
         {
             var spots = new List<FishingSpot>();
+            var occupied = Pathfinder.NpcOccupiedTiles(loc);
             int w = Pathfinder.MapWidth(loc), h = Pathfinder.MapHeight(loc);
             for (int x = Math.Max(0, from.X - radius); x <= Math.Min(w - 1, from.X + radius); x++)
             {
@@ -168,6 +169,8 @@ namespace BlindWhaleFarmer
                     if (loc.isWaterTile(x, y) || !Pathfinder.IsPassable(loc, x, y) || Pathfinder.IsTouchWarp(loc, x, y))
                         continue;
                     var stand = new Point(x, y);
+                    if (occupied.Contains(stand) || (excluded != null && excluded.Contains(stand)))
+                        continue;
                     for (int dir = 0; dir < 4; dir++)
                     {
                         if (BestCast(loc, stand, dir) is { } cast)
@@ -189,11 +192,12 @@ namespace BlindWhaleFarmer
         /// 能把浮漂正好抛进冒泡那一格的站位，取走得到的最近一个。游戏里浮漂落在泡上：等咬钩的时间缩到 1/4，
         /// 钓上来的鱼按离岸再远一格、外加鱼饵加成算（FishingRod 里 fishSplashPoint 的两处判断）。没有泡或抛不中返回 null。
         /// </summary>
-        private static FishingSpot SplashSpot(GameLocation loc, Point from, out List<Point> path)
+        private static FishingSpot SplashSpot(GameLocation loc, Point from, out List<Point> path, HashSet<Point> excluded = null)
         {
             path = null;
             if (SplashPoint(loc) is not Point target || !Fishable(loc, target.X, target.Y))
                 return null;
+            var occupied = Pathfinder.NpcOccupiedTiles(loc);
             var cands = new Dictionary<Point, FishingSpot>();
             int clear = FishingRod.distanceToLand(target.X, target.Y, loc);
             for (int dir = 0; dir < 4; dir++)
@@ -203,7 +207,8 @@ namespace BlindWhaleFarmer
                 {
                     var stand = new Point(target.X - d.X * k, target.Y - d.Y * k);
                     if (!loc.isTileOnMap(stand.X, stand.Y) || loc.isWaterTile(stand.X, stand.Y) || !Pathfinder.IsPassable(loc, stand.X, stand.Y)
-                        || Pathfinder.IsTouchWarp(loc, stand.X, stand.Y))
+                        || Pathfinder.IsTouchWarp(loc, stand.X, stand.Y) || occupied.Contains(stand)
+                        || (excluded != null && excluded.Contains(stand)))
                         continue;
                     // 和 BestCast 一样：要站在岸边（前两格内有水），不隔着陆地往远处抛
                     if (!loc.isWaterTile(stand.X + d.X, stand.Y + d.Y) && !loc.isWaterTile(stand.X + d.X * 2, stand.Y + d.Y * 2))
@@ -267,11 +272,18 @@ namespace BlindWhaleFarmer
             }
             casts = Math.Clamp(casts, 1, 20);
 
-            // ── 选钓鱼点 ──
+            // ── 选钓鱼点并走过去 ──
             FishingSpot spot = null;
+            var o = new Outcome();
             if (x.HasValue && y.HasValue)
             {
                 var stand = new Point(x.Value, y.Value);
+                if (Pathfinder.BlockingNpcAt(loc, stand) is { } npcOnStand)
+                {
+                    string who = string.IsNullOrWhiteSpace(npcOnStand.displayName) ? npcOnStand.Name : npcOnStand.displayName;
+                    yield return ActionResult.Fail($"({stand.X},{stand.Y}) 被 {who} 占着，换个位置或不传坐标让我自动找钓鱼点");
+                    yield break;
+                }
                 IEnumerable<int> dirs = string.IsNullOrEmpty(direction) ? Enumerable.Range(0, 4) : new[] { Util.ParseDir(direction) };
                 foreach (int dir in dirs.Where(d => d >= 0))
                 {
@@ -283,44 +295,81 @@ namespace BlindWhaleFarmer
                     yield return ActionResult.Fail($"站在 ({stand.X},{stand.Y}) 面前没有可以钓鱼的水面，不传坐标我会自动找钓鱼点");
                     yield break;
                 }
-            }
-
-            var o = new Outcome();
-            // 水面在冒泡（fishSplashPoint）：优先站到能抛中泡的地方，咬钩快、鱼也好
-            if (spot == null)
-                spot = SplashSpot(loc, Player.TilePoint, out _);
-            if (spot == null)
-            {
-                var spots = FindFishingSpots(loc, Player.TilePoint, 30);
-                if (spots.Count == 0)
+                foreach (var s in GoToAny(new[] { spot.Stand }, o, "钓鱼点", abortOnStationaryNpc: true))
+                    yield return s;
+                if (!o.Ok)
                 {
-                    yield return ActionResult.Fail("附近 30 格内找不到能钓鱼的岸边，" + NearestWaterHint(loc, Player.TilePoint));
+                    yield return ActionResult.Fail(o.Message);
                     yield break;
                 }
-                // 从落点离岸最远的一档开始，每档做一次多目标寻路，取最近的走得到的点（紧贴水边的先试）
-                foreach (var level in spots.GroupBy(s => (s.Clear, Gap: ShoreGap(loc, s))).OrderByDescending(g => g.Key.Clear).ThenBy(g => g.Key.Gap))
+            }
+            else
+            {
+                var excluded = new HashSet<Point>();
+                string lastWalkErr = null;
+                for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    var byStand = level.GroupBy(s => s.Stand).ToDictionary(g => g.Key, g => g.First());
-                    var path = Pathfinder.FindPath(loc, Player.TilePoint, byStand.Keys.ToList());
-                    if (path != null)
+                    spot = SplashSpot(loc, Player.TilePoint, out _, excluded);
+                    if (spot == null)
                     {
-                        spot = byStand[path[^1]];
-                        break;
+                        var spots = FindFishingSpots(loc, Player.TilePoint, 30, excluded);
+                        if (spots.Count == 0)
+                        {
+                            yield return ActionResult.Fail(excluded.Count > 0
+                                ? $"附近的钓鱼点都被站着不动的 NPC 挡住了（{lastWalkErr}），换个位置或换片水域再钓"
+                                : "附近 30 格内找不到能钓鱼的岸边，" + NearestWaterHint(loc, Player.TilePoint));
+                            yield break;
+                        }
+                        // 从落点离岸最远的一档开始，每档做一次多目标寻路，取最近的走得到的点（紧贴水边的先试）
+                        foreach (var level in spots.GroupBy(s => (s.Clear, Gap: ShoreGap(loc, s))).OrderByDescending(g => g.Key.Clear).ThenBy(g => g.Key.Gap))
+                        {
+                            var byStand = level.GroupBy(s => s.Stand).ToDictionary(g => g.Key, g => g.First());
+                            var path = Pathfinder.FindPath(loc, Player.TilePoint, byStand.Keys.ToList());
+                            if (path != null)
+                            {
+                                spot = byStand[path[^1]];
+                                break;
+                            }
+                        }
+                        if (spot == null)
+                        {
+                            yield return ActionResult.Fail(excluded.Count > 0
+                                ? $"换了几处钓鱼点都走不过去（{lastWalkErr}），换个位置或换片水域再钓"
+                                : "找到了水面但走不过去");
+                            yield break;
+                        }
                     }
+
+                    o = new Outcome();
+                    foreach (var s in GoToAny(new[] { spot.Stand }, o, "钓鱼点", abortOnStationaryNpc: true))
+                        yield return s;
+                    if (Loc != loc || Blocked(out _))
+                    {
+                        yield return ActionResult.Fail(o.Ok ? "去钓鱼点的途中离开了当前地图" : o.Message);
+                        yield break;
+                    }
+                    if (!o.Ok)
+                    {
+                        lastWalkErr = o.Message;
+                        excluded.Add(spot.Stand);
+                        spot = null;
+                        continue;
+                    }
+                    if (Pathfinder.BlockingNpcAt(loc, spot.Stand) is { } arrivedBlocker)
+                    {
+                        string who = string.IsNullOrWhiteSpace(arrivedBlocker.displayName) ? arrivedBlocker.Name : arrivedBlocker.displayName;
+                        lastWalkErr = $"({spot.Stand.X},{spot.Stand.Y}) 被 {who} 占着";
+                        excluded.Add(spot.Stand);
+                        spot = null;
+                        continue;
+                    }
+                    break;
                 }
                 if (spot == null)
                 {
-                    yield return ActionResult.Fail("找到了水面但走不过去");
+                    yield return ActionResult.Fail(lastWalkErr ?? "附近的钓鱼点都被挡住了，换个位置再钓");
                     yield break;
                 }
-            }
-
-            foreach (var s in GoToAny(new[] { spot.Stand }, o, "钓鱼点"))
-                yield return s;
-            if (!o.Ok)
-            {
-                yield return ActionResult.Fail(o.Message);
-                yield break;
             }
 
             var caught = new List<string>();
@@ -331,6 +380,11 @@ namespace BlindWhaleFarmer
                 FishingAssist.Active = true;
                 for (int c = 0; c < casts; c++)
                 {
+                    if (Loc != loc)
+                    {
+                        stopReason = "离开了钓鱼地点";
+                        break;
+                    }
                     if (ChatWantsAttention())
                     {
                         stopReason = "有人说话了，先停下来";
@@ -356,7 +410,7 @@ namespace BlindWhaleFarmer
                         && SplashSpot(Loc, Player.TilePoint, out _) is { } chase)
                     {
                         var moved = new Outcome();
-                        foreach (var s in GoToAny(new[] { chase.Stand }, moved, "冒泡的地方"))
+                        foreach (var s in GoToAny(new[] { chase.Stand }, moved, "冒泡的地方", abortOnStationaryNpc: true))
                             yield return s;
                         if (moved.Ok)
                             spot = chase;

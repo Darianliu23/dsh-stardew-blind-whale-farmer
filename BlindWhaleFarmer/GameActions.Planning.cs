@@ -544,7 +544,8 @@ namespace BlindWhaleFarmer
         private static string TripClutterHint(string purpose, Func<Item, bool> alsoUseful = null)
         {
             var reserved = ReservedChecker();
-            var clutter = Player.Items.Where(i => i != null && !UsefulFor(purpose, i) && alsoUseful?.Invoke(i) != true && reserved(i) == null
+            var bestTools = BestEverydayTools(Player.Items, new[] { purpose });
+            var clutter = Player.Items.Where(i => i != null && !bestTools.Contains(i) && !UsefulFor(purpose, i) && alsoUseful?.Invoke(i) != true && reserved(i) == null
                                                   && !(i is SObject o && o.Edibility > 0)).ToList();
             if (clutter.Count < 4 || Player.freeSpotsInInventory() > 6)
                 return null;

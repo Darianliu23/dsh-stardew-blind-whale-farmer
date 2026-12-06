@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using StardewValley;
 using StardewValley.Extensions;
+using StardewValley.GameData;
 using StardewValley.GameData.Objects;
 using StardewValley.Locations;
 using StardewValley.TokenizableStrings;
@@ -137,13 +138,68 @@ namespace BlindWhaleFarmer
             yield return ActionResult.Success(sb.ToString().TrimEnd());
         }
 
+        /// <summary>
+        /// 判断某项怪物讨伐目标的奖励是否已领取。
+        /// 游戏原版 <see cref="AdventureGuild.HasCollectedReward"/> 只检查 <c>Gil_&lt;id&gt;</c>，
+        /// 但该标记仅在玩家从奖励框拿走物品时由 <see cref="AdventureGuild.OnRewardCollected"/> 写入；
+        /// 无物品奖励的目标（如熔岩精灵 <c>FlameSpirits</c>，奖励是 Marlon 的电话号码）不会弹奖励框，
+        /// 而是由 <c>AdventureGuild.gil()</c> 直接写入 RewardFlag/RewardFlagAll/RewardMail/RewardMailAll，
+        /// 因此需要一并检查这些邮件/标记，避免已领后仍被反复提示去找 Gil。
+        /// </summary>
+        internal static bool HasCollectedSlayerReward(Farmer player, string id, MonsterSlayerQuestData goal) =>
+            player != null && HasCollectedSlayerReward(id, goal, player.mailReceived.Contains, player.hasOrWillReceiveMail);
+
+        internal static bool HasCollectedSlayerReward(
+            string id,
+            MonsterSlayerQuestData goal,
+            Func<string, bool> hasMailReceived,
+            Func<string, bool> hasOrWillReceiveMail)
+        {
+            if (hasMailReceived("Gil_" + id))
+                return true;
+            if (goal == null || !string.IsNullOrEmpty(goal.RewardItemId))
+                return false;
+            bool hasTrackable = false;
+            if (!string.IsNullOrEmpty(goal.RewardFlag))
+            {
+                hasTrackable = true;
+                if (!hasOrWillReceiveMail(goal.RewardFlag))
+                    return false;
+            }
+            if (!string.IsNullOrEmpty(goal.RewardFlagAll))
+            {
+                hasTrackable = true;
+                if (!hasOrWillReceiveMail(goal.RewardFlagAll))
+                    return false;
+            }
+            if (!string.IsNullOrEmpty(goal.RewardMail))
+            {
+                hasTrackable = true;
+                if (!hasOrWillReceiveMail(goal.RewardMail))
+                    return false;
+            }
+            if (!string.IsNullOrEmpty(goal.RewardMailAll))
+            {
+                hasTrackable = true;
+                if (!hasOrWillReceiveMail(goal.RewardMailAll))
+                    return false;
+            }
+            if (!string.IsNullOrEmpty(goal.RewardDialogue) && !string.IsNullOrEmpty(goal.RewardDialogueFlag))
+            {
+                hasTrackable = true;
+                if (!hasMailReceived(goal.RewardDialogueFlag))
+                    return false;
+            }
+            return hasTrackable || string.IsNullOrEmpty(goal.RewardDialogue);
+        }
+
         private static List<(string id, string name, int kills, int count, bool done, bool collected)> SlayerGoals()
         {
             var list = new List<(string, string, int, int, bool, bool)>();
             foreach (var (id, goal) in DataLoader.MonsterSlayerQuests(Game1.content))
             {
                 int kills = goal.Targets?.Sum(t => Game1.stats.getMonstersKilled(t)) ?? 0;
-                list.Add((id, TokenParser.ParseText(goal.DisplayName), kills, goal.Count, AdventureGuild.IsComplete(goal), AdventureGuild.HasCollectedReward(Player, id)));
+                list.Add((id, TokenParser.ParseText(goal.DisplayName), kills, goal.Count, AdventureGuild.IsComplete(goal), HasCollectedSlayerReward(Player, id, goal)));
             }
             return list;
         }
@@ -234,6 +290,8 @@ namespace BlindWhaleFarmer
             string msg = $"找 Gil 领了讨伐奖励（{string.Join("、", ready)}）";
             if (got.Count > 0)
                 msg += "，拿到 " + string.Join("、", got);
+            else if (dropped.Count == 0 && still.Count == 0 && said != "")
+                msg += "。Gil 说：" + said.Replace("^", " ");
             if (dropped.Count > 0)
                 msg += $"；背包满了，{string.Join("、", dropped)} 掉在脚边，空出位置走过去捡";
             if (still.Count > 0)
