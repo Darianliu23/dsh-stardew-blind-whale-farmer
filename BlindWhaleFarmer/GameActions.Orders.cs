@@ -68,9 +68,11 @@ namespace BlindWhaleFarmer
             return hints.Count > 0 ? string.Join("；", hints) : null;
         }
 
-        internal static string QuestLabels(bool timed, int daysLeft, bool? repeatable)
+        internal static string QuestLabels(bool timed, int daysLeft, bool? repeatable, int overdueDays = 0)
         {
-            string timing = timed ? $"【限时 剩{Math.Max(0, daysLeft)}天】" : "";
+            string timing = timed ? $"【限时 剩{Math.Max(0, daysLeft)}天】"
+                : overdueDays >= QuestOverdueDays ? $"【已拖 {overdueDays} 天】"
+                : "";
             return timing + (repeatable switch
             {
                 true => "【可重复】",
@@ -92,7 +94,58 @@ namespace BlindWhaleFarmer
             _ => null
         };
 
-        /// <summary>格式化特别订单的单条目标文字，对带喜好档位要求的送礼目标补上明确说明。</summary>
+        internal static IEnumerable<string> GetObjectiveContextTagSets(OrderObjective obj) => obj switch
+        {
+            DonateObjective d => d.acceptableContextTagSets,
+            CollectObjective c => c.acceptableContextTagSets,
+            ShipObjective s => s.acceptableContextTagSets,
+            DeliverObjective dv => dv.acceptableContextTagSets,
+            _ => null,
+        };
+
+        /// <summary>
+        /// 识别特别订单目标里的蔬菜/水果标签要求（category_vegetable = -75 / category_fruits = -79），
+        /// 明确列出常见作物和易混项（辣椒在游戏里属于水果 -79，番茄/玉米/南瓜属于蔬菜 -75）。纯函数便于单测。
+        /// </summary>
+        internal static string OrderCategoryTagHint(IEnumerable<string> acceptableContextTagSets)
+        {
+            if (acceptableContextTagSets == null)
+                return null;
+            bool wantsVeg = false, wantsFruit = false, bothInOne = false;
+            bool wantsGold = false, wantsIridium = false;
+            foreach (string rawSet in acceptableContextTagSets)
+            {
+                if (string.IsNullOrWhiteSpace(rawSet))
+                    continue;
+                foreach (string clause in rawSet.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var alts = clause.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    bool cVeg = alts.Any(t => t.Equals("category_vegetable", StringComparison.OrdinalIgnoreCase));
+                    bool cFruit = alts.Any(t => t.Equals("category_fruits", StringComparison.OrdinalIgnoreCase));
+                    if (cVeg && cFruit)
+                        bothInOne = true;
+                    else if (cVeg)
+                        wantsVeg = true;
+                    else if (cFruit)
+                        wantsFruit = true;
+                    if (alts.Any(t => t.Equals("quality_gold", StringComparison.OrdinalIgnoreCase)))
+                        wantsGold = true;
+                    if (alts.Any(t => t.Equals("quality_iridium", StringComparison.OrdinalIgnoreCase)))
+                        wantsIridium = true;
+                }
+            }
+            if (!wantsVeg && !wantsFruit && !bothInOne)
+                return null;
+
+            string qual = wantsGold ? (wantsIridium ? "需金星或铱星，" : "需金星，") : "";
+            if (bothInOne || (wantsVeg && wantsFruit))
+                return $"{qual}蔬菜类（Category -75，如防风草、番茄、玉米、南瓜）或水果类（Category -79，如辣椒、蓝莓、甜瓜）都算";
+            if (wantsVeg)
+                return $"{qual}只要蔬菜类（Category -75，如防风草、土豆、番茄、玉米、南瓜、小麦、啤酒花、茄子都算；辣椒、蓝莓、甜瓜、草莓在游戏里算水果 -79，不算蔬菜）";
+            return $"{qual}只要水果类（Category -79，如蓝莓、甜瓜、草莓、蔓越莓、辣椒、杨桃、果树水果都算；番茄、玉米、南瓜在游戏里算蔬菜 -75，不算水果）";
+        }
+
+        /// <summary>格式化特别订单的单条目标文字，对送礼喜好档位及蔬菜/水果分类要求补上明确说明。</summary>
         internal static string FormatOrderObjective(SpecialOrder order, OrderObjective obj)
         {
             string text = order.Parse(obj.GetDescription() ?? "")?.Trim() ?? "";
@@ -100,6 +153,8 @@ namespace BlindWhaleFarmer
                 return text;
             if (obj is GiftObjective gift && GiftLikeLevelHint(gift.minimumLikeLevel.Value) is string note)
                 text += $"（{note}）";
+            if (OrderCategoryTagHint(GetObjectiveContextTagSets(obj)) is string catNote)
+                text += $"（{catNote}）";
             return text;
         }
 

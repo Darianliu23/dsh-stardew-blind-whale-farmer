@@ -72,11 +72,14 @@ partial class Program
         var tActions = asm.GetType("BlindWhaleFarmer.GameActions");
         var tObserver = asm.GetType("BlindWhaleFarmer.Observer");
 
-        // ── 1. map_info 的 schema：只读工具、只有 section 一个可选参数 ──
+        // ── 1. map_info 的 schema：只读工具、可选 section/all/x/y ──
         var fn = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "map_info")?["function"];
         var props = fn?["parameters"]?["properties"] as JsonObject;
-        Check(fn != null && props?.Count == 2 && props["section"]?["type"]?.GetValue<string>() == "string" && props["all"]?["type"]?.GetValue<string>() == "boolean"
-              && ((JsonArray)fn["parameters"]["required"]).Count == 0, "map_info 的 schema：可选的 section(string) 和 all(boolean)");
+        Check(fn != null && props?.Count == 4 && props["section"]?["type"]?.GetValue<string>() == "string"
+              && props["all"]?["type"]?.GetValue<string>() == "boolean"
+              && props["x"]?["type"]?.GetValue<string>() == "integer"
+              && props["y"]?["type"]?.GetValue<string>() == "integer"
+              && ((JsonArray)fn["parameters"]["required"]).Count == 0, "map_info 的 schema：可选的 section(string)、all(boolean)、x(integer)、y(integer)");
         var readOnly = (HashSet<string>)asm.GetType("BlindWhaleFarmer.Tools").GetField("ReadOnlyTools", Any).GetValue(null);
         Check(readOnly.Contains("map_info"), "map_info 在只读工具名单里（内置 AI 运行时 MCP 也能查）");
 

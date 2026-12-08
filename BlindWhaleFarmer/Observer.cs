@@ -756,7 +756,11 @@ namespace BlindWhaleFarmer
                     {
                         bNames.Add(n.displayName);
                         string where = n.currentLocation?.NameOrUniqueName ?? "未知";
-                        bDetails.Add($"{n.displayName}（现在在 {where}）");
+                        string capTag = Game1.player.friendshipData.TryGetValue(n.Name, out var bf)
+                            ? GameActions.ShortFriendshipCapTag(n, bf) : null;
+                        bDetails.Add(capTag != null
+                            ? $"{n.displayName}（现在在 {where}，{capTag}）"
+                            : $"{n.displayName}（现在在 {where}）");
                     }
                     return true;
                 });
@@ -1431,7 +1435,7 @@ namespace BlindWhaleFarmer
             sb.AppendLine("## 作物（本地点全部）");
             Safe(sb, () =>
             {
-                AppendCrops(sb, loc, pt);
+                AppendCrops(sb, loc, pt, compact);
                 if (loc is Farm && GameActions.FieldOverview(loc) is string fields)
                     sb.AppendLine(Once("fields", fields, record: RecordSection("作物"), forceFull: ForceFull("作物")));
                 if (loc is Farm && FarmClutterHint(loc) is string clutter)
@@ -1573,7 +1577,7 @@ namespace BlindWhaleFarmer
                 var t = a.TilePoint;
                 string state = a.isAdult() ? (a.currentProduce.Value != null ? "有产物" : "") : "幼崽";
                 sb.AppendLine($"动物 {a.displayName}（{a.type.Value}）({t.X},{t.Y}) 好感{a.friendshipTowardFarmer.Value}/1000" +
-                    $"{(a.wasPet.Value ? " 今天已摸" : " 今天没摸")}{(state.Length > 0 ? " " + state : "")}");
+                    $"{(a.wasPet.Value ? " 今天已摸" : " 今天没摸")}{(a.hasEatenAnimalCracker.Value ? " 已吃金色饼干" : "")}{(state.Length > 0 ? " " + state : "")}");
             }
         }
 
@@ -2043,14 +2047,18 @@ namespace BlindWhaleFarmer
                     bool fullVillager = !compact || ShouldIncludeGiftTable(isBday, rank, dist);
                     if (fullVillager)
                     {
+                        string capTag = null;
                         if (Game1.player.friendshipData.TryGetValue(npc.Name, out var f))
-                            extra = $" [好感 {f.Points / 250}心({f.Points}) 今天{(f.TalkedToToday ? "已" : "未")}聊天 本周送礼{f.GiftsThisWeek}/2{(f.GiftsToday > 0 ? " 今天已送礼" : "")}]";
+                        {
+                            capTag = GameActions.ShortFriendshipCapTag(npc, f);
+                            extra = $" [好感 {f.Points / 250}心({f.Points}) 今天{(f.TalkedToToday ? "已" : "未")}聊天 本周送礼{f.GiftsThisWeek}/2{(f.GiftsToday > 0 ? " 今天已送礼" : "")}{(capTag != null ? " " + capTag : "")}]";
+                        }
                         else
                             extra = " [还没认识]";
                         if (isBday)
-                            extra += " 【今天生日！】";
-                        // 背包里对他来说是最爱/喜欢/讨厌的东西，帮助送礼决策
-                        if (dist <= 20 || isBday)
+                            extra += capTag != null ? " 【今天生日，但好感已封顶】" : " 【今天生日！】";
+                        // 背包里对他来说是最爱/喜欢/讨厌的东西，帮助送礼决策（好感已封顶时不再推普通礼物表）
+                        if (capTag == null && (dist <= 20 || isBday))
                         {
                             var tastes = Knowledge.InventoryTastes(npc);
                             var parts = new List<string>();
@@ -2138,13 +2146,114 @@ namespace BlindWhaleFarmer
             return fruitCount > 0 ? $"{baseName}（{fruitCount} 个果子）" : baseName;
         }
 
-        private void AppendCrops(StringBuilder sb, GameLocation loc, Point pt)
+        internal readonly struct CropTileInfo
+        {
+            public readonly Point Tile;
+            public readonly string Name;
+            public readonly int DaysLeft;
+            public readonly bool Ready;
+            public readonly bool NeedsWater;
+            public readonly bool IsWatered;
+
+            public CropTileInfo(Point tile, string name, int daysLeft, bool ready, bool needsWater, bool isWatered)
+            {
+                Tile = tile;
+                Name = name;
+                DaysLeft = daysLeft;
+                Ready = ready;
+                NeedsWater = needsWater;
+                IsWatered = isWatered;
+            }
+        }
+
+        internal static string CropDisplayName(Crop crop)
+        {
+            if (crop == null)
+                return "";
+            if (crop.forageCrop.Value)
+            {
+                return crop.whichForageCrop.Value switch
+                {
+                    "1" => "大葱",
+                    "2" => "姜",
+                    _ => "采集作物",
+                };
+            }
+            string name = Util.ObjectName(crop.indexOfHarvest.Value);
+            return string.IsNullOrEmpty(name) ? "未知作物" : name;
+        }
+
+        /// <summary>按作物分组的摘要行（纯函数，便于单测）。紧凑版只输出分组摘要，非紧凑版附逐格详情（最多 60 格）。</summary>
+        internal static List<string> FormatCropGroups(IReadOnlyList<CropTileInfo> crops, Point pt, bool compact, int maxDetail = 60)
+        {
+            var lines = new List<string>();
+            if (crops == null || crops.Count == 0)
+                return lines;
+
+            foreach (var g in crops.GroupBy(c => c.Name).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal))
+            {
+                int count = g.Count();
+                int readyCount = g.Count(c => c.Ready);
+                int needWaterCount = g.Count(c => !c.Ready && c.NeedsWater);
+                var growingList = g.Where(c => !c.Ready).ToList();
+
+                var parts = new List<string>();
+                if (readyCount == count)
+                {
+                    parts.Add("全部可收");
+                }
+                else
+                {
+                    if (readyCount > 0)
+                        parts.Add($"{readyCount} 格可收");
+                    int minDays = growingList.Min(c => c.DaysLeft);
+                    int maxDays = growingList.Max(c => c.DaysLeft);
+                    string dayText = minDays == maxDays ? $"{minDays} 天后熟" : $"{minDays}~{maxDays} 天后熟";
+                    parts.Add(readyCount > 0 ? $"其余 {dayText}" : dayText);
+                    if (needWaterCount > 0)
+                        parts.Add($"{needWaterCount} 格没浇");
+                    else
+                        parts.Add("已浇水");
+                }
+
+                int minX = g.Min(c => c.Tile.X), maxX = g.Max(c => c.Tile.X);
+                int minY = g.Min(c => c.Tile.Y), maxY = g.Max(c => c.Tile.Y);
+                string range = (minX == maxX && minY == maxY)
+                    ? $"坐标 ({minX},{minY})"
+                    : $"坐标范围 ({minX},{minY})~({maxX},{maxY})";
+                parts.Add(range);
+
+                lines.Add($"作物：{g.Key} {count} 格（{string.Join("，", parts)}）");
+            }
+
+            if (compact)
+            {
+                lines.Add("（逐格作物详情见 section=作物 或 map_info 传 x,y）");
+            }
+            else
+            {
+                var ordered = crops.OrderBy(c => Util.Manhattan(c.Tile, pt)).ThenBy(c => c.Tile.Y).ThenBy(c => c.Tile.X).ToList();
+                var shown = ordered.Take(maxDetail).Select(c =>
+                {
+                    string st = c.Ready
+                        ? "可收获"
+                        : $"{c.DaysLeft}天后熟" + (c.NeedsWater ? "/未浇水" : (c.IsWatered ? "/已浇水" : ""));
+                    return $"({c.Tile.X},{c.Tile.Y}){c.Name}[{st}]";
+                });
+                string extra = ordered.Count > maxDetail ? $" ……还有 {ordered.Count - maxDetail} 格，可用 map_info 传 x,y 查指定格子" : "";
+                lines.Add($"逐格详情：{string.Join("、", shown)}{extra}");
+            }
+
+            return lines;
+        }
+
+        private void AppendCrops(StringBuilder sb, GameLocation loc, Point pt, bool compact = false)
         {
             var needWater = new List<Point>();
             var ready = new List<Point>();
             var dead = new List<Point>();
             var emptyDirt = new List<Point>();
-            var growing = new Dictionary<string, (int count, int minDays)>();
+            var cropInfos = new List<CropTileInfo>();
             var fruitTreesReady = new List<Point>();
             int readyFruits = 0;
 
@@ -2170,19 +2279,19 @@ namespace BlindWhaleFarmer
                     dead.Add(p);
                     continue;
                 }
-                if (hd.readyForHarvest())
-                {
+                string name = CropDisplayName(hd.crop);
+                bool isReady = hd.readyForHarvest();
+                bool isWatered = hd.isWatered();
+                bool needsWater = !isReady && NeedsWater(hd);
+                int left = isReady ? 0 : DaysLeft(hd.crop);
+                cropInfos.Add(new CropTileInfo(p, name, left, isReady, needsWater, isWatered));
+                if (isReady)
                     ready.Add(p);
-                    continue;
-                }
-                if (NeedsWater(hd))
+                else if (needsWater)
                     needWater.Add(p);
-                string name = Util.ObjectName(hd.crop.indexOfHarvest.Value);
-                int left = DaysLeft(hd.crop);
-                growing[name] = growing.TryGetValue(name, out var g) ? (g.count + 1, Math.Min(g.minDays, left)) : (1, left);
             }
 
-            int total = ready.Count + growing.Values.Sum(g => g.count) + dead.Count;
+            int total = cropInfos.Count + dead.Count;
             if (total == 0 && emptyDirt.Count == 0 && fruitTreesReady.Count == 0)
             {
                 sb.AppendLine("无");
@@ -2195,8 +2304,8 @@ namespace BlindWhaleFarmer
                 sb.AppendLine($"果树可收获 {fruitTreesReady.Count} 棵（共 {readyFruits} 个果子，harvest_crops 会一起收）：{near(fruitTreesReady)}");
             if (needWater.Count > 0)
                 sb.AppendLine($"需要浇水 {needWater.Count} 株：{near(needWater)}");
-            foreach (var g in growing)
-                sb.AppendLine($"生长中：{g.Key} x{g.Value.count}（最快约 {g.Value.minDays} 天后成熟）");
+            foreach (string line in FormatCropGroups(cropInfos, pt, compact))
+                sb.AppendLine(line);
             if (dead.Count > 0)
                 sb.AppendLine($"枯死作物 {dead.Count} 株（可用镰刀清除）：{near(dead)}");
             if (emptyDirt.Count > 0)
@@ -2642,19 +2751,35 @@ namespace BlindWhaleFarmer
             return Pathfinder.IsPassable(loc, x, y) ? '.' : '#';
         }
 
+        /// <summary>任务排序优先级：即将到期限时任务(0) &lt; 拖了很久的无期限任务(1) &lt; 普通任务(2)。纯函数便于单测。</summary>
+        internal static int QuestSortBucket(bool urgentTimed, int overdueDays)
+        {
+            if (urgentTimed)
+                return 0;
+            if (overdueDays >= GameActions.QuestOverdueDays)
+                return 1;
+            return 2;
+        }
+
         private void AppendQuests(StringBuilder sb, bool compact = false)
         {
+            GameActions.RecordOpenQuests();
             var quests = Game1.player.questLog;
             var orders = Game1.player.team.specialOrders.Where(order => !order.IsHidden()).ToList();
             if (quests.Count == 0 && orders.Count == 0)
                 return;
             sb.AppendLine();
             sb.AppendLine("## 任务");
-            var ranked = quests.Select(q => (q, reminder: GameActions.QuestReminder(q)))
-                .OrderByDescending(e => e.reminder != null && e.q.IsTimedQuest() && e.q.GetDaysLeft() <= 1)
-                .ThenByDescending(e => e.reminder != null);
+            var ranked = quests.Select(q => (
+                    q,
+                    reminder: GameActions.QuestReminder(q),
+                    overdueDays: GameActions.QuestOverdueElapsed(q)))
+                .OrderBy(e => QuestSortBucket(e.reminder != null && e.q.IsTimedQuest() && e.q.GetDaysLeft() <= 1, e.overdueDays))
+                .ThenByDescending(e => e.overdueDays)
+                .ToList();
+            bool hasOverdue = ranked.Any(e => e.overdueDays >= GameActions.QuestOverdueDays);
             bool omittedHowTo = false;
-            foreach (var (q, reminder) in ranked.Take(8))
+            foreach (var (q, reminder, overdueDays) in ranked.Take(8))
             {
                 string obj = "";
                 try
@@ -2670,7 +2795,7 @@ namespace BlindWhaleFarmer
                     : q.id.Value is string id && DataLoader.Quests(Game1.content).ContainsKey(id) ? false : null;
                 bool isTimed = !q.completed.Value && q.IsTimedQuest();
                 int daysLeft = q.GetDaysLeft();
-                string labels = GameActions.QuestLabels(isTimed, daysLeft, repeatable);
+                string labels = GameActions.QuestLabels(isTimed, daysLeft, repeatable, overdueDays);
                 bool includeHow = ShouldIncludeQuestHowTo(compact, isTimed, daysLeft, q.completed.Value);
                 string rawHow = q.completed.Value ? null : GameActions.QuestHowTo(q);
                 string how = includeHow ? rawHow : null;
@@ -2706,6 +2831,8 @@ namespace BlindWhaleFarmer
                 string next = urgent ? "。快到期，先用 special_orders 查剩余目标和投递位置" : "";
                 sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{objPart}{next}");
             }
+            if (hasOverdue)
+                sb.AppendLine("有任务拖了很久：今天没急事的话，优先推进一步（缺材料就先查怎么拿，比如 get_guide）");
         }
 
         /// <summary>节日进行中的界面说明（统一放在“当前界面”段，避免与“基本状态”重复）。纯函数便于单测。</summary>

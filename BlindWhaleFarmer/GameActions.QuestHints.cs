@@ -11,32 +11,121 @@ namespace BlindWhaleFarmer
 {
     internal sealed partial class GameActions
     {
-        private const string QuestSeenPrefix = "Darian.BlindWhaleFarmer/quest-seen/";
+        internal const string QuestSeenPrefix = "BlindWhaleFarmer/QuestSeen/";
+        internal const int QuestOverdueDays = 14;
+        private const string LegacyQuestSeenPrefix = "Darian.BlindWhaleFarmer/quest-seen/";
 
-        private static string QuestSeenKey(Quest q) => QuestSeenPrefix + q.questType.Value + "/" + q.id.Value;
+        internal static string QuestSeenKey(string questId) => QuestSeenPrefix + questId;
+
+        private static void SyncQuestSeenCore(
+            IEnumerable<string> existingKeys,
+            Func<string, string> getValue,
+            Action<string, string> setValue,
+            Action<string> removeKey,
+            IEnumerable<string> currentQuestIds,
+            int today)
+        {
+            var activeKeys = new HashSet<string>(StringComparer.Ordinal);
+            if (currentQuestIds != null)
+            {
+                foreach (string id in currentQuestIds)
+                {
+                    if (!string.IsNullOrEmpty(id))
+                        activeKeys.Add(QuestSeenKey(id));
+                }
+            }
+            // 迁移 v1.1.34~v1.1.41 的旧键 Darian.BlindWhaleFarmer/quest-seen/<questType>/<id>
+            foreach (string legacyKey in existingKeys
+                .Where(k => k.StartsWith(LegacyQuestSeenPrefix, StringComparison.Ordinal))
+                .ToArray())
+            {
+                int lastSlash = legacyKey.LastIndexOf('/');
+                string legacyId = lastSlash >= LegacyQuestSeenPrefix.Length - 1
+                    ? legacyKey.Substring(lastSlash + 1)
+                    : null;
+                if (!string.IsNullOrEmpty(legacyId))
+                {
+                    string newKey = QuestSeenKey(legacyId);
+                    if (activeKeys.Contains(newKey)
+                        && int.TryParse(getValue(legacyKey), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int legacyDay)
+                        && legacyDay >= 0)
+                    {
+                        int chosen = legacyDay;
+                        if (int.TryParse(getValue(newKey), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int existingDay)
+                            && existingDay >= 0)
+                            chosen = Math.Min(existingDay, legacyDay);
+                        setValue(newKey, chosen.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                }
+                removeKey(legacyKey);
+            }
+            foreach (string key in existingKeys
+                .Where(k => k.StartsWith(QuestSeenPrefix, StringComparison.Ordinal) && !activeKeys.Contains(k))
+                .ToArray())
+                removeKey(key);
+            string todayStr = today.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (string key in activeKeys)
+            {
+                if (getValue(key) == null)
+                    setValue(key, todayStr);
+            }
+        }
+
+        /// <summary>
+        /// 同步当前 questLog 与 modData 的首次出现日：迁移旧键、新出现的任务记今天（同 id 只记一次）、已消失的任务删键。
+        /// </summary>
+        internal static void SyncQuestSeen(IDictionary<string, string> modData, IEnumerable<string> currentQuestIds, int today)
+        {
+            if (modData == null)
+                return;
+            SyncQuestSeenCore(
+                modData.Keys,
+                k => modData.TryGetValue(k, out string v) ? v : null,
+                (k, v) => modData[k] = v,
+                k => modData.Remove(k),
+                currentQuestIds,
+                today);
+        }
 
         // Story and mail quests don't normally record an acceptance date in vanilla.
-        // Remember the first day we see each open quest on this farmer's save.
+        // Remember the first day we see each quest in questLog on this farmer's save.
         internal static void RecordOpenQuests()
         {
-            var keys = Player.questLog.Where(q => !q.completed.Value && q.dayQuestAccepted.Value < 0
-                && !string.IsNullOrEmpty(q.id.Value)).Select(QuestSeenKey).ToHashSet();
-            foreach (string key in Player.modData.Keys.Where(k => k.StartsWith(QuestSeenPrefix, StringComparison.Ordinal)
-                && !keys.Contains(k)).ToArray())
-                Player.modData.Remove(key);
-            foreach (string key in keys)
-                if (!Player.modData.ContainsKey(key))
-                    Player.modData[key] = Game1.Date.TotalDays.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (Player?.modData == null || Player.questLog == null || Game1.Date == null)
+                return;
+            var modData = Player.modData;
+            SyncQuestSeenCore(
+                modData.Keys,
+                k => modData.TryGetValue(k, out string v) ? v : null,
+                (k, v) => modData[k] = v,
+                k => modData.Remove(k),
+                Player.questLog.Select(q => q?.id?.Value),
+                Game1.Date.TotalDays);
+        }
+
+        internal static int QuestOverdueElapsed(bool completed, bool timed, int today, int firstSeen)
+        {
+            if (completed || timed || firstSeen < 0)
+                return 0;
+            int elapsed = today - firstSeen;
+            return elapsed >= QuestOverdueDays ? elapsed : 0;
+        }
+
+        internal static int QuestOverdueElapsed(Quest q)
+        {
+            if (q == null || q.completed.Value || q.IsTimedQuest() || string.IsNullOrEmpty(q.id.Value))
+                return 0;
+            if (Player?.modData == null
+                || !Player.modData.TryGetValue(QuestSeenKey(q.id.Value), out string day)
+                || !int.TryParse(day, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int firstSeen))
+                return 0;
+            return QuestOverdueElapsed(completed: false, timed: false, Game1.Date.TotalDays, firstSeen);
         }
 
         internal static string QuestReminderLabel(bool timed, int remaining, int today, int accepted, int firstSeen)
         {
             if (timed && remaining is >= 0 and <= 1)
                 return remaining == 0 ? "今天到期" : "仅剩 1 天";
-            if (accepted >= 0 && today - accepted >= 7)
-                return $"已挂 {today - accepted} 天";
-            if (firstSeen >= 0 && today - firstSeen >= 7)
-                return $"至少已挂 {today - firstSeen} 天";
             return null;
         }
 
@@ -44,8 +133,7 @@ namespace BlindWhaleFarmer
         {
             if (q.completed.Value)
                 return null;
-            int seen = Player.modData.TryGetValue(QuestSeenKey(q), out string day) && int.TryParse(day, out int d) ? d : -1;
-            return QuestReminderLabel(q.IsTimedQuest(), q.GetDaysLeft(), Game1.Date.TotalDays, q.dayQuestAccepted.Value, seen);
+            return QuestReminderLabel(q.IsTimedQuest(), q.GetDaysLeft(), Game1.Date.TotalDays, q.dayQuestAccepted.Value, -1);
         }
 
         internal static bool RecipeProduces(string rawRecipe, string itemId, bool cooking)

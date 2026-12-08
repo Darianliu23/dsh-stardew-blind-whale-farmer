@@ -538,5 +538,249 @@ namespace BlindWhaleFarmer
                     stats.TooLate++;
             }
         }
+
+        // ───────────────────────── 喂金色动物饼干 ─────────────────────────
+
+        internal const string GoldenAnimalCrackerId = "(O)GoldenAnimalCracker";
+
+        internal static bool IsGoldenAnimalCracker(Item item) =>
+            item is SObject o && o.QualifiedItemId == GoldenAnimalCrackerId;
+
+        internal readonly struct AnimalCrackerCandidate
+        {
+            public readonly string DisplayName;
+            public readonly string RawName;
+            public readonly string TypeName;
+            public readonly bool HasEaten;
+            public readonly bool CanEat;
+            public readonly bool SameLocation;
+            public readonly int Distance;
+
+            public AnimalCrackerCandidate(string displayName, string rawName, string typeName, bool hasEaten, bool canEat, bool sameLocation, int distance)
+            {
+                DisplayName = displayName ?? "";
+                RawName = rawName ?? "";
+                TypeName = typeName ?? "";
+                HasEaten = hasEaten;
+                CanEat = canEat;
+                SameLocation = sameLocation;
+                Distance = distance;
+            }
+        }
+
+        /// <summary>从动物列表里按名字/类型挑出喂金色动物饼干的目标（纯函数，便于单测）。返回下标，找不到返回 -1。</summary>
+        internal static int SelectAnimalForCracker(IReadOnlyList<AnimalCrackerCandidate> candidates, string query, out string error)
+        {
+            error = null;
+            if (candidates == null || candidates.Count == 0)
+            {
+                error = "农场和动物屋里目前没有任何动物";
+                return -1;
+            }
+
+            List<int> matched;
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                matched = Enumerable.Range(0, candidates.Count).ToList();
+            }
+            else
+            {
+                string q = query.Trim();
+                // 1) 精确匹配名字
+                matched = Enumerable.Range(0, candidates.Count)
+                    .Where(i => candidates[i].DisplayName.Equals(q, StringComparison.OrdinalIgnoreCase)
+                             || candidates[i].RawName.Equals(q, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                // 2) 包含匹配名字或种类
+                if (matched.Count == 0)
+                {
+                    matched = Enumerable.Range(0, candidates.Count)
+                        .Where(i => candidates[i].DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                 || candidates[i].RawName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                 || candidates[i].TypeName.Contains(q, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                }
+                if (matched.Count == 0)
+                {
+                    string sample = string.Join("、", candidates.Take(8).Select(c => $"{c.DisplayName}({c.TypeName})"));
+                    error = $"找不到叫“{q}”的动物。现有动物：{sample}";
+                    return -1;
+                }
+            }
+
+            // 优先挑没吃过且能吃的；同条件优先当前地点、离得近的
+            var eligible = matched
+                .Where(i => !candidates[i].HasEaten && candidates[i].CanEat)
+                .OrderBy(i => candidates[i].SameLocation ? 0 : 1)
+                .ThenBy(i => candidates[i].Distance)
+                .ToList();
+            if (eligible.Count > 0)
+                return eligible[0];
+
+            // 都不符合：给出明确原因
+            if (matched.All(i => !candidates[i].CanEat))
+            {
+                var c = candidates[matched[0]];
+                error = string.IsNullOrWhiteSpace(query)
+                    ? "当前没有能吃金色动物饼干的动物（例如猪不能吃金色动物饼干）"
+                    : $"{c.DisplayName}（{c.TypeName}）不能吃金色动物饼干（原版例如猪不能吃）";
+                return -1;
+            }
+            if (matched.All(i => candidates[i].HasEaten || !candidates[i].CanEat))
+            {
+                var c = candidates[matched[0]];
+                error = string.IsNullOrWhiteSpace(query)
+                    ? "所有能吃金色动物饼干的动物都已经吃过了（每只只能吃一次）"
+                    : $"{c.DisplayName}（{c.TypeName}）已经吃过金色动物饼干了（每只只能吃一次）";
+                return -1;
+            }
+            return matched[0];
+        }
+
+        /// <summary>收集农场和所有动物屋里的动物（含所在地点）。</summary>
+        private static List<(FarmAnimal animal, GameLocation loc)> CollectAllFarmAnimals()
+        {
+            var list = new List<(FarmAnimal, GameLocation)>();
+            var seen = new HashSet<long>();
+            void AddFrom(GameLocation loc)
+            {
+                if (loc?.animals == null)
+                    return;
+                foreach (var a in loc.animals.Values)
+                {
+                    if (seen.Add(a.myID.Value))
+                        list.Add((a, loc));
+                }
+            }
+            AddFrom(Loc);
+            AddFrom(Game1.getFarm());
+            foreach (var (_, house) in AnimalBuildings())
+                AddFrom(house);
+            return list;
+        }
+
+        private static int FindGoldenCrackerSlot()
+        {
+            for (int i = 0; i < Player.Items.Count; i++)
+                if (IsGoldenAnimalCracker(Player.Items[i]))
+                    return i;
+            return -1;
+        }
+
+        /// <summary>
+        /// 拿金色动物饼干按动物名字（或自动选一只没吃过的动物）自动走过去喂。
+        /// 走原版 FarmAnimal.pet(Player) 里的 `(O)GoldenAnimalCracker` 分支。
+        /// </summary>
+        public IEnumerable<object> FeedGoldenCracker(string animalName)
+        {
+            if (Blocked(out string why))
+            {
+                yield return ActionResult.Fail(why);
+                yield break;
+            }
+            int crackerSlot = FindGoldenCrackerSlot();
+            if (crackerSlot < 0)
+            {
+                yield return ActionResult.Fail("背包里没有金色动物饼干（GoldenAnimalCracker）");
+                yield break;
+            }
+
+            var allAnimals = CollectAllFarmAnimals();
+            var pt = Player.TilePoint;
+            var candidates = allAnimals.Select(entry =>
+            {
+                var a = entry.animal;
+                bool canEat = a.GetAnimalData()?.CanEatGoldenCrackers ?? true;
+                bool sameLoc = entry.loc == Loc;
+                int dist = sameLoc ? Util.Manhattan(a.TilePoint, pt) : 9999;
+                return new AnimalCrackerCandidate(a.displayName, a.Name, a.type.Value, a.hasEatenAnimalCracker.Value, canEat, sameLoc, dist);
+            }).ToList();
+
+            int pick = SelectAnimalForCracker(candidates, animalName, out string pickErr);
+            if (pick < 0)
+            {
+                yield return ActionResult.Fail(pickErr);
+                yield break;
+            }
+
+            var (animal, targetLoc) = allAnimals[pick];
+            var o = new Outcome();
+            if (Loc != targetLoc)
+            {
+                foreach (var s in TravelInner(targetLoc.NameOrUniqueName, o, exactName: true))
+                    yield return s;
+                if (!o.Ok || Loc != targetLoc)
+                {
+                    yield return ActionResult.Fail($"去不到 {animal.displayName} 所在的 {targetLoc.DisplayName}：{o.Message}");
+                    yield break;
+                }
+            }
+
+            // 走到动物身边（最多尝试 3 次，防动物移动）
+            bool reached = false;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                FreezeAnimals(Loc);
+                animal.Halt();
+                animal.pauseTimer = Math.Max(animal.pauseTimer, 4000);
+                var targetTile = animal.TilePoint;
+                if (Util.Manhattan(Player.TilePoint, targetTile) <= 1)
+                {
+                    reached = true;
+                    break;
+                }
+                var walk = new Outcome();
+                foreach (var s in GoAdjacent(targetTile, walk))
+                    yield return s;
+                if (Util.Manhattan(Player.TilePoint, animal.TilePoint) <= 2)
+                {
+                    reached = true;
+                    break;
+                }
+                foreach (var s in WaitTicks(5))
+                    yield return s;
+            }
+
+            if (!reached)
+            {
+                yield return ActionResult.Fail($"走不到 {animal.displayName} 身边（当前在 ({animal.TilePoint.X},{animal.TilePoint.Y})）");
+                yield break;
+            }
+
+            // 重新确认背包里的饼干格号并拿在手上
+            crackerSlot = FindGoldenCrackerSlot();
+            if (crackerSlot < 0)
+            {
+                yield return ActionResult.Fail("背包里没有金色动物饼干了");
+                yield break;
+            }
+            animal.Halt();
+            animal.pauseTimer = Math.Max(animal.pauseTimer, 4000);
+            Face(animal.TilePoint);
+            Player.CurrentToolIndex = crackerSlot;
+            foreach (var s in WaitTicks(2))
+                yield return s;
+
+            animal.pet(Player);
+            foreach (var s in WaitTicks(8))
+                yield return s;
+
+            if (Game1.activeClickableMenu is AnimalQueryMenu || Game1.activeClickableMenu is DialogueBox)
+                Game1.exitActiveMenu();
+
+            if (animal.hasEatenAnimalCracker.Value)
+            {
+                int left = Player.Items.Where(IsGoldenAnimalCracker).Sum(i => i.Stack);
+                yield return ActionResult.Success($"已给 {animal.displayName}（{animal.type.Value}，在 {Loc.DisplayName}）喂了金色动物饼干（以后产双倍），背包还剩 {left} 块");
+                yield break;
+            }
+
+            if (Game1.timeOfDay >= 1900)
+                yield return ActionResult.Fail($"现在已经 {Util.TimeString(Game1.timeOfDay)}，{animal.displayName} 正在睡觉，明天白天再喂金色动物饼干");
+            else if (!(animal.GetAnimalData()?.CanEatGoldenCrackers ?? true))
+                yield return ActionResult.Fail($"{animal.displayName}（{animal.type.Value}）不能吃金色动物饼干");
+            else
+                yield return ActionResult.Fail($"给 {animal.displayName} 喂金色动物饼干没有生效，请稍后重试");
+        }
     }
 }

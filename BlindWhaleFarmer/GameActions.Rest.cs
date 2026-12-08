@@ -19,10 +19,59 @@ namespace BlindWhaleFarmer
 
         /// <summary>这个钟点以后不再歇（快到凌晨 2 点，该 sleep 了）。</summary>
         internal const int RestLatestTime = 2500;
+        /// <summary>联机调用 sleep 时，早于这个钟点且别人没睡、体力低时自动改为躺床回体力。</summary>
+        internal const int SleepRestCutoffTime = 2200;
+        /// <summary>自动由 sleep 转 rest 时的默认目标体力比例（80%）。</summary>
+        internal const float SleepRestStaminaRatio = 0.8f;
         /// <summary>一次最多歇多少游戏分钟。</summary>
         internal const int MaxRestMinutes = 240;
         /// <summary>原版躺床回复间隔（毫秒）：每次体力、生命各 +1。</summary>
         internal const int RestRegenIntervalMs = 500;
+
+        /// <summary>
+        /// 联机时 AI 调 sleep，是不是该先改为躺床回体力（不直接睡觉）：
+        /// 仅联机、未传 force、其他玩家还没睡、早于 22:00 且当前体力低于 80% 时返回 true；单机永远 false。
+        /// </summary>
+        internal static bool ShouldRestInsteadOfSleep(bool multiplayer, bool force, int timeOfDay,
+            float stamina, int maxStamina, bool anyOtherPlayerInBed)
+        {
+            if (!multiplayer || force || anyOtherPlayerInBed)
+                return false;
+            if (timeOfDay >= SleepRestCutoffTime)
+                return false;
+            if (maxStamina <= 0 || stamina >= maxStamina * SleepRestStaminaRatio)
+                return false;
+            return true;
+        }
+
+        internal static int DefaultSleepRestTarget(int maxStamina)
+            => Math.Max(1, (int)Math.Ceiling(maxStamina * SleepRestStaminaRatio));
+
+        /// <summary>联机时是否有其他在线玩家已经躺床或进入睡觉确认。</summary>
+        private static bool AnyOtherOnlineFarmerInBed()
+        {
+            if (!Context.IsMultiplayer)
+                return false;
+            try
+            {
+                if (Game1.getOnlineFarmers().Any(f => f != null && f != Player && f.isInBed.Value))
+                    return true;
+                int ready = Game1.netReady?.GetNumberReady("sleep") ?? 0;
+                if (ready > (Player.isInBed.Value ? 1 : 0))
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>躺下前和起来时在聊天或 HUD 说一句。</summary>
+        private static void AnnounceRest(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return;
+            if (!AiSay(text))
+                Game1.addHUDMessage(new HUDMessage(text));
+        }
 
         /// <summary>能不能歇；不能时返回原因（给 AI 看）。</summary>
         internal static string RestRefusal(bool multiplayer, int timeOfDay, float stamina, int maxStamina, int health, int maxHealth)
@@ -91,6 +140,7 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(blocked);
                 yield break;
             }
+            AnnounceRest("我先去床上躺会儿回体力~");
             if (!Player.isInBed.Value)
             {
                 var o = new Outcome();
@@ -163,6 +213,7 @@ namespace BlindWhaleFarmer
             {
                 foreach (var s in GetOutOfBed())
                     yield return s;
+                AnnounceRest("体力回得差不多了，起来接着干活！");
             }
             yield return ActionResult.Success(RestResultText(reason, t0, Game1.timeOfDay, s0, Player.Stamina, Player.MaxStamina,
                 h0, Player.health, Player.maxHealth, Player.isInBed.Value));

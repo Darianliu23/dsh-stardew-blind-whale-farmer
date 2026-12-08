@@ -99,7 +99,10 @@ namespace BlindWhaleFarmer
             helper.Events.Display.MenuChanged += (_, e) =>
             {
                 if (Context.ScreenId == 0 && e.OldMenu != null)
+                {
                     GameActions.SyncManualEquipState();
+                    GameActions.RecordOpenQuests();
+                }
             };
             helper.Events.GameLoop.DayStarted += (_, _) =>
             {

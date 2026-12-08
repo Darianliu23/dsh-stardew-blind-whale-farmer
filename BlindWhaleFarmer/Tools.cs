@@ -84,7 +84,7 @@ namespace BlindWhaleFarmer
             Add("interact", "走到目标旁边并按“动作键”：和村民聊天、开门、捡采集品、收获作物、收取机器产物、调节长笛块/鼓块音高、读邮箱、看告示板。传 npc 名字可以自动追着村民走。传 item 可以送礼或投料；只给 item 会在当前地点和农场找空闲的普通机器投料。", 120,
                 j => () => a.Interact(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "npc"), OptStr(j, "item"), OptInt(j, "times") ?? 1, OptBool(j, "all") ?? false, OptStr(j, "machine")),
                 P("x", "integer", "目标 x", false), P("y", "integer", "目标 y", false),
-                P("npc", "string", "村民名字（英文或中文），与 x,y 二选一", false),
+                P("npc", "string", "村民或动物名字（英文或中文，喂金色动物饼干可填动物名自动找过去喂），与 x,y 二选一", false),
                 P("item", "string", "手里拿的物品（名称或背包序号）；只传 item 自动找机器投料", false),
                 P("times", "integer", "连续交互次数（调长笛块 1~25、鼓块 1~7 用，默认 1）", false),
                 P("all", "boolean", "配合 item 批量投料，装当前地点和农场所有能投的空闲熔炉或种子生产器", false),
@@ -195,12 +195,14 @@ namespace BlindWhaleFarmer
                 P("item", "string", "按机器名或产物名筛选（可省略）", false),
                 P("mushrooms", "boolean", "只收蘑菇箱、蘑菇木、蘑菇树采集器和地上的野生蘑菇", false));
 
-            Add("map_info", "查当前地图的出口（走过去就换地图）、桥（会断/要修的桥，写明修没修好）、门（店门、房门、建筑门），每条写名字、格子坐标、通向哪个地点。"
-                + "坐标和 get_state 里“你站在 (x,y)”同一套。按离你远近排，每类最多 " + MapInfo.MaxEntriesPerSection + " 条，要全部传 all=true。"
-                + "只读，不移动你、不花游戏时间。move_to 老走不到、想换地图走、找不到出口时用；要去别的地点直接 travel_to 就行，不用先查。", 10,
-                j => () => a.MapInfoTool(OptStr(j, "section"), OptBool(j, "all") ?? false),
+            Add("map_info", "查当前地图的出口、桥、门，或传 x,y 查某一格种了什么/放了什么（作物种类、几天后熟、是否浇水、肥料、物体等）。"
+                + "坐标和 get_state 里“你站在 (x,y)”同一套。不传 x,y 时按离你远近排，每类最多 " + MapInfo.MaxEntriesPerSection + " 条，要全部传 all=true。"
+                + "只读，不移动你、不花游戏时间。", 10,
+                j => () => a.MapInfoTool(OptStr(j, "section"), OptBool(j, "all") ?? false, OptInt(j, "x"), OptInt(j, "y")),
                 P("section", "string", "只看一类：exits（出口）/ bridges（桥）/ doors（门），可以用逗号写几类；不填给全部", false),
-                P("all", "boolean", "true 时每类全部列出（默认每类最多 " + MapInfo.MaxEntriesPerSection + " 条，离你近的先）", false));
+                P("all", "boolean", "true 时每类全部列出（默认每类最多 " + MapInfo.MaxEntriesPerSection + " 条，离你近的先）", false),
+                P("x", "integer", "查指定格子 x（和 y 一起传，查那一格是什么作物/物体）", false),
+                P("y", "integer", "查指定格子 y（和 x 一起传）", false));
 
             Add("take_items", "从箱子里取东西回背包。指定了物品时会在所有地点的箱子里找，箱子在别的地图就自己走过去（不用先 travel_to）；不传坐标优先用这张地图里有这样东西的箱子。结果会列出箱子里还有什么。", 300,
                 j => () => a.TakeItems(OptStr(j, "items"), OptInt(j, "x"), OptInt(j, "y"), OptInt(j, "count")),
@@ -226,10 +228,11 @@ namespace BlindWhaleFarmer
                 P("item", "string", "食物名称或背包序号"),
                 P("force", "boolean", "要交的东西也照样吃（一般不要用）", false));
 
-            Add("use_item", "拿起背包里的东西使用：读书（技能书加经验，能力书第一次读有永久加成）、读秘密纸条（直接返回纸条内容）、用图腾（传送图腾回农场/山上/海边/沙漠/姜岛、雨图腾让明天下雨、宝藏图腾）、吹马笛、用回程魔杖（不消耗，回农舍门口）。吃东西用 eat；晶球、神秘盒找克林特用 crack_geodes。", 60,
-                j => () => a.UseItem(Str(j, "item"), OptBool(j, "force") ?? false),
+            Add("use_item", "拿起背包里的东西使用：读书（技能书加经验，能力书第一次读有永久加成）、读秘密纸条（直接返回纸条内容）、用图腾（传送图腾回农场/山上/海边/沙漠/姜岛、雨图腾让明天下雨、宝藏图腾）、吹马笛、用回程魔杖（不消耗，回农舍门口）、给动物喂金色动物饼干（可传 target 指定动物名）。吃东西用 eat；晶球、神秘盒找克林特用 crack_geodes。", 60,
+                j => () => a.UseItem(Str(j, "item"), OptBool(j, "force") ?? false, OptStr(j, "target")),
                 P("item", "string", "物品名称或背包序号"),
-                P("force", "boolean", "时间还早、走回农场来得及时，传送图腾：农场默认不让用（图腾留到深夜赶不回去时再用）；确实要现在用才传 true", false));
+                P("force", "boolean", "时间还早、走回农场来得及时，传送图腾：农场默认不让用（图腾留到深夜赶不回去时再用）；确实要现在用才传 true", false),
+                P("target", "string", "可选：给动物喂金色动物饼干时指定动物名字（不传则自动选一只没吃过的动物）", false));
 
             Add("open_shop", "在商店所在地点打开商店界面（店主要在场、在营业时间）。不传 shop_id 就自动判断：SeedShop→杂货店，Blacksmith→铁匠，ScienceHouse→木匠，FishShop→鱼店，Saloon→酒吧，"
                 + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。", 20,
@@ -474,7 +477,7 @@ namespace BlindWhaleFarmer
             Add("upgrade_house", "找 Robin 升级农舍：第一次 10000g+450木材，升级后有厨房（可以 cook）和冰箱。", 240,
                 j => () => a.UpgradeHouse());
 
-            Add("sleep", "回家上床睡觉，结束这一天（会自动走回农舍）。体力恢复，作物生长。必须在凌晨2点前睡觉，否则会晕倒并损失金钱。会等到第二天早上（结算界面确认完）才返回。18:00 前睡会被拦一下，提醒你一天还长（浇完水就睡等于白白浪费一天）；确实要睡传 force=true。联机时可传 with 指定跟某位玩家一起睡（或 random 随机挑在线玩家），也可传 location 指定房子；都不传时按 CoSleepDefault / AiHomeLocation / 自己的家。", 420,
+            Add("sleep", "回家上床睡觉，结束这一天（会自动走回农舍）。体力恢复，作物生长。必须在凌晨2点前睡觉，否则会晕倒并损失金钱。会等到第二天早上（结算界面确认完）才返回。18:00 前睡会被拦一下，提醒你一天还长（浇完水就睡等于白白浪费一天）；确实要睡传 force=true。联机 22:00 前且其他玩家没睡、体力低时会自动先躺床回体力再起来（不直接睡，确实要睡传 force=true）。联机时可传 with 指定跟某位玩家一起睡（或 random 随机挑在线玩家），也可传 location 指定房子；都不传时按 CoSleepDefault / AiHomeLocation / 自己的家。", 420,
                 j => () => a.Sleep(OptBool(j, "force") ?? false, OptStr(j, "with"), OptStr(j, "location")),
                 P("force", "boolean", "18:00 前想睡也要传 true（确认今天真的没别的事可做、或者想跳过今天）", false),
                 P("with", "string", "联机时指定跟哪位玩家一起睡（玩家名，或 random 随机挑在线玩家）；省略则按默认", false),
@@ -1223,6 +1226,7 @@ namespace BlindWhaleFarmer
             ["place_item"] = ("x", "y", "都不给就在你身边 8 格内自动找一格空位放"),
             ["travel_to"] = ("x", "y", "只是去那个地点就都不给；要到地点里的某一格就两个都给"),
             ["build"] = ("x", "y", "都不给时：建造会自动找位置，移动会列出几个可放空位供选择"),
+            ["map_info"] = ("x", "y", "都不给时查整张图的出口/桥/门；传 x,y 查那一格有什么"),
         };
 
         /// <summary>

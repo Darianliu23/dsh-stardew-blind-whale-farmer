@@ -393,6 +393,139 @@ namespace BlindWhaleFarmer
             return lastFailCount;
         }
 
+        /// <summary>查当前地图指定格子 (x,y) 上有什么（作物种类/成熟天数/浇水/肥料、物体、建筑、障碍、人物/动物）。只读。</summary>
+        internal static string DescribeTileDetail(GameLocation loc, int x, int y)
+        {
+            if (loc?.Map == null)
+                return "当前没有地图";
+            int w = Pathfinder.MapWidth(loc), h = Pathfinder.MapHeight(loc);
+            if (x < 0 || y < 0 || x >= w || y >= h)
+                return $"坐标 ({x},{y}) 超出地图范围（{loc.NameOrUniqueName} 大小 {w}x{h}）";
+
+            var tile = new Vector2(x, y);
+            var parts = new List<string>();
+
+            if (loc.terrainFeatures.TryGetValue(tile, out var tf))
+                parts.Add(DescribeTerrainFeature(tf));
+
+            if (loc.Objects.TryGetValue(tile, out var obj))
+            {
+                if (obj is StardewValley.Objects.IndoorPot pot && pot.hoeDirt.Value != null)
+                    parts.Add($"花盆：{DescribeHoeDirt(pot.hoeDirt.Value)}");
+                else
+                {
+                    string objDesc = obj.DisplayName ?? obj.Name ?? "物体";
+                    if (obj.heldObject.Value != null)
+                        objDesc += obj.readyForHarvest.Value ? $"（成品可收：{obj.heldObject.Value.DisplayName}）" : $"（加工中：{obj.heldObject.Value.DisplayName}）";
+                    parts.Add($"物体：{objDesc}");
+                }
+            }
+
+            if (loc.resourceClumps != null)
+            {
+                foreach (var rc in loc.resourceClumps)
+                {
+                    if (x >= rc.Tile.X && x < rc.Tile.X + rc.width.Value && y >= rc.Tile.Y && y < rc.Tile.Y + rc.height.Value)
+                    {
+                        parts.Add($"大型障碍：{DescribeResourceClump(rc)}");
+                        break;
+                    }
+                }
+            }
+
+            if (loc.buildings != null)
+            {
+                foreach (var b in loc.buildings)
+                {
+                    if (x >= b.tileX.Value && x < b.tileX.Value + b.tilesWide.Value && y >= b.tileY.Value && y < b.tileY.Value + b.tilesHigh.Value)
+                    {
+                        parts.Add($"建筑：{b.buildingType.Value}");
+                        break;
+                    }
+                }
+            }
+
+            if (loc.characters != null)
+            {
+                foreach (var c in loc.characters)
+                {
+                    if (c.TilePoint.X == x && c.TilePoint.Y == y)
+                        parts.Add($"人物：{c.displayName ?? c.Name}");
+                }
+            }
+
+            if (loc.animals != null)
+            {
+                foreach (var a in loc.animals.Values)
+                {
+                    if (a.TilePoint.X == x && a.TilePoint.Y == y)
+                        parts.Add($"动物：{a.displayName ?? a.Name}（{a.type.Value}）");
+                }
+            }
+
+            if (parts.Count == 0)
+            {
+                bool water = loc.isWaterTile(x, y);
+                parts.Add(water ? "水面" : (loc.isTilePassable(new xTile.Dimensions.Location(x, y), Game1.viewport) ? "空地（可通行）" : "空地/障碍（不可通行）"));
+            }
+
+            return $"{loc.NameOrUniqueName} ({x},{y})：{string.Join("；", parts)}";
+        }
+
+        internal static string DescribeHoeDirt(HoeDirt hd)
+        {
+            if (hd == null)
+                return "空耕地";
+            string fert = !string.IsNullOrEmpty(hd.fertilizer.Value) ? $"，肥料：{Util.ObjectName(hd.fertilizer.Value)}" : "";
+            bool watered = hd.isWatered();
+            if (hd.crop == null)
+                return $"空耕地（{(watered ? "已浇水" : "干")}{fert}）";
+            string name = Observer.CropDisplayName(hd.crop);
+            if (hd.crop.dead.Value)
+                return $"枯死的{name}（用镰刀清除）";
+            if (hd.readyForHarvest())
+                return $"{name}（可收获{(watered ? "，已浇水" : "")}{fert}）";
+            int days = Observer.DaysLeft(hd.crop);
+            string waterText = watered ? "已浇水" : (Observer.NeedsWater(hd) ? "未浇水" : "不需浇水");
+            return $"{name}（约 {days} 天后熟，{waterText}{fert}）";
+        }
+
+        private static string DescribeTerrainFeature(TerrainFeature tf)
+        {
+            switch (tf)
+            {
+                case HoeDirt hd:
+                    return "耕地：" + DescribeHoeDirt(hd);
+                case FruitTree ft:
+                    string fruitName = ft.GetData()?.Fruit?.FirstOrDefault()?.ItemId is string fid ? Util.ObjectName(fid) : "果树";
+                    return $"果树：{Observer.FormatFruitTreeLabel(fruitName, ft.fruit.Count)}" + (ft.stump.Value ? "（树桩）" : $"（生长阶段 {ft.growthStage.Value}/4）");
+                case Tree t:
+                    return t.stump.Value ? "树桩" : $"树（阶段 {t.growthStage.Value}）";
+                case Bush b:
+                    return b.size.Value == Bush.greenTeaBush ? "茶树" : "灌木";
+                case Flooring:
+                    return "地板/小路";
+                case Grass:
+                    return "草";
+                default:
+                    return tf.GetType().Name;
+            }
+        }
+
+        private static string DescribeResourceClump(ResourceClump rc)
+        {
+            if (rc is GiantCrop gc)
+                return $"巨型作物（{Util.ObjectName(gc.Id)}，用斧头）";
+            return rc.parentSheetIndex.Value switch
+            {
+                ResourceClump.stumpIndex => "大树桩（需铜斧及以上）",
+                ResourceClump.hollowLogIndex => "大原木（需钢斧及以上）",
+                ResourceClump.boulderIndex => "大石头（需钢镐及以上）",
+                ResourceClump.meteoriteIndex => "陨石（需金镐及以上）",
+                _ => "大型障碍",
+            };
+        }
+
         /// <summary>move_to 成功了（或者换了目标）就从头数。</summary>
         public static void ResetMoveFailures()
         {
@@ -403,8 +536,8 @@ namespace BlindWhaleFarmer
 
     internal sealed partial class GameActions
     {
-        /// <summary>map_info 工具：只读当前地图，不 yield 等待、不动玩家，一帧就返回。默认每类最多 MaxEntriesPerSection 条，all=true 全给。</summary>
-        public IEnumerable<object> MapInfoTool(string section, bool all = false)
+        /// <summary>map_info 工具：只读当前地图，不 yield 等待、不动玩家，一帧就返回。传 x,y 查那一格；不传则列出口/桥/门（默认每类最多 MaxEntriesPerSection 条，all=true 全给）。</summary>
+        public IEnumerable<object> MapInfoTool(string section, bool all = false, int? x = null, int? y = null)
         {
             GameLocation loc = null;
             try
@@ -414,6 +547,21 @@ namespace BlindWhaleFarmer
             catch
             {
                 // 游戏没启动完（离线测试）时读不到，当成没有地图
+            }
+            if (x.HasValue || y.HasValue)
+            {
+                if (!x.HasValue || !y.HasValue)
+                {
+                    yield return ActionResult.Fail("map_info 查单格时 x 和 y 要一起给");
+                    yield break;
+                }
+                if (loc?.Map == null)
+                {
+                    yield return ActionResult.Fail("现在没有地图（游戏还没进存档，或者正在换地图），过一会儿再查");
+                    yield break;
+                }
+                yield return ActionResult.Success(MapInfo.DescribeTileDetail(loc, x.Value, y.Value));
+                yield break;
             }
             var sections = MapInfo.ParseSections(section, out string unknown);
             if (sections == null)

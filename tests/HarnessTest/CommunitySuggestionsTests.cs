@@ -69,9 +69,8 @@ partial class Program
             (string)Call("QuestReminderLabel", timed, remaining, today, accepted, seen);
         Check(Reminder(true, 1, 30, 20, -1) == "仅剩 1 天" && Reminder(true, 0, 30, 29, -1) == "今天到期"
             && Reminder(true, 2, 30, 29, -1) == null, "任务提醒优先显示到期日");
-        Check(Reminder(false, -1, 30, 22, -1) == "已挂 8 天" && Reminder(false, -1, 30, -1, 23) == "至少已挂 7 天"
-            && Reminder(false, -1, 30, -1, 24) == null && Reminder(false, -1, 30, -1, -1) == null,
-            "任务提醒正确使用接取日或首次见到日，不猜测旧任务年龄");
+        Check(Reminder(false, -1, 30, 22, -1) == null && Reminder(false, -1, 30, -1, 10) == null,
+            "无期限任务不走限时到期提醒（改由 14 天已拖标签提醒）");
         const string oil = "766 50 709 20 336 1/Home/19/true/s Farming 8/";
         Check((bool)Call("RecipeProduces", oil, "(BC)19", false) && !(bool)Call("RecipeProduces", oil, "(O)19", false)
             && (bool)Call("RecipeProduces", "388 1/Home/(BC)A 1 93 2/false/default/", "(O)93", false),
@@ -142,5 +141,95 @@ partial class Program
         Check(Problem(new[] { gold, regular }, gold, 1, 0, bundle, "防风草")?.Contains("4 个符合条件") == true
             && Problem(new[] { gold, regular }, regular, 1, 0, bundle, "防风草") == null,
             "收集包要求品质时，只把符合条件的堆计入剩余量");
+
+        // ── 后半批建议（12-06）：1. 作物分组摘要 & 逐格详情 ──
+        var tObs = actions.Assembly.GetType("BlindWhaleFarmer.Observer");
+        var tCropInfo = tObs.GetNestedType("CropTileInfo", Any);
+        var fmtCrops = tObs.GetMethod("FormatCropGroups", Any);
+        object MakeCrop(int x, int y, string name, int days, bool ready, bool needWater, bool watered) =>
+            Activator.CreateInstance(tCropInfo, new Microsoft.Xna.Framework.Point(x, y), name, days, ready, needWater, watered);
+        var cropListType = typeof(List<>).MakeGenericType(tCropInfo);
+        var cropList = Activator.CreateInstance(cropListType);
+        var addCrop = cropListType.GetMethod("Add");
+        addCrop.Invoke(cropList, new[] { MakeCrop(60, 20, "防风草", 0, true, false, true) });
+        addCrop.Invoke(cropList, new[] { MakeCrop(61, 20, "防风草", 3, false, true, false) });
+        addCrop.Invoke(cropList, new[] { MakeCrop(62, 21, "防风草", 3, false, false, true) });
+        addCrop.Invoke(cropList, new[] { MakeCrop(65, 22, "蓝莓", 5, false, false, true) });
+
+        var compactLines = (List<string>)fmtCrops.Invoke(null, new object[] { cropList, new Microsoft.Xna.Framework.Point(60, 20), true, 60 });
+        string compactJoined = string.Join("\n", compactLines);
+        Check(compactJoined.Contains("防风草 3 格") && compactJoined.Contains("1 格可收") && compactJoined.Contains("3 天后熟")
+              && compactJoined.Contains("1 格没浇") && compactJoined.Contains("(60,20)~(62,21)")
+              && compactJoined.Contains("蓝莓 1 格") && compactJoined.Contains("坐标 (65,22)")
+              && compactJoined.Contains("section=作物") && !compactJoined.Contains("逐格详情："),
+            "作物紧凑摘要：按作物分组、含可收/成熟天数/未浇水/坐标范围，不展开逐格详情");
+
+        var fullLines = (List<string>)fmtCrops.Invoke(null, new object[] { cropList, new Microsoft.Xna.Framework.Point(60, 20), false, 60 });
+        string fullJoined = string.Join("\n", fullLines);
+        Check(fullJoined.Contains("逐格详情：") && fullJoined.Contains("(60,20)防风草[可收获]") && fullJoined.Contains("(61,20)防风草[3天后熟/未浇水]")
+              && fullJoined.Contains("(65,22)蓝莓[5天后熟/已浇水]"),
+            "作物完整版：包含逐格详情（坐标、作物名、成熟与浇水状态）");
+
+        // ── 后半批建议（12-06）：3. 金色动物饼干选动物逻辑 ──
+        var tCand = actions.GetNestedType("AnimalCrackerCandidate", Any);
+        var selectAnimal = actions.GetMethod("SelectAnimalForCracker", Any);
+        object MakeAnimal(string display, string raw, string type, bool eaten, bool canEat, bool sameLoc, int dist) =>
+            Activator.CreateInstance(tCand, display, raw, type, eaten, canEat, sameLoc, dist);
+        var candListType = typeof(List<>).MakeGenericType(tCand);
+        var cands = Activator.CreateInstance(candListType);
+        var addCand = candListType.GetMethod("Add");
+        addCand.Invoke(cands, new[] { MakeAnimal("小红", "小红", "White Chicken", true, true, true, 2) });
+        addCand.Invoke(cands, new[] { MakeAnimal("小白", "小白", "White Chicken", false, true, true, 5) });
+        addCand.Invoke(cands, new[] { MakeAnimal("大花", "大花", "Pig", false, false, true, 1) });
+        addCand.Invoke(cands, new[] { MakeAnimal("哞哞", "哞哞", "White Cow", false, true, false, 9999) });
+
+        int PickAnimal(string q, out string err)
+        {
+            var args = new object[] { cands, q, null };
+            int idx = (int)selectAnimal.Invoke(null, args);
+            err = (string)args[2];
+            return idx;
+        }
+        Check(PickAnimal("小白", out _) == 1, "金色饼干按动物名字精确匹配");
+        Check(PickAnimal("哞", out _) == 3, "金色饼干按动物名字部分匹配（跨地图也能找到）");
+        Check(PickAnimal(null, out _) == 1, "金色饼干不传名字时自动挑当前地点最近且能吃、未吃过的动物");
+        Check(PickAnimal("小红", out string errEaten) == -1 && errEaten.Contains("已经吃过"), "金色饼干拒绝已吃过的动物：" + errEaten);
+        Check(PickAnimal("大花", out string errPig) == -1 && errPig.Contains("不能吃"), "金色饼干拒绝不能吃的动物（如猪）：" + errPig);
+
+        // ── 后半批建议（12-06）：4. 皮埃尔特别订单蔬菜/水果分类提示 ──
+        var catHint = actions.GetMethod("OrderCategoryTagHint", Any);
+        string vegGold = (string)catHint.Invoke(null, new object[] { new[] { "category_vegetable, quality_gold" } });
+        Check(vegGold != null && vegGold.Contains("Category -75") && vegGold.Contains("需金星") && vegGold.Contains("辣椒") && vegGold.Contains("不算蔬菜"),
+            "皮埃尔蔬菜订单提示明确说明 Category -75 与辣椒不算蔬菜：" + vegGold);
+        string fruitOnly = (string)catHint.Invoke(null, new object[] { new[] { "category_fruits" } });
+        Check(fruitOnly != null && fruitOnly.Contains("Category -79") && fruitOnly.Contains("辣椒") && fruitOnly.Contains("番茄"),
+            "水果订单提示明确说明 Category -79 与番茄不算水果：" + fruitOnly);
+        string bothCat = (string)catHint.Invoke(null, new object[] { new[] { "category_vegetable/category_fruits" } });
+        Check(bothCat != null && bothCat.Contains("蔬菜类") && bothCat.Contains("水果类"), "蔬果混合标签提示两类都算：" + bothCat);
+        Check((string)catHint.Invoke(null, new object[] { new[] { "item_wood" } }) == null, "非蔬果标签不附加提示");
+
+        // ── 后半批建议（12-06）：5. 好感封顶提醒（含生日礼物与花束） ──
+        var capNote = actions.GetMethod("FriendshipCapNote", Any, null, new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) }, null);
+        var shortCap = actions.GetMethod("ShortFriendshipCapTag", Any, null, new[] { typeof(int), typeof(bool), typeof(bool), typeof(bool) }, null);
+        string Cap(int pts, bool datable, bool dating, bool married, bool bday) =>
+            (string)capNote.Invoke(null, new object[] { pts, datable, dating, married, bday });
+
+        Check(Cap(1999, true, false, false, false) == null, "单身可恋爱 7 心(1999) 未封顶");
+        string single8 = Cap(2000, true, false, false, false);
+        Check(single8 != null && single8.Contains("8 心") && single8.Contains("不再加好感") && single8.Contains("花束"),
+            "单身可恋爱 8 心(2000) 封顶提醒送礼无效且需先送花束：" + single8);
+        string single8Bday = Cap(2000, true, false, false, true);
+        Check(single8Bday != null && single8Bday.Contains("生日礼物") && single8Bday.Contains("花束"),
+            "单身 8 心生日当天同样提醒生日礼物也不涨且需先送花束：" + single8Bday);
+        Check(Cap(2499, true, true, false, false) == null, "恋爱中 9 心(2499) 未封顶");
+        string dating10 = Cap(2500, true, true, false, false);
+        Check(dating10 != null && dating10.Contains("10 心") && dating10.Contains("结婚"), "恋爱中 10 心封顶：" + dating10);
+        Check(Cap(3499, true, false, true, false) == null, "已婚 13 心(3499) 未封顶");
+        string married14 = Cap(3500, true, false, true, false);
+        Check(married14 != null && married14.Contains("14 心") && married14.Contains("不再"), "已婚 14 心封顶：" + married14);
+        string nonDatable10 = Cap(2500, false, false, false, true);
+        Check(nonDatable10 != null && nonDatable10.Contains("10 心") && nonDatable10.Contains("生日礼物"), "非可恋爱 10 心封顶（含生日）：" + nonDatable10);
+        string tag8 = (string)shortCap.Invoke(null, new object[] { 2000, true, false, false });
+        Check(tag8 != null && tag8.Contains("8心上限") && tag8.Contains("花束"), "get_state 送礼表短标签：" + tag8);
     }
 }

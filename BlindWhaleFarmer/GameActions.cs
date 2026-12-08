@@ -2169,6 +2169,40 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
+            // 手持金色动物饼干：优先按动物名或坐标附近动物自动走过去喂（避免动物乱跑导致对不准）
+            if (!string.IsNullOrWhiteSpace(itemSpec))
+            {
+                int crackerIdx = Util.FindItemIndex(itemSpec, IsGoldenAnimalCracker);
+                if (crackerIdx >= 0)
+                {
+                    if (!string.IsNullOrWhiteSpace(npcName))
+                    {
+                        foreach (var s in FeedGoldenCracker(npcName))
+                            yield return s;
+                        yield break;
+                    }
+                    if (x.HasValue && y.HasValue && Loc?.animals != null)
+                    {
+                        var clickPt = new Point(x.Value, y.Value);
+                        var nearAnimal = Loc.animals.Values
+                            .OrderBy(a => Util.Manhattan(a.TilePoint, clickPt))
+                            .FirstOrDefault(a => Util.Manhattan(a.TilePoint, clickPt) <= 2);
+                        if (nearAnimal != null)
+                        {
+                            foreach (var s in FeedGoldenCracker(nearAnimal.displayName))
+                                yield return s;
+                            yield break;
+                        }
+                    }
+                    else if (!x.HasValue && !y.HasValue)
+                    {
+                        foreach (var s in FeedGoldenCracker(null))
+                            yield return s;
+                        yield break;
+                    }
+                }
+            }
+
             // 冒险家公会的 Gil 不在人物列表里，要点他坐的那几格
             if (IsGilName(npcName) && string.IsNullOrWhiteSpace(itemSpec))
             {
@@ -6983,6 +7017,26 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success(
                     $"上一次被打断的 sleep 已经睡完并进入新的一天（当前 {Util.Stamp()}），本次未重复睡觉"
                     + (Game1.eventUp ? "，有剧情事件在播放（用 skip_event 跳过，或者 wait 看完）" : "，可以开始新的一天"));
+                yield break;
+            }
+            if (entry == SleepEntryDecision.Normal
+                && ShouldRestInsteadOfSleep(Context.IsMultiplayer, force, Game1.timeOfDay, Player.Stamina, Player.MaxStamina, AnyOtherOnlineFarmerInBed()))
+            {
+                int target = DefaultSleepRestTarget(Player.MaxStamina);
+                ActionResult restRes = null;
+                foreach (var s in Rest(target, null))
+                {
+                    if (s is ActionResult ar)
+                        restRes = ar;
+                    else
+                        yield return s;
+                }
+                if (restRes == null)
+                    yield return ActionResult.Fail("联机躺床回体力未返回结果");
+                else if (restRes.Ok)
+                    yield return ActionResult.Success("联机且还没到 22:00、其他玩家也没睡，先躺床回体力到约 80%（不直接睡觉；确实要睡传 sleep force=true）：\n" + restRes.Message);
+                else
+                    yield return restRes;
                 yield break;
             }
             if (entry == SleepEntryDecision.Normal && !force && Game1.timeOfDay < 1800)

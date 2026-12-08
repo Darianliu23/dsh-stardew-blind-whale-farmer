@@ -69,5 +69,21 @@ partial class Program
         Check(fn != null && fn["parameters"]["properties"]["stamina"] != null && fn["parameters"]["properties"]["minutes"] != null
             && fn["description"].GetValue<string>().Contains("联机") && fn["description"].GetValue<string>().Contains("say"),
             "rest 工具 schema：stamina/minutes 可选，说明写了只在联机、先 say");
+
+        // 联机 sleep 自动转躺床回体力（22:00 前、别人没睡、体力 < 80%、未传 force）
+        var shouldRest = tActions.GetMethod("ShouldRestInsteadOfSleep", flags);
+        var defaultTarget = tActions.GetMethod("DefaultSleepRestTarget", flags);
+        bool Should(bool mp, bool force, int time, float st, int maxSt, bool otherInBed) =>
+            (bool)shouldRest.Invoke(null, new object[] { mp, force, time, st, maxSt, otherInBed });
+
+        Check(Should(true, false, 1500, 30, 270, false), "联机 15:00、别人没睡、体力低 → 自动先躺床回体力");
+        Check(Should(true, false, 2150, 200, 270, false), "联机 21:50、体力低于 80%(216) → 自动先躺床回体力");
+        Check(!Should(false, false, 1500, 30, 270, false), "单机不受影响，不转 rest");
+        Check(!Should(true, true, 1500, 30, 270, false), "传 force=true 直接睡觉，不转 rest");
+        Check(!Should(true, false, 2200, 30, 270, false), "22:00 及以后正常睡觉，不转 rest");
+        Check(!Should(true, false, 1500, 30, 270, true), "其他玩家已经上床时正常睡觉，不转 rest");
+        Check(!Should(true, false, 1500, 220, 270, false), "体力已经 >= 80% 时不转 rest");
+        int t80 = (int)defaultTarget.Invoke(null, new object[] { 270 });
+        Check(t80 == 216, $"自动转 rest 默认目标体力为 80%（270 -> 216）：{t80}");
     }
 }

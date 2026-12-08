@@ -270,6 +270,52 @@ namespace BlindWhaleFarmer
         private static bool IsReverseGiftCandidate(Item item) =>
             Knowledge.IsGiftable(item) && item.QualifiedItemId is not ("(O)458" or "(O)460");
 
+        /// <summary>原版好感上限心数（Utility.GetMaximumHeartsForCharacter）：已婚 14、恋爱 10、可恋爱未送花束 8、其他 10。</summary>
+        internal static int MaxFriendshipHearts(bool datable, bool isDating, bool isMarried)
+        {
+            if (isMarried)
+                return 14;
+            if (isDating)
+                return 10;
+            return datable ? 8 : 10;
+        }
+
+        /// <summary>
+        /// 判断好感是否已达到当前上限。达到上限时返回明确提醒（普通礼物和生日礼物不再加好感；单身 8 心需先送花束）。未封顶返回 null。
+        /// </summary>
+        internal static string FriendshipCapNote(int points, bool datable, bool isDating, bool isMarried, bool isBirthday = false)
+        {
+            int maxHearts = MaxFriendshipHearts(datable, isDating, isMarried);
+            if (points < maxHearts * 250)
+                return null;
+            string bday = isBirthday ? "（生日礼物也一样不涨）" : "";
+            if (datable && !isDating && !isMarried)
+                return $"好感已到当前上限 {maxHearts} 心，送普通礼物不再加好感{bday}；想继续加到 10 心需先送花束（皮埃尔杂货店 200g）";
+            if (datable && isDating && !isMarried)
+                return $"好感已到当前上限 {maxHearts} 心，送普通礼物不再加好感{bday}；想继续加到 14 心需先求婚结婚";
+            if (isMarried)
+                return $"好感已满 {maxHearts} 心（上限），送普通礼物不再继续涨心{bday}（每天聊天即可维持）";
+            return $"好感已满 {maxHearts} 心（上限），送普通礼物不再加好感{bday}";
+        }
+
+        internal static string FriendshipCapNote(NPC npc, Friendship f, bool isBirthday = false) =>
+            npc == null || f == null ? null : FriendshipCapNote(f.Points, npc.datable.Value, f.IsDating(), f.IsMarried(), isBirthday);
+
+        internal static string ShortFriendshipCapTag(int points, bool datable, bool isDating, bool isMarried)
+        {
+            int maxHearts = MaxFriendshipHearts(datable, isDating, isMarried);
+            if (points < maxHearts * 250)
+                return null;
+            if (datable && !isDating && !isMarried)
+                return $"已达{maxHearts}心上限，普通/生日礼物不加好感，想继续加需先送花束";
+            if (datable && isDating && !isMarried)
+                return $"已达{maxHearts}心上限，普通/生日礼物不加好感，想继续加需先结婚";
+            return $"已满{maxHearts}心上限，普通/生日礼物不再加好感";
+        }
+
+        internal static string ShortFriendshipCapTag(NPC npc, Friendship f) =>
+            npc == null || f == null ? null : ShortFriendshipCapTag(f.Points, npc.datable.Value, f.IsDating(), f.IsMarried());
+
         private IEnumerable<object> ReverseGiftInfo(bool includeChests)
         {
             var npcEntries = new List<(GiftCandidateNpc info, NPC raw)>();
@@ -284,6 +330,9 @@ namespace BlindWhaleFarmer
                 if (!seenNpcs.Add(n.Name))
                     return true;
                 bool met = Game1.player.friendshipData.TryGetValue(n.Name, out var f);
+                bool capped = met && FriendshipCapNote(n, f, n.isBirthday()) != null;
+                if (capped)
+                    return true;
                 var info = new GiftCandidateNpc(
                     n.Name,
                     string.IsNullOrWhiteSpace(n.displayName) ? n.Name : n.displayName,
@@ -360,10 +409,19 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var lines = new List<string>();
+            bool met = Game1.player.friendshipData.TryGetValue(npc.Name, out var f);
+            string capNote = met ? FriendshipCapNote(npc, f, npc.isBirthday()) : null;
             string birthday = npc.Birthday_Season != null ? $"{Util.SeasonName(npc.Birthday_Season)}{npc.Birthday_Day}日" : "未知";
-            lines.Add($"{npc.displayName}（{npc.Name}）生日：{birthday}{(npc.isBirthday() ? "，就是今天！生日礼物好感 x8" : "")}，现在在 {npc.currentLocation?.NameOrUniqueName ?? "?"}{(StardewModdingAPI.Context.IsMultiplayer && !Game1.IsMasterGame ? "（联机时你看到的村民位置可能是旧的，到了那里没人就去别处找，get_state 的“人物”只列同一张地图上的）" : "")}");
-            if (Game1.player.friendshipData.TryGetValue(npc.Name, out var f))
+            string bdaySuffix = npc.isBirthday()
+                ? (capNote != null ? "，就是今天（但好感已封顶，生日礼物也不再加好感）" : "，就是今天！生日礼物好感 x8")
+                : "";
+            lines.Add($"{npc.displayName}（{npc.Name}）生日：{birthday}{bdaySuffix}，现在在 {npc.currentLocation?.NameOrUniqueName ?? "?"}{(StardewModdingAPI.Context.IsMultiplayer && !Game1.IsMasterGame ? "（联机时你看到的村民位置可能是旧的，到了那里没人就去别处找，get_state 的“人物”只列同一张地图上的）" : "")}");
+            if (met)
+            {
                 lines.Add($"好感 {f.Points / 250} 心（{f.Points} 点），本周已送 {f.GiftsThisWeek}/2，今天{(f.GiftsToday > 0 ? "已经送过" : "还没送")}");
+                if (capNote != null)
+                    lines.Add("注意：" + capNote);
+            }
             else
                 lines.Add("还没认识（先和他聊一次天）");
 
@@ -603,6 +661,11 @@ namespace BlindWhaleFarmer
             else if (f.GiftsThisWeek >= 2 && !npc.isBirthday() && !f.IsMarried())
             {
                 yield return ActionResult.Fail($"这周已经给 {npc.displayName} 送了 2 次，下周一再送（生日当天不受限制）");
+                yield break;
+            }
+            else if (!force && FriendshipCapNote(npc, f, npc.isBirthday()) is string capWarn)
+            {
+                yield return ActionResult.Fail($"{npc.displayName}{capWarn}，没有送（如果只是为了完成送礼特别订单，传 force=true）");
                 yield break;
             }
 

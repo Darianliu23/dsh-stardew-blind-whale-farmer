@@ -96,8 +96,14 @@ namespace BlindWhaleFarmer
         /// 拿起背包里的一样东西“使用”，和玩家手持使用一样：
         /// 读书、读秘密纸条、用图腾（传送、求雨、宝藏）、吹马笛、用回程魔杖（不消耗，直接回农舍门口）。秘密纸条的内容直接读出来，信件界面自动关掉。
         /// </summary>
-        public IEnumerable<object> UseItem(string itemSpec, bool force = false)
+        public IEnumerable<object> UseItem(string itemSpec, bool force = false, string target = null)
         {
+            if (Util.FindItemIndex(itemSpec, IsGoldenAnimalCracker) >= 0)
+            {
+                foreach (var s in FeedGoldenCracker(target))
+                    yield return s;
+                yield break;
+            }
             int idx = Util.FindItemIndex(itemSpec, IsUsable);
             if (idx < 0)
             {
