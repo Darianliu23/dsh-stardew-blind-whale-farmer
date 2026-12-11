@@ -1180,7 +1180,7 @@ namespace BlindWhaleFarmer
             yield return ActionResult.Success(constructed.isUnderConstruction()
                 ? $"{builderName} 开始在农场 ({spot.Value.X},{spot.Value.Y}) 建 {bp.DisplayName}（{data.Size.X}x{data.Size.Y}），{bp.BuildDays} 天后完工，花费 {BlueprintCost(bp)}"
                 : $"{builderName} 在农场 ({spot.Value.X},{spot.Value.Y}) 建好了 {bp.DisplayName}（{data.Size.X}x{data.Size.Y}），花费 {BlueprintCost(bp)}"
-                  + (bp.Id.Contains("Obelisk") ? "。方尖碑 interact 一下就传送" : ""));
+                  + (bp.Id.Contains("Obelisk") ? "。方尖碑 interact 一下就传送（会告诉你传到哪一格），在农场出发时 travel_to 也会自动优先走方尖碑" : ""));
         }
 
         // ───────────────────────── 移动建筑（Robin） ─────────────────────────

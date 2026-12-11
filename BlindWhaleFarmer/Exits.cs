@@ -19,7 +19,9 @@ namespace BlindWhaleFarmer
         /// <summary>巴士：巴士站的售票机（去沙漠，要买票）、沙漠里停着的巴士（回巴士站，免费）。</summary>
         Bus,
         /// <summary>矿车（巴士站、镇上、矿洞口、采石场之间；锅炉房收集包或 Joja 矿车项目完成后才通）。</summary>
-        Minecart
+        Minecart,
+        /// <summary>农场上的传送方尖碑（土/水/沙漠/姜岛方尖碑）。</summary>
+        Obelisk
     }
 
     internal sealed class Exit
@@ -40,6 +42,8 @@ namespace BlindWhaleFarmer
         /// <summary>矿车的目的地，和整条线路的开通条件。</summary>
         public StardewValley.GameData.Minecarts.MinecartDestinationData Minecart;
         public string MinecartUnlock;
+        /// <summary>澡堂更衣室性别限制：true=仅男更衣室（WarpMensLocker），false=仅女更衣室（WarpWomensLocker），null=不限。</summary>
+        public bool? MaleOnly;
 
         /// <summary>和 GameLocation.lockedDoorWarp 一样判断好感门槛（冬天这类门不限好感）。</summary>
         public bool FriendshipOk(GameLocation from) =>
@@ -56,6 +60,7 @@ namespace BlindWhaleFarmer
                 ExitKind.Door => "门",
                 ExitKind.Bus => Target is "IslandSouth" or "BoatTunnel" ? "船" : "巴士",
                 ExitKind.Minecart => "矿车",
+                ExitKind.Obelisk => "方尖碑",
                 _ => "建筑门"
             };
             string shownTarget = DisplayTarget();
@@ -108,9 +113,43 @@ namespace BlindWhaleFarmer
             TileExitCache.Clear();
             AreaCache.Clear();
             DoorActionCache.Clear();
+            HeartEvents.ClearCache();
         }
 
-        public static List<Exit> Get(GameLocation loc)
+        /// <summary>对照原版 Building.TryPerformObeliskWarp 解析农场方尖碑的传送目的地、落点坐标和中文名。</summary>
+        internal static bool TryGetObeliskDestination(string buildingType, out string target, out Point targetTile, out string zhName)
+        {
+            switch (buildingType)
+            {
+                case "Earth Obelisk":
+                    target = "Mountain"; targetTile = new Point(31, 20); zhName = "土之方尖碑"; return true;
+                case "Water Obelisk":
+                    target = "Beach"; targetTile = new Point(20, 4); zhName = "水之方尖碑"; return true;
+                case "Desert Obelisk":
+                    target = "Desert"; targetTile = new Point(35, 43); zhName = "沙漠方尖碑"; return true;
+                case "Island Obelisk":
+                    target = "IslandSouth"; targetTile = new Point(11, 11); zhName = "姜岛方尖碑"; return true;
+                default:
+                    target = null; targetTile = Point.Zero; zhName = null; return false;
+            }
+        }
+
+        internal static string ObeliskZhName(string buildingType) =>
+            TryGetObeliskDestination(buildingType, out _, out _, out string zh) ? zh : "方尖碑";
+
+        /// <summary>比较含方尖碑的路线与普通路线：方尖碑能省去巴士/坐船、或严格减少切图跳数、或普通路线走不通时优先用方尖碑。</summary>
+        internal static bool ShouldPreferObeliskRoute(IReadOnlyList<Exit> obeliskRoute, IReadOnlyList<Exit> normalRoute)
+        {
+            if (obeliskRoute == null || obeliskRoute.Count == 0 || !obeliskRoute.Any(e => e.Kind == ExitKind.Obelisk))
+                return false;
+            if (normalRoute == null || normalRoute.Count == 0)
+                return true;
+            if (normalRoute.Any(e => e.Kind == ExitKind.Bus))
+                return true;
+            return obeliskRoute.Count < normalRoute.Count;
+        }
+
+        public static List<Exit> Get(GameLocation loc, bool includeObelisks = false)
         {
             var list = new List<Exit>();
             if (loc?.Map == null)
@@ -152,8 +191,18 @@ namespace BlindWhaleFarmer
             // 威利的后屋（船坞）要收到威利的邀请信才进得去；去姜岛的船要修好才开
             // 下水道入口（Town / SVE 蓝月葡萄园的 EnterSewer）需要生锈的钥匙
             // 下水道去虫穴（BugLand）的出口需要科罗布斯解封（krobusUnseal）
-            list.AddRange(GetTileExits(loc).Where(e =>
-                (e.Kind != ExitKind.Bus || e.Target != "Desert" || BusRepaired)
+            var tileExits = GetTileExits(loc).AsEnumerable();
+            if (loc is StardewValley.Locations.Town)
+            {
+                var jojaState = CurrentJojaBuildingState();
+                bool hasAbandoned = Game1.getLocationFromName("AbandonedJojaMart") != null;
+                tileExits = tileExits
+                    .Select(e => AdjustTownJojaExit(e, jojaState, hasAbandoned))
+                    .Where(e => e != null);
+            }
+            list.AddRange(tileExits.Where(e =>
+                (e.MaleOnly == null || e.MaleOnly == Game1.player.IsMale)
+                && (e.Kind != ExitKind.Bus || e.Target != "Desert" || BusRepaired)
                 && (e.Target != "BoatTunnel" || e.Kind != ExitKind.Door || Game1.player.mailReceived.Contains("willyBackRoomInvitation"))
                 && (e.Kind != ExitKind.Bus || e.Target != "IslandSouth" || BoatRepaired)
                 && (e.Target != "QiNutRoom" || StardewValley.Locations.IslandWest.IsQiWalnutRoomDoorUnlocked(out _))
@@ -163,6 +212,24 @@ namespace BlindWhaleFarmer
 
             foreach (var b in loc.buildings)
             {
+                if (b.isUnderConstruction())
+                    continue;
+                // 农场上的传送方尖碑（无室内，交互即传送，主机和联机农场工人均可直接用）
+                if (includeObelisks && loc is Farm
+                    && TryGetObeliskDestination(b.buildingType.Value, out string obTarget, out Point obTile, out string obZh)
+                    && Game1.getLocationFromName(obTarget) != null)
+                {
+                    list.Add(new Exit
+                    {
+                        Kind = ExitKind.Obelisk,
+                        Tile = new Point(b.tileX.Value, b.tileY.Value + Math.Max(0, b.tilesHigh.Value - 1)),
+                        Target = obTarget,
+                        TargetTile = obTile,
+                        Building = b,
+                        Note = $"（{obZh}）"
+                    });
+                    continue;
+                }
                 string indoors = null;
                 try
                 {
@@ -172,7 +239,7 @@ namespace BlindWhaleFarmer
                 {
                     // 某些建筑没有室内
                 }
-                if (string.IsNullOrEmpty(indoors) || b.isUnderConstruction())
+                if (string.IsNullOrEmpty(indoors))
                     continue;
                 var door = b.humanDoor.Value;
                 if (door.X < 0 || door.Y < 0)
@@ -297,6 +364,112 @@ namespace BlindWhaleFarmer
             return $"去女巫沼泽（{targetName}）的洞口被铁路 Railroad ({p.X},{p.Y}) 的女巫雕像封住了，需要先拿到暗黑护身符（完成社区中心或 Joja 后去铁路触发法师任务，到下水道找科罗布斯开突变虫穴 BugLand 拿暗黑护身符），再带护身符去 Railroad ({p.X},{p.Y}) 用 interact 解除封印";
         }
 
+        /// <summary>目标为铁路或澡堂/温泉（Railroad / BathHouse_*）且未开放或误选异性更衣室时，给出明确原因；可进入返回 null。</summary>
+        internal static string BathHouseBlockedReason(string targetName, bool railroadBlocked, bool isMale)
+        {
+            if (string.IsNullOrWhiteSpace(targetName))
+                return null;
+            bool isRailroad = targetName.Equals("Railroad", StringComparison.OrdinalIgnoreCase);
+            bool isMens = targetName.Equals("BathHouse_MensLocker", StringComparison.OrdinalIgnoreCase);
+            bool isWomens = targetName.Equals("BathHouse_WomensLocker", StringComparison.OrdinalIgnoreCase);
+            bool isBathHouse = isMens || isWomens
+                || targetName.Equals("BathHouse_Entry", StringComparison.OrdinalIgnoreCase)
+                || targetName.Equals("BathHouse_Pool", StringComparison.OrdinalIgnoreCase);
+            if (!isRailroad && !isBathHouse)
+                return null;
+            if (railroadBlocked)
+                return isRailroad
+                    ? "通往铁路（Railroad）的山体滑坡还没清开，需要等到第一年夏季第 3 天地震后才会开放"
+                    : $"去温泉/澡堂（{targetName}）要经过铁路（Railroad），但山体滑坡还没清开，需要等到第一年夏季第 3 天地震后才会开放";
+            if ((isMens && !isMale) || (isWomens && isMale))
+                return "澡堂更衣室按角色性别区分，无法进入异性更衣室。直接 travel_to BathHouse_Pool（或 travel_to 温泉）会自动走对应更衣室";
+            return null;
+        }
+
+        internal enum JojaBuildingState
+        {
+            /// <summary>正常营业。</summary>
+            Open,
+            /// <summary>社区中心完成后倒闭封门（Town.showDestroyedJoja），尚未经历雷雨劈开。</summary>
+            BoardedUp,
+            /// <summary>雷雨劈开大门（Town.crackOpenAbandonedJojaMartDoor），可进入废弃的 Joja 超市。</summary>
+            AbandonedOpen,
+            /// <summary>社区中心路线完成失踪收集包后改建为电影院（Town-Theater）。</summary>
+            MovieTheater
+        }
+
+        /// <summary>对照 Town.MakeMapModifications 判断小镇原 Joja 超市建筑当前所处阶段。</summary>
+        internal static JojaBuildingState GetJojaBuildingState(
+            bool ccCeremonySeen, bool abandonedAccessible, bool hasMovieTheater, bool isJojaTheater)
+        {
+            if (hasMovieTheater && !isJojaTheater)
+                return JojaBuildingState.MovieTheater;
+            if (!ccCeremonySeen)
+                return JojaBuildingState.Open;
+            return abandonedAccessible ? JojaBuildingState.AbandonedOpen : JojaBuildingState.BoardedUp;
+        }
+
+        internal static JojaBuildingState CurrentJojaBuildingState() =>
+            GetJojaBuildingState(
+                ccCeremonySeen: Utility.HasAnyPlayerSeenEvent("191393"),
+                abandonedAccessible: Utility.doesMasterPlayerHaveMailReceivedButNotMailForTomorrow("abandonedJojaMartAccessible"),
+                hasMovieTheater: Utility.doesMasterPlayerHaveMailReceivedButNotMailForTomorrow("ccMovieTheater"),
+                isJojaTheater: Utility.doesMasterPlayerHaveMailReceivedButNotMailForTomorrow("ccMovieTheaterJoja"));
+
+        /// <summary>
+        /// 小镇 Joja 超市倒闭后，门格 (95,50)/(96,50) 的 Buildings 层仍残留原始 Action "LockedDoorWarp 13 29 JojaMart 900 2300"，
+        /// 实际交互由 Town.checkAction 按瓦片号拦截：雷雨劈开（2000-2033）传送至 AbandonedJojaMart（无营业时间限制），
+        /// 未劈开（1913-1946）仅弹倒闭告示。若不改写/过滤该出口，寻路会误把门当作 JojaMart 并在进门落入 AbandonedJojaMart 后反复进出死循环。
+        /// </summary>
+        internal static Exit AdjustTownJojaExit(Exit e, JojaBuildingState state, bool hasAbandonedLocation)
+        {
+            if (e == null || !string.Equals(e.Target, "JojaMart", StringComparison.OrdinalIgnoreCase))
+                return e;
+            return state switch
+            {
+                JojaBuildingState.Open => e,
+                JojaBuildingState.AbandonedOpen => hasAbandonedLocation
+                    ? new Exit
+                    {
+                        Kind = ExitKind.Door,
+                        Tile = e.Tile,
+                        Target = "AbandonedJojaMart",
+                        TargetTile = new Point(9, 13),
+                        Note = "（废弃的 Joja 超市）"
+                    }
+                    : null,
+                _ => null
+            };
+        }
+
+        /// <summary>目标为 JojaMart 或 AbandonedJojaMart 且当前状态不可进入时，返回明确原因与替代目标；可进入返回 null。</summary>
+        internal static string JojaMartBlockedReason(string targetName, JojaBuildingState state)
+        {
+            if (string.Equals(targetName, "JojaMart", StringComparison.OrdinalIgnoreCase))
+            {
+                return state switch
+                {
+                    JojaBuildingState.Open => null,
+                    JojaBuildingState.BoardedUp => "社区中心修好后 Joja 超市已经倒闭且大门封死，无法进入（等以后经历下雨/雷雨夜晚劈开大门后才能进废弃的 Joja 超市 AbandonedJojaMart）",
+                    JojaBuildingState.AbandonedOpen => "社区中心修好后 Joja 超市已经倒闭，现在里面是废弃的 Joja 超市（AbandonedJojaMart，含失踪收集包）。要进去请用 travel_to AbandonedJojaMart",
+                    JojaBuildingState.MovieTheater => "社区中心修好后 Joja 超市已经倒闭并改建成了电影院（MovieTheater），无法再进 JojaMart。要去电影院请用 travel_to MovieTheater",
+                    _ => null
+                };
+            }
+            if (string.Equals(targetName, "AbandonedJojaMart", StringComparison.OrdinalIgnoreCase))
+            {
+                return state switch
+                {
+                    JojaBuildingState.AbandonedOpen => null,
+                    JojaBuildingState.Open => "Joja 超市尚未倒闭（社区中心未完成），废弃的 Joja 超市（AbandonedJojaMart）还未开放",
+                    JojaBuildingState.BoardedUp => "废弃的 Joja 超市大门目前还封着，要等社区中心完成后经历一次下雨/雷雨夜晚劈开大门才能进入",
+                    JojaBuildingState.MovieTheater => "废弃的 Joja 超市已经改建成了电影院（MovieTheater），请用 travel_to MovieTheater",
+                    _ => null
+                };
+            }
+            return null;
+        }
+
         private static List<Exit> GetTileExits(GameLocation loc)
         {
             string key = loc.NameOrUniqueName;
@@ -392,7 +565,15 @@ namespace BlindWhaleFarmer
                         string note = "";
                         if (p[0] == "LockedDoorWarp" && p.Length >= 6)
                             note = $"（营业 {p[4]}-{p[5]}）";
-                        var exit = new Exit { Kind = ExitKind.Door, Tile = new Point(x, y), Target = p[3], TargetTile = new Point(tx, ty), Note = note };
+                        var exit = new Exit
+                        {
+                            Kind = ExitKind.Door,
+                            Tile = new Point(x, y),
+                            Target = p[3],
+                            TargetTile = new Point(tx, ty),
+                            Note = note,
+                            MaleOnly = p[0] == "WarpMensLocker" ? true : p[0] == "WarpWomensLocker" ? false : null
+                        };
                         if (p[0] == "LockedDoorWarp" && p.Length >= 6 && int.TryParse(p[4], out int open) && int.TryParse(p[5], out int close))
                         {
                             exit.OpenTime = open;
@@ -679,10 +860,22 @@ namespace BlindWhaleFarmer
 
         /// <param name="avoid">这次走不通的出口（ExitKey），规划时绕开。</param>
         /// <param name="avoidLocation">路过不了的地图（比如在布置节日的小镇），除非它就是目的地。</param>
-        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null)
+        /// <param name="allowObelisks">是否允许使用农场方尖碑（仅从 Farm / FarmHouse 出发时开启）。</param>
+        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null, bool allowObelisks = false)
         {
             if (from.NameOrUniqueName.Equals(targetName, StringComparison.OrdinalIgnoreCase))
                 return new List<Exit>();
+            if (allowObelisks)
+            {
+                var obRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: true);
+                var normalRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false);
+                return ShouldPreferObeliskRoute(obRoute, normalRoute) ? obRoute : normalRoute;
+            }
+            return PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false);
+        }
+
+        private static List<Exit> PlanRouteCore(GameLocation from, string targetName, ISet<string> avoid, string avoidLocation, bool includeObelisks)
+        {
 
             // 火山的层每层都要现生成地图，别为了找路把整座火山都生成一遍：
             // 只在要去火山里某层时往上找到那层为止，人在火山里时只往下走回入口
@@ -716,7 +909,7 @@ namespace BlindWhaleFarmer
                     continue;
                 // 好感不够进不去的门（比如玛鲁房间的侧门）不走，同一个目标通常还有正门
                 // 去同一个地方有正门也有侧门（比如玛鲁房间的侧门也通科学之家）时先走正门：要好感的门排在后面
-                foreach (var e in Get(loc).Where(e => e.FriendshipOk(loc)).OrderBy(e => e.FriendNpc != null))
+                foreach (var e in Get(loc, includeObelisks).Where(e => e.FriendshipOk(loc)).OrderBy(e => e.FriendNpc != null))
                 {
                     int exitArea = Area(loc, e.Tile);
                     if (area != 0 && exitArea != 0 && exitArea != area)

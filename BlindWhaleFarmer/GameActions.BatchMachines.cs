@@ -12,6 +12,54 @@ namespace BlindWhaleFarmer
     {
         internal static bool IsBatchMachine(string id) => id is "(BC)13" or "(BC)25";
 
+        internal static bool IsFurnaceId(string id) => id is "(BC)13" or "(BC)HeavyFurnace";
+
+        internal static int FurnaceCoalPerRun(StardewValley.GameData.Machines.MachineData data, string qualifiedId)
+        {
+            if (data?.AdditionalConsumedItems is { Count: > 0 } extra)
+            {
+                int sum = extra.Where(a => (ItemRegistry.QualifyItemId(a.ItemId) ?? a.ItemId) == "(O)382").Sum(a => a.RequiredCount);
+                if (sum > 0)
+                    return sum;
+            }
+            return qualifiedId == "(BC)HeavyFurnace" ? 3 : 1;
+        }
+
+        /// <summary>烧矿缺煤提示（单台与批量共用）：优先报箱子里有多少煤并指引 take_items，没煤时提示克林特/矿井/烧炭窑。纯函数便于单测。</summary>
+        internal static string FormatFurnaceCoalHint(int coalInBag, int coalNeeded, int furnaceCount, int coalInChests, string chestWhere = null)
+        {
+            if (coalNeeded <= 0 || coalInBag >= coalNeeded)
+                return null;
+            int shortage = coalNeeded - coalInBag;
+            string head = furnaceCount > 1
+                ? $"批量烧矿煤炭不够：{furnaceCount} 台熔炉共需 {coalNeeded} 个煤炭，背包只有 {coalInBag} 个（还差 {shortage} 个）。"
+                : $"熔炉烧矿缺煤炭：需要 {coalNeeded} 个煤炭，背包只有 {coalInBag} 个。";
+            if (coalInChests > 0)
+            {
+                string whereText = string.IsNullOrWhiteSpace(chestWhere) ? "" : $"（{chestWhere}）";
+                int take = Math.Min(shortage, coalInChests);
+                return head + $"箱子里共有 {coalInChests} 个煤炭{whereText}，先用 take_items items=\"煤炭x{take}\" 取出来再烧";
+            }
+            return head + "箱子里也没有煤炭，可去铁匠铺（Blacksmith，克林特商店）买、下矿井挖（40-79 层灰尘精灵掉率高）或用烧炭窑（10 木材烧 1 煤）获取";
+        }
+
+        private static int CountCoalInChests(out string chestWhere)
+        {
+            int total = 0;
+            var locs = new List<string>();
+            foreach (var (loc, tile, chest) in AllChests())
+            {
+                int n = chest.GetItemsForPlayer().Where(i => i?.QualifiedItemId == "(O)382").Sum(i => i.Stack);
+                if (n <= 0)
+                    continue;
+                total += n;
+                if (locs.Count < 3)
+                    locs.Add($"{loc.NameOrUniqueName}({tile.X},{tile.Y})有{n}个");
+            }
+            chestWhere = locs.Count > 0 ? string.Join("、", locs) : null;
+            return total;
+        }
+
         private static MachineOutputTriggerRule BatchTrigger(FarmMachine machine, Item item)
         {
             if (!CanProbeMachine(machine.Object))
@@ -108,6 +156,26 @@ namespace BlindWhaleFarmer
             }
 
             int Count(string itemId) => Player.Items.Where(i => i?.QualifiedItemId == itemId).Sum(i => i.Stack);
+            // 批量烧矿前先统一核算所需煤炭，不够时提前说明（含箱子库存与获取途径），避免装到一半才失败
+            var furnaceList = candidates.Values.SelectMany(d => d.Values)
+                .Where(m => IsFurnaceId(m.Object.QualifiedItemId)).ToList();
+            if (furnaceList.Count > 0)
+            {
+                int oreReq = BatchTrigger(furnaceList[0], selected)?.RequiredCount ?? 1;
+                int oreBatches = oreReq > 0 ? Count(id) / oreReq : furnaceList.Count;
+                int targetFurnaces = Math.Min(furnaceList.Count, oreBatches);
+                if (targetFurnaces > 0)
+                {
+                    int coalNeeded = furnaceList.Take(targetFurnaces).Sum(m => FurnaceCoalPerRun(m.Data, m.Object.QualifiedItemId));
+                    int coalInBag = Count("(O)382");
+                    if (coalInBag < coalNeeded)
+                    {
+                        int chestCoal = CountCoalInChests(out string where);
+                        yield return ActionResult.Fail(FormatFurnaceCoalHint(coalInBag, coalNeeded, targetFurnaces, chestCoal, where));
+                        yield break;
+                    }
+                }
+            }
             var fuelIds = candidates.Values.SelectMany(machines => machines.Values)
                 .SelectMany(m => m.Data.AdditionalConsumedItems ?? new())
                 .Select(a => ItemRegistry.QualifyItemId(a.ItemId) ?? a.ItemId).Distinct().ToArray();

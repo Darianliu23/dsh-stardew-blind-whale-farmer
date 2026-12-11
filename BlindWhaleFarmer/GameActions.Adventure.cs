@@ -23,7 +23,7 @@ namespace BlindWhaleFarmer
 
         private static string IngredientLabel(string id, int count)
         {
-            string name = int.TryParse(id, out int n) && n < 0 ? "任意" + SObject.GetCategoryDisplayName(n) : Util.ObjectName(id);
+            string name = RecipeIngredientName(id, (CraftingRecipe)null);
             return $"{name}x{count}";
         }
 

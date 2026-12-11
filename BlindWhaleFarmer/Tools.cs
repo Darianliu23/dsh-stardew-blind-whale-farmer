@@ -69,7 +69,7 @@ namespace BlindWhaleFarmer
                 j => () => a.MoveTo(Int(j, "x"), Int(j, "y")),
                 P("x", "integer", "目标 x"), P("y", "integer", "目标 y"));
 
-            Add("travel_to", "自动走到另一个地点（会自动经过多个地图、开门；有马厩、马在附近又路远时会自己骑马，到了下马）。地点用英文内部名，如 Farm、FarmHouse、Town、SeedShop(皮埃尔杂货店)、Blacksmith(铁匠)、ScienceHouse(木匠)、Saloon、Beach、FishShop、Mountain、Forest、BusStop、Mine、JojaMart、ManorHouse(镇长家)、CommunityCenter、Desert(沙漠)、SkullCave(骷髅洞穴)。去沙漠会自动在巴士站买票坐巴士（500g，巴士修好后、帕姆在站台时才行），从沙漠回来也会自动坐巴士。"
+            Add("travel_to", "自动走到另一个地点（会自动经过多个地图、开门；有马厩、马在附近又路远时会自己骑马，到了下马）。地点用英文内部名，如 Farm、FarmHouse、Town、SeedShop(皮埃尔杂货店)、Blacksmith(铁匠)、ScienceHouse(木匠)、Saloon、Beach、FishShop、Mountain、Forest、BusStop、Mine、JojaMart、ManorHouse(镇长家)、CommunityCenter、Railroad、BathHouse_Pool(温泉/澡堂)、Desert(沙漠)、SkullCave(骷髅洞穴)。去沙漠会自动在巴士站买票坐巴士（500g，巴士修好后、帕姆在站台时才行），从沙漠回来也会自动坐巴士。"
                 + "给了 x,y（格子坐标，和 get_state 里“你站在 (x,y)”同一套）就到了地点再走到那一格，一步到位；只给 x,y 不给 location 就在当前地点里走过去（等于 move_to）。location 可填“回家”，联机时按 AiHomeLocation 设置选择房子。", 300,
                 j => () => a.TravelTo(OptStr(j, "location"), OptInt(j, "x"), OptInt(j, "y"), OptBool(j, "detour") == true),
                 P("location", "string", "目标地点内部名（只给 x,y 时可省略=当前地点）", false),
@@ -306,7 +306,7 @@ namespace BlindWhaleFarmer
                 P("x1", "integer", "左上 x（四个坐标要一起给）", false), P("y1", "integer", "左上 y", false),
                 P("x2", "integer", "右下 x", false), P("y2", "integer", "右下 y", false));
 
-            Add("gift_info", "查送礼：传 npc 查这个人的喜好、生日、好感和本周次数；不传 npc 从背包反查今天还能送谁（只列最爱/喜欢，生日置顶，chests=true 可连箱子一起查）。不花时间。", 10,
+            Add("gift_info", "查送礼与心事件：传 npc 查这个人的喜好、生日、好感、本周次数，以及好感已够但还没看过的心事件触发条件；不传 npc 从背包反查今天还能送谁（只列最爱/喜欢，生日置顶，chests=true 可连箱子一起查）。不花时间。", 10,
                 j => () => a.GiftInfo(OptStr(j, "npc"), OptBool(j, "chests") ?? false),
                 P("npc", "string", "村民名（中英文）；省略则从背包反查今天送谁", false),
                 P("chests", "boolean", "不传 npc 时是否把箱子里的物品也算进去，默认 false", false));

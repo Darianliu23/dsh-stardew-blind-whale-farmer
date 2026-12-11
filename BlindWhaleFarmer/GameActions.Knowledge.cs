@@ -421,6 +421,8 @@ namespace BlindWhaleFarmer
                 lines.Add($"好感 {f.Points / 250} 心（{f.Points} 点），本周已送 {f.GiftsThisWeek}/2，今天{(f.GiftsToday > 0 ? "已经送过" : "还没送")}");
                 if (capNote != null)
                     lines.Add("注意：" + capNote);
+                if (HeartEvents.DescribeForNpc(npc, f) is string heartNote)
+                    lines.Add(heartNote);
             }
             else
                 lines.Add("还没认识（先和他聊一次天）");

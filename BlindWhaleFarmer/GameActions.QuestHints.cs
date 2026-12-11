@@ -183,8 +183,7 @@ namespace BlindWhaleFarmer
             var ingredients = recipe.Value.Split('/')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var needed = new List<string>();
             for (int i = 0; i + 1 < ingredients.Length; i += 2)
-                needed.Add(ingredients[i].StartsWith('-') ? $"{ingredients[i + 1]} 个类别 {ingredients[i]} 的材料"
-                    : $"{ingredients[i + 1]} 个{Util.ObjectName(ingredients[i])}");
+                needed.Add($"{ingredients[i + 1]} 个{RecipeIngredientName(ingredients[i], (CraftingRecipe)null)}");
             string unlock = known.ContainsKey(recipe.Key) ? "" : RecipeUnlock(recipe.Key, recipe.Value, cooking) + "，再 ";
             string kitchen = cooking ? "在升级过的农舍厨房用 " : "";
             return $"{unlock}{kitchen}{(cooking ? "cook" : "craft")} recipe=\"{recipe.Key}\""

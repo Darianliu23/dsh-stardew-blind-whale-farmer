@@ -483,6 +483,7 @@ namespace BlindWhaleFarmer
             }
 
             bool busy = false, hasOrdinaryMachine = false;
+            int missingFurnaceCoal = 0;
             bool Accepts(FarmMachine entry)
             {
                 hasOrdinaryMachine |= CanProbeMachine(entry.Object)
@@ -491,6 +492,16 @@ namespace BlindWhaleFarmer
                 if (TryProbeMachine(entry, item, out bool matches))
                     return true;
                 busy |= matches && entry.State != MachineState.Idle;
+                if (entry.State == MachineState.Idle && IsFurnaceId(entry.Object.QualifiedItemId)
+                    && MachineDataUtility.TryGetMachineOutputRule(entry.Object, entry.Data, MachineOutputTrigger.ItemPlacedInMachine,
+                        item, Player, entry.Location, out var fRule, out _, out _, out _)
+                    && HasOrdinaryOutput(fRule)
+                    && !MachineDataUtility.HasAdditionalRequirements(Player.Items, entry.Data.AdditionalConsumedItems, out _))
+                {
+                    int need = FurnaceCoalPerRun(entry.Data, entry.Object.QualifiedItemId);
+                    if (missingFurnaceCoal == 0 || need < missingFurnaceCoal)
+                        missingFurnaceCoal = need;
+                }
                 return false;
             }
 
@@ -534,6 +545,16 @@ namespace BlindWhaleFarmer
                 }
             }
 
+            if (closest == null && missingFurnaceCoal > 0)
+            {
+                int coalInBag = Player.Items.Where(i => i?.QualifiedItemId == "(O)382").Sum(i => i.Stack);
+                if (coalInBag < missingFurnaceCoal)
+                {
+                    int chestCoal = CountCoalInChests(out string where);
+                    why = FormatFurnaceCoalHint(coalInBag, missingFurnaceCoal, 1, chestCoal, where);
+                    return null;
+                }
+            }
             why = closest != null ? null
                 : foundIdle ? "有空闲机器能接收，但找不到通往它所在地点的路线"
                 : busy ? "能接收这种原料的机器都在加工或等收产物"

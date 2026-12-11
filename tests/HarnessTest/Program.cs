@@ -67,6 +67,9 @@ partial class Program
         TestVolcanoTravel(asm);
         TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);
+        TestDestroyedJojaTravel(asm, tActions);
+        TestHeartEventsAndBathHouse(asm);
+        TestTeaObeliskCoal(asm, tActions);
         TestDarkTalismanQuestLine(asm, tActions);
         TestSlayerRewardCollected(tActions);
         TestMountRingBuff(asm, tActions);
@@ -618,5 +621,284 @@ partial class Program
             "未解锁的法师塔门保留走 Forest.checkAction");
         Check(!Call("LockedDoorWarp 13 29 JojaMart 900 2300", false, true),
             "废墟 Joja 门保留走 Town.checkAction");
+    }
+
+    static void TestDestroyedJojaTravel(Assembly asm, Type tActions)
+    {
+        const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        var tExits = asm.GetType("BlindWhaleFarmer.Exits");
+        var tExit = asm.GetType("BlindWhaleFarmer.Exit");
+        var tState = tExits.GetNestedType("JojaBuildingState", Any);
+        var mState = tExits.GetMethod("GetJojaBuildingState", Any);
+        var mAdjust = tExits.GetMethod("AdjustTownJojaExit", Any);
+        var mReason = tExits.GetMethod("JojaMartBlockedReason", Any);
+        var mExpected = tActions.GetMethod("IsExpectedWarpDestination", Any);
+
+        object sOpen = Enum.Parse(tState, "Open");
+        object sBoarded = Enum.Parse(tState, "BoardedUp");
+        object sAbandoned = Enum.Parse(tState, "AbandonedOpen");
+        object sTheater = Enum.Parse(tState, "MovieTheater");
+
+        Check(mState.Invoke(null, new object[] { false, false, false, false }).Equals(sOpen),
+            "社区中心未完成时 JojaBuildingState 为 Open");
+        Check(mState.Invoke(null, new object[] { true, false, false, false }).Equals(sBoarded),
+            "社区中心完成且未雷雨劈门时 JojaBuildingState 为 BoardedUp");
+        Check(mState.Invoke(null, new object[] { true, true, false, false }).Equals(sAbandoned),
+            "雷雨劈门后 JojaBuildingState 为 AbandonedOpen");
+        Check(mState.Invoke(null, new object[] { true, true, true, false }).Equals(sTheater),
+            "社区中心路线建成电影院后 JojaBuildingState 为 MovieTheater");
+        Check(mState.Invoke(null, new object[] { false, false, true, true }).Equals(sOpen),
+            "Joja 路线电影院建在社区中心原址，Joja 超市仍为 Open");
+
+        object MakeDoor(string target, int open, int close)
+        {
+            var e = Activator.CreateInstance(tExit);
+            tExit.GetField("Kind").SetValue(e, Enum.Parse(asm.GetType("BlindWhaleFarmer.ExitKind"), "Door"));
+            tExit.GetField("Tile").SetValue(e, new Microsoft.Xna.Framework.Point(95, 50));
+            tExit.GetField("Target").SetValue(e, target);
+            tExit.GetField("OpenTime").SetValue(e, open);
+            tExit.GetField("CloseTime").SetValue(e, close);
+            return e;
+        }
+
+        var jojaDoor = MakeDoor("JojaMart", 900, 2300);
+        var seedDoor = MakeDoor("SeedShop", 900, 2100);
+
+        var openRes = mAdjust.Invoke(null, new[] { jojaDoor, sOpen, true });
+        Check(openRes != null && (string)tExit.GetField("Target").GetValue(openRes) == "JojaMart",
+            "Open 状态保留 Town→JojaMart 出口");
+
+        Check(mAdjust.Invoke(null, new[] { jojaDoor, sBoarded, true }) == null,
+            "BoardedUp 状态移除失效的 Town→JojaMart 出口");
+        Check(mAdjust.Invoke(null, new[] { jojaDoor, sTheater, true }) == null,
+            "MovieTheater 状态移除失效的 Town→JojaMart 出口");
+        Check(mAdjust.Invoke(null, new[] { seedDoor, sAbandoned, true }) == seedDoor,
+            "非 JojaMart 门不受 AdjustTownJojaExit 影响");
+
+        var abRes = mAdjust.Invoke(null, new[] { jojaDoor, sAbandoned, true });
+        Check(abRes != null
+            && (string)tExit.GetField("Target").GetValue(abRes) == "AbandonedJojaMart"
+            && (int)tExit.GetField("OpenTime").GetValue(abRes) == -1
+            && (int)tExit.GetField("CloseTime").GetValue(abRes) == -1,
+            "AbandonedOpen 状态将 Joja 门改写为无营业时间限制的 AbandonedJojaMart 出口");
+
+        Check(mReason.Invoke(null, new[] { "JojaMart", sOpen }) == null,
+            "Open 时去 JojaMart 不拦截");
+        Check(((string)mReason.Invoke(null, new[] { "JojaMart", sAbandoned }))?.Contains("AbandonedJojaMart") == true,
+            "AbandonedOpen 时去 JojaMart 明确拦截并提示改去 AbandonedJojaMart");
+        Check(((string)mReason.Invoke(null, new[] { "JojaMart", sBoarded }))?.Contains("倒闭") == true,
+            "BoardedUp 时去 JojaMart 明确拦截");
+        Check(((string)mReason.Invoke(null, new[] { "JojaMart", sTheater }))?.Contains("MovieTheater") == true,
+            "MovieTheater 时去 JojaMart 明确提示改去 MovieTheater");
+        Check(mReason.Invoke(null, new[] { "AbandonedJojaMart", sAbandoned }) == null,
+            "AbandonedOpen 时去 AbandonedJojaMart 放行");
+        Check(mReason.Invoke(null, new[] { "AbandonedJojaMart", sBoarded }) != null,
+            "BoardedUp 时去 AbandonedJojaMart 明确拦截");
+
+        Check(!(bool)mExpected.Invoke(null, new object[] { "JojaMart", "JojaMart", "AbandonedJojaMart", false }),
+            "实际落入与出口目标不同的地图时触发防循环保护");
+        Check((bool)mExpected.Invoke(null, new object[] { "AbandonedJojaMart", "AbandonedJojaMart", "AbandonedJojaMart", false }),
+            "正常落入预期目标地图放行");
+        Check((bool)mExpected.Invoke(null, new object[] { "Beach", "Beach", "BeachNightMarket", false }),
+            "夜市期间 Beach 落入 BeachNightMarket 视为符合预期");
+        Check((bool)mExpected.Invoke(null, new object[] { "Desert", "Desert", "DesertFestival", false }),
+            "沙漠节期间 Desert 落入 DesertFestival 视为符合预期");
+        Check((bool)mExpected.Invoke(null, new object[] { "Town", "Town", "Temp", true }),
+            "节日期间落入 Temp 临时图视为符合预期");
+    }
+
+    static void TestHeartEventsAndBathHouse(Assembly asm)
+    {
+        const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+
+        // ── 1. 心事件解析与筛选 ──
+        var tHeart = asm.GetType("BlindWhaleFarmer.HeartEvents");
+        var tSpec = tHeart.GetNestedType("HeartEventSpec", Any);
+        var tCtx = tHeart.GetNestedType("PlayerEventContext", Any);
+        var mParse = tHeart.GetMethod("ParseEventKey", Any);
+        var mFormat = tHeart.GetMethod("FormatNpcHeartEvents", Any);
+        var mIsGroup = tHeart.GetMethod("IsGroupTenHeartEvent", Any);
+
+        object Parse(string loc, string key) => mParse.Invoke(null, new object[] { loc, key });
+
+        var evPenny10 = Parse("BathHouse_Pool", "38/f Penny 2500/t 1900 2400/n pennySpa");
+        var evPenny8 = Parse("Forest", "181928/f Penny 2000/t 900 1600/w sunny/d Wed");
+        var evPenny14 = Parse("FarmHouse", "4325434/f Penny 3500/O Penny/t 600 2600");
+        var evNonHeart = Parse("Town", "100162/t 600 1800/w sunny");
+        var evGroupBoys = Parse("Saloon", "195099/f Shane 2500/f Sebastian 2500/f Sam 2500/f Harvey 2500/f Alex 2500/f Elliott 2500/e 911526/e 528052/e 9581348/e 43/e 384882/e 233104/i 446/k 195013");
+
+        Check(evPenny10 != null && evPenny8 != null && evPenny14 != null, "成功解析 8/10/14 心事件键");
+        Check(evNonHeart == null, "不含 f/Friendship 的非心事件返回 null");
+        Check((bool)mIsGroup.Invoke(null, new object[] { "195099" })
+            && (bool)mIsGroup.Invoke(null, new object[] { "195012" })
+            && !(bool)mIsGroup.Invoke(null, new object[] { "38" }),
+            "正确识别群体 10 心事件 ID");
+
+        var listType = typeof(List<>).MakeGenericType(tSpec);
+        object MakeSpecs(params object[] items)
+        {
+            var list = Activator.CreateInstance(listType);
+            var add = listType.GetMethod("Add");
+            foreach (var it in items) add.Invoke(list, new[] { it });
+            return list;
+        }
+        var specs = MakeSpecs(evPenny10, evPenny8, evPenny14, evGroupBoys);
+
+        object MakeCtx(string npc, int pts, bool dating, string spouse, bool male, int year,
+            string[] seen, string[] mail, Dictionary<string, int> all, bool hasFoot)
+            => Activator.CreateInstance(tCtx, new object[]
+            {
+                npc, pts, dating, spouse, male, year,
+                new HashSet<string>(seen ?? Array.Empty<string>(), StringComparer.Ordinal),
+                new HashSet<string>(mail ?? Array.Empty<string>(), StringComparer.Ordinal),
+                all ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                hasFoot
+            });
+
+        // 10 心未看过：按心数降序列出 10 心与 8 心，不含未婚时的 14 心配偶事件
+        var ctxUnseen = MakeCtx("Penny", 2500, true, null, true, 1,
+            Array.Empty<string>(), Array.Empty<string>(),
+            new Dictionary<string, int> { ["Penny"] = 2500 }, false);
+        string outUnseen = (string)mFormat.Invoke(null, new object[] { specs, ctxUnseen, 5 });
+        Check(outUnseen != null
+            && outUnseen.Contains("10心：BathHouse_Pool（19:00-24:00，需先收信）")
+            && outUnseen.Contains("8心：Forest（9:00-16:00，晴天，非周三）")
+            && !outUnseen.Contains("14心"),
+            "未看心事件正确列出地点/时间/天气/收信条件且排除未婚 14 心：" + outUnseen);
+
+        // 10 心与 8 心均已看过：明确告知 10 心事件已看过
+        var ctxSeen = MakeCtx("Penny", 2500, true, null, true, 1,
+            new[] { "38", "181928" }, new[] { "pennySpa" },
+            new Dictionary<string, int> { ["Penny"] = 2500 }, false);
+        string outSeen = (string)mFormat.Invoke(null, new object[] { specs, ctxSeen, 5 });
+        Check(outSeen != null && outSeen.Contains("10 心事件已看过"),
+            "个人 10 心事件已看过时给出已看过提示：" + outSeen);
+
+        // 女生群体 10 心：6 人均 10 心且看完 6 个个人 10 心，未带兔子的脚 -> 明确提醒带兔子的脚
+        var allGirls = new Dictionary<string, int>
+        {
+            ["Haley"] = 2500, ["Emily"] = 2500, ["Penny"] = 2500,
+            ["Abigail"] = 2500, ["Leah"] = 2500, ["Maru"] = 2500
+        };
+        var allGirlsPersonal = new[] { "38", "2123343", "10", "901756", "54", "15", "181928" };
+        var ctxGroupNoFoot = MakeCtx("Penny", 2500, true, null, true, 2, allGirlsPersonal, new[] { "pennySpa" }, allGirls, false);
+        string outGroupNoFoot = (string)mFormat.Invoke(null, new object[] { specs, ctxGroupNoFoot, 5 });
+        Check(outGroupNoFoot != null && outGroupNoFoot.Contains("HaleyHouse") && outGroupNoFoot.Contains("兔子的脚") && outGroupNoFoot.Contains("冷战"),
+            "群体 10 心满足条件且未带兔子的脚时提醒带兔子的脚：" + outGroupNoFoot);
+
+        var ctxGroupWithFoot = MakeCtx("Penny", 2500, true, null, true, 2, allGirlsPersonal, new[] { "pennySpa" }, allGirls, true);
+        string outGroupWithFoot = (string)mFormat.Invoke(null, new object[] { specs, ctxGroupWithFoot, 5 });
+        Check(outGroupWithFoot != null && outGroupWithFoot.Contains("背包已有兔子的脚") && outGroupWithFoot.Contains("和平结局"),
+            "群体 10 心已带兔子的脚时提示将走和平结局：" + outGroupWithFoot);
+
+        var ctxGroupMarried = MakeCtx("Penny", 2500, true, "Penny", true, 2, allGirlsPersonal, new[] { "pennySpa" }, allGirls, false);
+        string outGroupMarried = (string)mFormat.Invoke(null, new object[] { specs, ctxGroupMarried, 5 });
+        Check(outGroupMarried == null || !outGroupMarried.Contains("群体 10 心"),
+            "已婚后不再提示群体 10 心事件");
+
+        // ── 2. 澡堂/温泉开放条件与更衣室性别限制 ──
+        var tExits = asm.GetType("BlindWhaleFarmer.Exits");
+        var tExit = asm.GetType("BlindWhaleFarmer.Exit");
+        var mBathReason = tExits.GetMethod("BathHouseBlockedReason", Any);
+        var mParseDoor = tExits.GetMethod("ParseDoorAction", Any);
+
+        string BathReason(string target, bool rrBlocked, bool isMale)
+            => (string)mBathReason.Invoke(null, new object[] { target, rrBlocked, isMale });
+
+        Check(BathReason("BathHouse_Pool", true, true)?.Contains("夏季第 3 天") == true,
+            "铁路山体滑坡未开时去 BathHouse_Pool 明确提示第一年夏 3 地震后开放");
+        Check(BathReason("BathHouse_Entry", true, false)?.Contains("Railroad") == true,
+            "铁路未开时去 BathHouse_Entry 明确拦截");
+        Check(BathReason("BathHouse_Pool", false, true) == null && BathReason("BathHouse_Pool", false, false) == null,
+            "铁路开放后男女均可去 BathHouse_Pool");
+        Check(BathReason("BathHouse_MensLocker", false, false)?.Contains("性别") == true
+            && BathReason("BathHouse_WomensLocker", false, true)?.Contains("性别") == true,
+            "明确拦截进入异性更衣室");
+        Check(BathReason("BathHouse_MensLocker", false, true) == null
+            && BathReason("BathHouse_WomensLocker", false, false) == null,
+            "同性别更衣室放行");
+
+        Func<string, bool> alwaysExists = _ => true;
+        var mensDoor = mParseDoor.Invoke(null, new object[] { "WarpMensLocker 3 5 BathHouse_MensLocker", 5, 4, alwaysExists });
+        var womensDoor = mParseDoor.Invoke(null, new object[] { "WarpWomensLocker 3 5 BathHouse_WomensLocker", 12, 4, alwaysExists });
+        var entryDoor = mParseDoor.Invoke(null, new object[] { "Warp 5 10 BathHouse_Entry", 10, 56, alwaysExists });
+        Check((bool?)tExit.GetField("MaleOnly").GetValue(mensDoor) == true
+            && (bool?)tExit.GetField("MaleOnly").GetValue(womensDoor) == false
+            && (bool?)tExit.GetField("MaleOnly").GetValue(entryDoor) == null,
+            "ParseDoorAction 正确标记 WarpMensLocker / WarpWomensLocker 的性别限制");
+    }
+
+    static void TestTeaObeliskCoal(Assembly asm, Type tActions)
+    {
+        const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+
+        // ── 1. 茶苗等负数类别配方材料显示 ──
+        var mIng = tActions.GetMethod("RecipeIngredientName", Any, null, new[] { typeof(string), typeof(Func<string, string>) }, null);
+        Check(mIng != null, "GameActions.RecipeIngredientName 存在");
+        string Ing(string id) => (string)mIng.Invoke(null, new object[] { id, null });
+        Check(Ing("-777").Contains("野生种子") && !Ing("-777").Contains("错误物品"),
+            "茶苗的 -777 材料解析为任意野生种子，不再显示错误物品：" + Ing("-777"));
+        Check(Ing("-4") == "任意鱼" && Ing("-5") == "任意蛋" && Ing("-6") == "任意奶",
+            "烹饪通用类别 -4/-5/-6 正确显示");
+
+        // ── 2. 方尖碑落点与路线优选 ──
+        var tExits = asm.GetType("BlindWhaleFarmer.Exits");
+        var tExit = asm.GetType("BlindWhaleFarmer.Exit");
+        var tKind = asm.GetType("BlindWhaleFarmer.ExitKind");
+        var mObDest = tExits.GetMethod("TryGetObeliskDestination", Any);
+        var mPrefer = tExits.GetMethod("ShouldPreferObeliskRoute", Any);
+
+        foreach (var (btype, wantLoc, wx, wy) in new[]
+        {
+            ("Earth Obelisk", "Mountain", 31, 20),
+            ("Water Obelisk", "Beach", 20, 4),
+            ("Desert Obelisk", "Desert", 35, 43),
+            ("Island Obelisk", "IslandSouth", 11, 11)
+        })
+        {
+            var args = new object[] { btype, null, default(Microsoft.Xna.Framework.Point), null };
+            bool ok = (bool)mObDest.Invoke(null, args);
+            var pt = (Microsoft.Xna.Framework.Point)args[2];
+            Check(ok && (string)args[1] == wantLoc && pt.X == wx && pt.Y == wy,
+                $"{btype} 落点与原版 Building.TryPerformObeliskWarp 一致：{wantLoc} ({wx},{wy})");
+        }
+
+        var listType = typeof(List<>).MakeGenericType(tExit);
+        object MakeRoute(params string[] kinds)
+        {
+            var list = Activator.CreateInstance(listType);
+            var add = listType.GetMethod("Add");
+            foreach (var k in kinds)
+            {
+                var e = Activator.CreateInstance(tExit);
+                tExit.GetField("Kind").SetValue(e, Enum.Parse(tKind, k));
+                add.Invoke(list, new[] { e });
+            }
+            return list;
+        }
+        Check((bool)mPrefer.Invoke(null, new[] { MakeRoute("Obelisk"), MakeRoute("Warp", "Warp") }),
+            "方尖碑路线跳数更少（1 vs 2）时优先用方尖碑");
+        Check((bool)mPrefer.Invoke(null, new[] { MakeRoute("Obelisk"), MakeRoute("Warp", "Bus") }),
+            "普通路线需坐巴士/坐船时优先用方尖碑");
+        Check((bool)mPrefer.Invoke(null, new[] { MakeRoute("Obelisk"), null }),
+            "普通路线不通时优先用方尖碑");
+        Check(!(bool)mPrefer.Invoke(null, new[] { MakeRoute("Obelisk", "Warp"), MakeRoute("Warp", "Warp") }),
+            "跳数相同且不涉及巴士/坐船时不绕路用方尖碑");
+
+        // ── 3. 熔炉缺煤提示与批量预检 ──
+        var mCoal = tActions.GetMethod("FormatFurnaceCoalHint", Any);
+        string Coal(int bag, int need, int cnt, int chest, string where = null)
+            => (string)mCoal.Invoke(null, new object[] { bag, need, cnt, chest, where });
+
+        Check(Coal(5, 3, 3, 0) == null, "背包煤炭足够时不拦截");
+        string c1 = Coal(0, 1, 1, 12, "Farm(69,15)有12个");
+        Check(c1 != null && c1.Contains("12 个煤炭") && c1.Contains("take_items"),
+            "单台缺煤且箱子有煤时提示箱子数量和 take_items：" + c1);
+        string c2 = Coal(0, 1, 1, 0);
+        Check(c2 != null && c2.Contains("克林特") && c2.Contains("矿井") && c2.Contains("烧炭窑"),
+            "单台缺煤且箱子无煤时提示获取途径：" + c2);
+        string c3 = Coal(1, 3, 3, 5, "Farm(69,15)有5个");
+        Check(c3 != null && c3.Contains("3 台熔炉共需 3 个煤炭") && c3.Contains("还差 2 个") && c3.Contains("煤炭x2"),
+            "批量烧矿煤不够时提前算清差额并指引取煤：" + c3);
     }
 }

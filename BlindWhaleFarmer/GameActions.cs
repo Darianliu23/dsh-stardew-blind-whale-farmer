@@ -1157,6 +1157,23 @@ namespace BlindWhaleFarmer
                 name = "WitchSwamp";
             else if (compact is "女巫小屋" or "女巫的小屋")
                 name = "WitchHut";
+            else if (compact is "废弃的Joja超市" or "废弃Joja超市" or "废弃Joja" or "废墟Joja" or "废弃的乔家超市" or "倒闭的Joja超市"
+                || compact.Equals("AbandonedJoja", StringComparison.OrdinalIgnoreCase))
+                name = "AbandonedJojaMart";
+            else if (compact is "澡堂" or "温泉" or "水疗" or "水疗中心" or "温泉池" or "泡温泉" or "澡堂池"
+                || compact.Equals("Spa", StringComparison.OrdinalIgnoreCase)
+                || compact.Equals("BathHouse", StringComparison.OrdinalIgnoreCase)
+                || compact.Equals("BathHousePool", StringComparison.OrdinalIgnoreCase))
+                name = "BathHouse_Pool";
+            else if (compact is "澡堂入口" or "温泉入口" or "澡堂大厅" or "水疗入口"
+                || compact.Equals("BathHouseEntry", StringComparison.OrdinalIgnoreCase))
+                name = "BathHouse_Entry";
+            else if (compact is "男更衣室" or "男澡堂" || compact.Equals("MensLocker", StringComparison.OrdinalIgnoreCase))
+                name = "BathHouse_MensLocker";
+            else if (compact is "女更衣室" or "女澡堂" || compact.Equals("WomensLocker", StringComparison.OrdinalIgnoreCase))
+                name = "BathHouse_WomensLocker";
+            else if (compact is "铁路" or "火车站")
+                name = "Railroad";
             var loc = Game1.getLocationFromName(name);
             if (loc != null)
                 return loc;
@@ -1415,12 +1432,27 @@ namespace BlindWhaleFarmer
                 o.Fail($"地窖（{targetName}）尚未开通，需要先在罗宾处把房子升到 3 级（第三次升级，100000g）后才能进入。");
                 yield break;
             }
+            if (Exits.JojaMartBlockedReason(targetName, Exits.CurrentJojaBuildingState()) is string jojaReason)
+            {
+                o.Fail(jojaReason);
+                yield break;
+            }
+            if (Exits.BathHouseBlockedReason(
+                    targetName,
+                    Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mtBath && Pathfinder.IsMountainRailroadBlocked(mtBath),
+                    Player.IsMale) is string bathReason)
+            {
+                o.Fail(bathReason);
+                yield break;
+            }
             doorWaitNote = null;
             string packNote = LeaveFarmPackNote(target);
             // 地图上被石头、树挡住的出口：这次不走了，换一条路线（比如农场南门堵了就经过小镇去森林）
             var blockedExits = new HashSet<string>();
             var triedVolcanoSwitches = new HashSet<string>();
             string blockedWhy = null;
+            string usedObelisk = null;
+            bool startFromFarm = Loc is Farm or FarmHouse;
             for (int hop = 0; hop < 32; hop++)
             {
                 // 节日开始后地图换成了临时地图，名字是 Temp 而不是节日所在的 Town/Forest/Beach。这时不能再按名字找路：
@@ -1448,7 +1480,9 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                     var t = Player.TilePoint;
-                    o.Succeed($"已到达 {targetName}，位置 ({t.X},{t.Y})" + (blockedWhy != null ? "（近路被挡住了，绕路来的）" : "") + doorWaitNote
+                    o.Succeed($"已到达 {targetName}，位置 ({t.X},{t.Y})"
+                        + (usedObelisk != null ? $"（用了{usedObelisk}）" : "")
+                        + (blockedWhy != null ? "（近路被挡住了，绕路来的）" : "") + doorWaitNote
                         + (WormNote(Loc) is { } worms ? "。" + worms : "") + packNote
                         + (Loc.Name == "FarmCave" && FarmCaveHint() == null ? "。注意：现在山洞里没东西可收（水果没掉、蘑菇还没长好），别在这儿耗时间，直接回去干别的；以后状态里出现山洞提示再来" : ""));
                     yield break;
@@ -1488,8 +1522,9 @@ namespace BlindWhaleFarmer
                     o.Fail($"今天是{fest}，{fest.Location} 正在布置节日，{Util.TimeString(fest.Start)} 以前进不去。先做别的，到点再去（参加节日用 festival enter）");
                     yield break;
                 }
-                var route = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest);
-                if ((route == null || route.Count == 0) && avoidFest != null && Exits.PlanRoute(Loc, routeTarget, blockedExits) is { Count: > 0 })
+                bool useObelisks = startFromFarm && (Loc is Farm or FarmHouse);
+                var route = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks);
+                if ((route == null || route.Count == 0) && avoidFest != null && Exits.PlanRoute(Loc, routeTarget, blockedExits, allowObelisks: useObelisks) is { Count: > 0 })
                 {
                     o.Fail(festSetup
                         ? $"今天是{fest}，{fest.Location} 正在布置节日，{Util.TimeString(fest.Start)} 以前进不去，去 {targetName} 又只能经过那里。先做不经过 {fest.Location} 的事，{Util.TimeString(fest.Start)} 以后再去"
@@ -1559,6 +1594,8 @@ namespace BlindWhaleFarmer
                 // 这个出口是唯一的路（比如森林去秘密森林）：被新长出来的石头、树枝、杂草挡住时没法绕，就边走边清
                 bool onlyRoute = Exits.PlanRoute(Loc, routeTarget,
                     new HashSet<string>(blockedExits) { Exits.ExitKey(exitFrom, route[0]) }, avoidFest) is not { Count: > 0 };
+                if (route[0].Kind == ExitKind.Obelisk)
+                    usedObelisk = Exits.ObeliskZhName(route[0].Building?.buildingType.Value);
                 foreach (var s in TakeExit(route[0], o, onlyRoute))
                     yield return s;
                 // 火山里被矮人机关门挡住（比如从火山口的捷径下来，第 0 层的门要踩旁边的开关才开）：踩亮走得到的开关，再走一次
@@ -1605,8 +1642,32 @@ namespace BlindWhaleFarmer
                 }
                 if (!o.Ok)
                     yield break;
+                if (Loc != null && !IsExpectedWarpDestination(route[0].Target, targetName, Loc.NameOrUniqueName, Game1.CurrentEvent is { isFestival: true }))
+                {
+                    o.Fail($"从 {exitFrom} 走去 {route[0].Target} 的出口 ({route[0].Tile.X},{route[0].Tile.Y}) 实际进入了 {Loc.NameOrUniqueName}（并非目标 {targetName}），已停在原地避免反复进出");
+                    yield break;
+                }
             }
             o.Fail("路线太长，没有走到。可以先 travel_to 到中间地点再继续，或用 get_state 看当前位置");
+        }
+
+        /// <summary>
+        /// 判定走完一个出口后落到的实际地图是否符合预期（含沙滩/夜市、沙漠/沙漠节、节日临时图以及已直达最终目标）。
+        /// 防止出口实际传送目的地与地图 Action 声明不一致时（如倒闭 Joja 门落入 AbandonedJojaMart），TravelCore 反复进出死循环。
+        /// </summary>
+        internal static bool IsExpectedWarpDestination(string exitTarget, string finalTarget, string actualLocation, bool isFestivalNow)
+        {
+            if (isFestivalNow || string.IsNullOrEmpty(actualLocation))
+                return true;
+            if (string.Equals(exitTarget, actualLocation, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(finalTarget, actualLocation, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (IsBeach(exitTarget) && IsBeach(actualLocation))
+                return true;
+            if (string.Equals(exitTarget, "Desert", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(actualLocation, "DesertFestival", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
         }
 
         /// <summary>
@@ -1915,6 +1976,19 @@ namespace BlindWhaleFarmer
                     Loc.MinecartWarp(e.Minecart);
                     break;
                 }
+                case ExitKind.Obelisk:
+                {
+                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                        yield return s;
+                    if (!o.Ok)
+                        yield break;
+                    foreach (var s in Dismount())
+                        yield return s;
+                    Face(e.Tile);
+                    if (e.Building == null || !e.Building.doAction(new Vector2(e.Tile.X, e.Tile.Y), Player))
+                        Loc.checkAction(new xLocation(e.Tile.X, e.Tile.Y), Game1.viewport, Player);
+                    break;
+                }
             }
             // 巴士要等人走上车、开出画面才换地图，比走门慢得多
             int waitTicks = Exits.IsBoat(e) ? 4800 : e.Kind == ExitKind.Bus ? 2400 : 600;
@@ -1937,7 +2011,7 @@ namespace BlindWhaleFarmer
             for (int i = 0; i < waitTicks; i++)
             {
                 yield return null;
-                if (Game1.currentLocation != from && !Game1.isWarping && !Game1.fadeToBlack && Game1.locationRequest == null)
+                if (Game1.currentLocation != from && !Game1.isWarping && !Game1.fadeToBlack && Game1.locationRequest == null && Game1.displayFarmer)
                 {
                     foreach (var s in WaitTicks(10))
                         yield return s;
@@ -2002,7 +2076,7 @@ namespace BlindWhaleFarmer
                 && forest.getTileIndexAt(tile, "Buildings", "outdoors") == 901
                 && !Forest.isWizardHouseUnlocked();
             bool isDestroyedJojaDoor = loc is Town town
-                && town.getTileIndexAt(tile, "Buildings", "Town") is 2000 or 2001 or 2032 or 2033;
+                && town.getTileIndexAt(tile, "Buildings", "Town") is 1913 or 1914 or 1945 or 1946 or 2000 or 2001 or 2032 or 2033;
             if (ShouldUsePerformActionForDoor(action, isLockedWizardTower, isDestroyedJojaDoor))
                 loc.performAction(action, Player, tile);
             else
@@ -2552,7 +2626,11 @@ namespace BlindWhaleFarmer
             StardewValley.Objects.Furniture furnitureTarget = npc == null && autoMachine == null
                 ? Loc.furniture.FirstOrDefault(f => f.furniture_type.Value != 12 && f.GetBoundingBox().Contains(target.X * 64, target.Y * 64))
                 : null;
-            if ((mapSeatTarget != null || (furnitureTarget != null && furnitureTarget.GetSeatCapacity() > 0)) && Player.isRidingHorse())
+            StardewValley.Buildings.Building obeliskTarget = npc == null && autoMachine == null
+                ? Loc.buildings.FirstOrDefault(b => !b.isUnderConstruction()
+                    && b.occupiesTile(v) && Exits.TryGetObeliskDestination(b.buildingType.Value, out _, out _, out _))
+                : null;
+            if ((mapSeatTarget != null || obeliskTarget != null || (furnitureTarget != null && furnitureTarget.GetSeatCapacity() > 0)) && Player.isRidingHorse())
             {
                 foreach (var s in Dismount())
                     yield return s;
@@ -2603,6 +2681,15 @@ namespace BlindWhaleFarmer
 
             foreach (var s in WaitTicks(npc is StardewValley.Characters.Raccoon ? 35 : 25))
                 yield return s;
+
+            // 方尖碑交互会先播 1000ms 延迟淡出动画（Building.PerformObeliskWarp）再真正切图，等切图完成再汇报落点
+            if (obeliskTarget != null || !Game1.displayFarmer || Game1.isWarping || Game1.locationRequest != null)
+            {
+                for (int t = 0; t < 240 && (Game1.currentLocation == fromLoc || Game1.isWarping || Game1.fadeToBlack || Game1.globalFade || Game1.locationRequest != null || !Game1.displayFarmer); t++)
+                    yield return null;
+                foreach (var s in WaitTicks(10))
+                    yield return s;
+            }
 
             if (npc == null && Game1.currentLocation == fromLoc && fromLoc is StardewValley.Locations.IslandWestCave1 cave)
             {
@@ -2680,8 +2767,20 @@ namespace BlindWhaleFarmer
                 string reason = said.Count > 0 ? "游戏提示：" + string.Join("；", said)
                     : machine.heldObject.Value != null ? $"{machine.DisplayName}里已经在做{machine.heldObject.Value.DisplayName}了"
                     : $"{handBefore?.DisplayName ?? "这样东西"}不能放进{machine.DisplayName}，或者数量不够";
-                yield return ActionResult.Fail($"{handBefore?.DisplayName} 没有放进 ({target.X},{target.Y}) 的{machine.DisplayName}：{reason}"
-                    + (machine.QualifiedItemId == "(BC)13" ? "。熔炉要 5 个矿石（石英 1 个）+ 背包里 1 个煤炭" : ""));
+                string furnaceExtra = "";
+                if (IsFurnaceId(machine.QualifiedItemId))
+                {
+                    int coalNeed = FurnaceCoalPerRun(machine.GetMachineData(), machine.QualifiedItemId);
+                    int coalHave = Player.Items.Where(i => i?.QualifiedItemId == "(O)382").Sum(i => i.Stack);
+                    if (coalHave < coalNeed)
+                    {
+                        int chestCoal = CountCoalInChests(out string where);
+                        furnaceExtra = "。" + FormatFurnaceCoalHint(coalHave, coalNeed, 1, chestCoal, where);
+                    }
+                    else
+                        furnaceExtra = "。熔炉要 5 个矿石（石英 1 个）+ 背包里 1 个煤炭";
+                }
+                yield return ActionResult.Fail($"{handBefore?.DisplayName} 没有放进 ({target.X},{target.Y}) 的{machine.DisplayName}：{reason}{furnaceExtra}");
                 yield break;
             }
 
@@ -2691,7 +2790,12 @@ namespace BlindWhaleFarmer
             else if (Game1.activeClickableMenu != null && Game1.activeClickableMenu != before)
                 yield return ActionResult.Success("交互后打开了界面：\n" + observer.DescribeMenu());
             else if (Game1.currentLocation != fromLoc)
-                yield return ActionResult.Success($"进入了 {Game1.currentLocation.NameOrUniqueName}");
+            {
+                var pt = Player.TilePoint;
+                yield return ActionResult.Success(obeliskTarget != null
+                    ? $"已通过{Exits.ObeliskZhName(obeliskTarget.buildingType.Value)}传送到 {Game1.currentLocation.NameOrUniqueName}，位置 ({pt.X},{pt.Y})"
+                    : $"已到达 {Game1.currentLocation.NameOrUniqueName}，位置 ({pt.X},{pt.Y})");
+            }
             else if (!sittingBeforeAction && Player.IsSitting())
             {
                 string seatName = mapSeatTarget != null ? Observer.MapSeatLabel(mapSeatTarget.seatType.Value) : (furnitureTarget?.DisplayName ?? "座位");
@@ -6337,7 +6441,7 @@ namespace BlindWhaleFarmer
             string craftNote = null;
             if (info.Price > 0 && KnownRecipeFor(salable) is { } recipe)
             {
-                string need = string.Join("、", recipe.recipeList.Select(kv => $"{Util.ObjectName(kv.Key)} x{kv.Value}"));
+                string need = string.Join("、", recipe.recipeList.Select(kv => $"{RecipeIngredientName(kv.Key, recipe)} x{kv.Value}"));
                 if (!force && recipe.doesFarmerHaveIngredientsInInventory())
                 {
                     yield return ActionResult.Fail($"先别买：你会做 {recipe.DisplayName}，背包里的材料够做（每个要 {need}），"
@@ -6491,6 +6595,52 @@ namespace BlindWhaleFarmer
 
         private static string QualityName(int quality) => quality switch { 1 => "银星", 2 or 3 => "金星", 4 => "铱星", _ => "普通" };
 
+        /// <summary>
+        /// 解析配方材料 ID 的显示名：兼容负数的通用类别材料（如茶苗的 -777 任意野生种子、烹饪的 -4 鱼 / -5 蛋 / -6 奶等），
+        /// 避免直接传给 ItemRegistry.GetDataOrErrorItem("(O)-777") 显示成“错误物品”。
+        /// </summary>
+        internal static string RecipeIngredientName(string rawId, Func<string, string> fallbackLookup = null)
+        {
+            if (string.IsNullOrWhiteSpace(rawId))
+                return "?";
+            string id = rawId.Trim();
+            if (id == "-777")
+                return "任意野生种子（春/夏/秋/冬季种子）";
+            if (int.TryParse(id, out int cat) && cat < 0)
+            {
+                return cat switch
+                {
+                    -4 => "任意鱼",
+                    -5 => "任意蛋",
+                    -6 => "任意奶",
+                    -75 => "任意蔬菜",
+                    -79 => "任意水果",
+                    -2 => "任意宝石",
+                    _ => fallbackLookup?.Invoke(id) is { Length: > 0 } fb && fb != "???" ? fb : $"类别 {id} 材料"
+                };
+            }
+            return fallbackLookup != null ? fallbackLookup(id) : Util.ObjectName(id);
+        }
+
+        private static string RecipeIngredientName(string rawId, CraftingRecipe recipe) =>
+            RecipeIngredientName(rawId, id =>
+            {
+                if (id.StartsWith('-'))
+                {
+                    string n = recipe?.getNameFromIndex(id);
+                    if (!string.IsNullOrWhiteSpace(n) && n != "???")
+                        return n;
+                    if (int.TryParse(id, out int c))
+                    {
+                        string cn = SObject.GetCategoryDisplayName(c);
+                        if (!string.IsNullOrWhiteSpace(cn))
+                            return "任意" + cn;
+                    }
+                    return null;
+                }
+                return Util.ObjectName(id);
+            });
+
         public IEnumerable<object> Craft(string recipeSpec, int count)
         {
             string key = Player.craftingRecipes.Keys.FirstOrDefault(k => k.Equals(recipeSpec, StringComparison.OrdinalIgnoreCase))
@@ -6550,11 +6700,12 @@ namespace BlindWhaleFarmer
             else
             {
                 // 说清楚缺什么、缺多少（以前只说“材料不够或背包满了”，看着像是【留着】的标记在拦）
+                // 用原版 Player.getItemCount(kv.Key) 计数，兼容 -777（任意野生种子）等负数类别材料
                 var lacks = recipe.recipeList
-                    .Select(kv => (name: Util.ObjectName(kv.Key), need: kv.Value, have: Player.Items.CountId(ItemRegistry.QualifyItemId(kv.Key)) ))
+                    .Select(kv => (name: RecipeIngredientName(kv.Key, recipe), need: kv.Value, have: Player.getItemCount(kv.Key)))
                     .Where(t => t.have < t.need)
                     .Select(t => $"{t.name} 还差 {t.need - t.have}（要 {t.need}，有 {t.have}）").ToList();
-                string need = string.Join("、", recipe.recipeList.Select(kv => $"{Util.ObjectName(kv.Key)} x{kv.Value}"));
+                string need = string.Join("、", recipe.recipeList.Select(kv => $"{RecipeIngredientName(kv.Key, recipe)} x{kv.Value}"));
                 yield return ActionResult.Fail(lacks.Count > 0
                     ? $"材料不够，{recipe.DisplayName} 需要：{need}；{string.Join("、", lacks)}。标了【留着】的材料制作时照样能用，不是它拦的"
                     : $"背包满了，{recipe.DisplayName} 做出来放不下（材料够）：先空出一格");
