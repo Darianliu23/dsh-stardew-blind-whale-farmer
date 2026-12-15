@@ -546,7 +546,7 @@ partial class Program
         var gaSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
         var tidySrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Tidy.cs"));
         Check(tActions.GetMethod("SeedWontRipen", Any) != null, "SeedWontRipen 存在：plant_seeds 和 buy 共用同一个“种不熟”判断");
-        Check(gaSrc.Contains("SeedWontRipen(seedItem, Game1.getFarm()") && gaSrc.Contains("SeedWontRipen(seed, loc"), "buy 和 plant_seeds 都调 SeedWontRipen");
+        Check(gaSrc.Contains("SeedWontRipen(seedItem, buyFarm") && gaSrc.Contains("SeedWontRipen(seed, loc"), "buy 和 plant_seeds 都调 SeedWontRipen");
         var buySrc = gaSrc.Substring(gaSrc.IndexOf("public IEnumerable<object> Buy(string spec"));
         Check(buySrc.IndexOf("SeedWontRipen") < buySrc.IndexOf("Player.Money") || !buySrc.Substring(0, 4000).Contains("Player.Money -="), "buy 在花钱之前先判断种不熟");
         Check(gaSrc.Contains("for (int x = 0; x < w; x++)") && gaSrc.Contains("CanRefillWateringCanOnTile(x, y)") && !gaSrc.Contains("me.X - 50; x <= me.X + 50"), "灌水搜整张地图，不再只搜身边 50 格");
@@ -943,6 +943,107 @@ partial class Program
                 Check(afterFirst.Contains($"({p.X},{p.Y})"), $"砍掉第一个后仍能看到其余大树桩 ({p.X},{p.Y})：" + Shorten(afterFirst));
         }
 
+        // 秘密森林老大师卡诺利雕像：无 Action 属性（按 Buildings 层 untitled tile sheet 1140/1141 判定），全图扫描列出 + 状态/全局提示
+        {
+            var woods = new StardewValley.Locations.Woods();
+            var wMap = new Map("Woods");
+            foreach (var layerName in new[] { "Back", "Buildings", "Front" })
+                wMap.AddLayer(new Layer(layerName, wMap, new xTile.Dimensions.Size(60, 32), new xTile.Dimensions.Size(64, 64)));
+            var untitled = new TileSheet("untitled tile sheet", wMap, "Maps\\spring_outdoorsTileSheet", new xTile.Dimensions.Size(25, 80), new xTile.Dimensions.Size(16, 16));
+            wMap.AddTileSheet(untitled);
+            var wBack = wMap.GetLayer("Back");
+            for (int x = 0; x < 60; x++)
+                for (int y = 0; y < 32; y++)
+                    wBack.Tiles[x, y] = new StaticTile(wBack, untitled, BlendMode.Alpha, 0);
+            var wBld = wMap.GetLayer("Buildings");
+            wBld.Tiles[8, 7] = new StaticTile(wBld, untitled, BlendMode.Alpha, 1140);
+            wBld.Tiles[9, 7] = new StaticTile(wBld, untitled, BlendMode.Alpha, 1141);
+            woods.Map = wMap;
+            woods.name.Value = "Woods";
+            woods.isOutdoors.Value = true;
+
+            var mIsStatue = tObserver.GetMethod("IsWoodsStatueTile", Any);
+            var mFindTile = tObserver.GetMethod("FindWoodsStatueTile", Any);
+            var mFindTiles = tObserver.GetMethod("FindWoodsStatueTiles", Any);
+            Check((bool)mIsStatue.Invoke(null, new object[] { woods, 8, 7 }), "秘密森林 (8,7) 1140 号图块识别为老大师卡诺利雕像");
+            Check((bool)mIsStatue.Invoke(null, new object[] { woods, 9, 7 }), "秘密森林 (9,7) 1141 号图块识别为老大师卡诺利雕像");
+            Check(!(bool)mIsStatue.Invoke(null, new object[] { woods, 8, 6 }), "秘密森林 (8,6) 非雕像交互格");
+            Check((Point?)mFindTile.Invoke(null, new object[] { woods }) == new Point(8, 7), "FindWoodsStatueTile 返回雕像首格 (8,7)");
+            var foundTiles = (List<Point>)mFindTiles.Invoke(null, new object[] { woods });
+            Check(foundTiles.Count == 2 && foundTiles.Contains(new Point(8, 7)) && foundTiles.Contains(new Point(9, 7)),
+                "FindWoodsStatueTiles 返回 (8,7) 与 (9,7)");
+
+            var obsW = Activator.CreateInstance(tObserver, new object[] { Activator.CreateInstance(tConfig2), null, null });
+            var appendNearbyW = tObserver.GetMethod("AppendNearby", Any);
+            var sbW = new System.Text.StringBuilder();
+            appendNearbyW.Invoke(obsW, new object[] { sbW, woods, new Point(58, 15) });
+            string woodsNearby = sbW.ToString();
+            Check(woodsNearby.Contains("老大师卡诺利雕像") && woodsNearby.Contains("(8,7)") && woodsNearby.Contains("(9,7)"),
+                "站在秘密森林入口 (58,15) 时附近物体仍列出老大师卡诺利雕像 (8,7)/(9,7)：" + Shorten(woodsNearby));
+
+            var mFmtStatus = tObserver.GetMethod("FormatWoodsStatueStatus", Any);
+            string FmtStatus(Point? tile, bool unlocked, bool found, bool hasBerry, int free) =>
+                (string)mFmtStatus.Invoke(null, new object[] { tile, unlocked, found, hasBerry, free });
+            Check(FmtStatus(null, false, false, true, 5) == null, "无雕像坐标时状态返回 null");
+            Check(FmtStatus(new Point(8, 7), false, false, false, 5).Contains("(8,7)") && FmtStatus(new Point(8, 7), false, false, false, 5).Contains("宝石甜莓"),
+                "未解锁且没带宝石甜莓时提示坐标与宝石甜莓");
+            Check(FmtStatus(new Point(8, 7), false, false, true, 5).Contains("item=\"宝石甜莓\""),
+                "未解锁且背包有宝石甜莓时提示直接 interact 献上");
+            Check(FmtStatus(new Point(8, 7), true, false, false, 3).Contains("领取星之果实"),
+                "已解锁且有空位时提示再次 interact 领星之果实");
+            Check(FmtStatus(new Point(8, 7), true, false, false, 0).Contains("空位"),
+                "已解锁但背包满时提示先腾空位");
+            Check(FmtStatus(new Point(8, 7), true, true, false, 3).Contains("已领取星之果实"),
+                "已领过时标明已领取");
+
+            var mFmtHint = tObserver.GetMethod("FormatWoodsStatueHint", Any);
+            string FmtHint(bool hasBerry, bool unlocked, bool found, Point? tile) =>
+                (string)mFmtHint.Invoke(null, new object[] { hasBerry, unlocked, found, tile });
+            Check(FmtHint(false, false, false, new Point(8, 7)) == null, "无宝石甜莓且未解锁时不弹全局提示");
+            Check(FmtHint(true, false, false, new Point(8, 7)).Contains("Woods (8,7)"), "背包有宝石甜莓时全局提示去 Woods (8,7)");
+            Check(FmtHint(false, true, false, new Point(8, 7)).Contains("领取星之果实"), "雕像已解锁未领时全局提示去领星之果实");
+            Check(FmtHint(true, true, true, new Point(8, 7)) == null, "已领过星之果实不再弹全局提示");
+        }
+
+        // 秘密纸条/日记残页藏宝挖掘点（#16/#17/#18 诡异玩偶、#1010 鸵鸟蛋等）：读图线索与全局/本地挖掘坐标提示
+        {
+            var mClue = tObserver.GetMethod("DescribeSecretNoteClue", Any);
+            var mDigGlobal = tObserver.GetMethod("FormatSecretNoteDigHints", Any);
+            var mDigLocal = tObserver.GetMethod("FormatLocalSecretNoteDigHints", Any);
+
+            string Clue(int id) => (string)mClue.Invoke(null, new object[] { id });
+            Check(Clue(17).Contains("Town (98,5)") && Clue(17).Contains("诡异玩偶（绿）"), "秘密纸条 #17 解析出 Town (98,5) 绿诡异玩偶");
+            Check(Clue(18).Contains("Desert (40,55)") && Clue(18).Contains("诡异玩偶（黄）"), "秘密纸条 #18 解析出 Desert (40,55) 黄诡异玩偶");
+            Check(Clue(1010).Contains("IslandNorth (27,28)") && Clue(1010).Contains("鸵鸟蛋"), "日记残页 #10 解析出 IslandNorth (27,28) 鸵鸟蛋");
+            Check(Clue(16).Contains("Railroad (12,38)"), "秘密纸条 #16 解析出 Railroad (12,38)");
+            Check(Clue(1004).Contains("IslandWest (18,42)") && Clue(1006).Contains("IslandWest (104,74)"), "日记残页 #4/#6 解析出 IslandWest 坐标");
+            Check(Clue(1002).Contains("IslandSecret (82,83)"), "日记残页 #2 解析出 IslandSecret (82,83)");
+            Check(Clue(1) == null, "普通文字纸条 #1 不额外拼接藏宝图说明");
+
+            string GlobalDig(int[] seen, params string[] done) =>
+                (string)mDigGlobal.Invoke(null, new object[] { seen, (Func<string, bool>)(m => done.Contains(m)) });
+            string LocalDig(string locName, int[] seen, params string[] done) =>
+                (string)mDigLocal.Invoke(null, new object[] { locName, seen, (Func<string, bool>)(m => done.Contains(m)) });
+
+            Check(GlobalDig(Array.Empty<int>()) == null, "未读任何藏宝纸条时不提示");
+            string allThree = GlobalDig(new[] { 17, 18, 1010 });
+            Check(allThree.Contains("Town (98,5)") && allThree.Contains("Desert (40,55)") && allThree.Contains("IslandNorth (27,28)"),
+                "读过 #17/#18/#1010 后全局提示包含全部三处挖掘坐标：" + Shorten(allThree));
+            string oneLeft = GlobalDig(new[] { 17, 18, 1010 }, "SecretNote17_done", "Island_N_BuriedTreasure");
+            Check(!oneLeft.Contains("(98,5)") && !oneLeft.Contains("(27,28)") && oneLeft.Contains("Desert (40,55)"),
+                "已挖的纸条不再提示，未挖的继续提示：" + Shorten(oneLeft));
+            Check(GlobalDig(new[] { 17, 18, 1010 }, "SecretNote17_done", "SecretNote18_done", "Island_N_BuriedTreasure") == null,
+                "全部挖完后不再提示");
+
+            string localTown = LocalDig("Town", new[] { 17, 18, 1010 });
+            Check(localTown.Contains("(98,5)") && localTown.Contains("use_tool tool=hoe x=98 y=5") && !localTown.Contains("(40,55)"),
+                "在 Town 时本地只提示 Town 的 (98,5) 挖掘命令：" + Shorten(localTown));
+            string localIslandN = LocalDig("IslandNorth", new[] { 17, 18, 1010 });
+            Check(localIslandN.Contains("(27,28)") && localIslandN.Contains("鸵鸟蛋"),
+                "在 IslandNorth 时本地提示 (27,28) 鸵鸟蛋：" + Shorten(localIslandN));
+            Check(LocalDig("Farm", new[] { 17, 18, 1010 }) == null, "在无藏宝点的地图不显示本地藏宝提示");
+        }
+
         // 下矿出发前背包检查与自动整理：地点判定、空位/可存物品/箱子空位阈值与接任务提醒
         var shouldTidyLoc = tActions.GetMethod("ShouldAutoTidyBeforeMineLocation", Any);
         bool TryTidyLoc(string locName, bool mineShaft = false, bool volcanoLoc = false, bool desertLoc = false, bool island = false, bool skull = false, bool volcano = false) =>
@@ -976,6 +1077,76 @@ partial class Program
         Check(HintFor(4, true).Contains("tidy_backpack"), "接下矿任务且背包空位≤6时提醒先整理背包");
         Check(HintFor(7, true) == "", "接下矿任务且背包空位>6时不啰嗦");
         Check(HintFor(2, false) == "", "非下矿任务不触发下矿背包提醒");
+
+        // 夏晓反馈 + 打怪 + 亲吻 + 吊桥寻路：纯逻辑单测
+        {
+            // Item 2: section=动物 & 动物详情行
+            var tServer = asm.GetType("BlindWhaleFarmer.McpServer");
+            var mSecFilter = tServer.GetMethod("BuildSectionFilter", Any);
+            var fAni = (Func<string, bool>)mSecFilter.Invoke(null, new object[] { "动物" });
+            var fAniEn = (Func<string, bool>)mSecFilter.Invoke(null, new object[] { "animals" });
+            Check(fAni("## 动物") && fAniEn("## 动物") && !fAni("## 人物"), "section=动物/animals 匹配独立动物段而不混入人物段");
+            var mAniLine = tObserver.GetMethod("FormatAnimalDetailLine", Any);
+            string aniLine = (string)mAniLine.Invoke(null, new object[] { "小白", "White Chicken", "舍内：鸡舍(50,15)", new Point(5, 6), false, 200, 500, true, false, null, false });
+            Check(aniLine.Contains("小白") && aniLine.Contains("舍内：鸡舍(50,15)") && aniLine.Contains("今天没摸") && aniLine.Contains("心情200/255"),
+                "动物详情行包含位置、摸过、心情与好感：" + aniLine);
+
+            // Item 3: HUD 动作空窗占位
+            var tHud = asm.GetType("BlindWhaleFarmer.Hud");
+            var mActLine = tHud.GetMethod("FormatActionLine", Any);
+            Check((string)mActLine.Invoke(null, new object[] { "浇水", "砍树", false }) == "浇水", "HUD 执行动作时直接显示当前动作");
+            string idleAct = (string)mActLine.Invoke(null, new object[] { "", "interact", true });
+            Check(idleAct.Contains("interact") && idleAct.Contains("思考中"), "HUD 动作间隙保留上次动作名并显示思考中：" + idleAct);
+
+            // Item 4 & 5: explore_mine 矿种筛选、优先矿点、monsters 目标与楼层提示
+            var mParseGoal = tActions.GetMethod("ParseMineGoal", Any);
+            var mParseNodes = tActions.GetMethod("ParseMineNodeFilter", Any);
+            var mPrefer = tActions.GetMethod("PreferMineNodesFirst", Any);
+            var mMismatch = tActions.GetMethod("FormatMonsterFloorMismatch", Any);
+            var mMatchMon = tActions.GetMethod("MatchesSlayQuestMonster", Any);
+            Check(mParseGoal.Invoke(null, new object[] { "monsters" })?.ToString() == "Monsters", "ParseMineGoal 识别 monsters");
+            var argsNodes = new object[] { "铁,金", null };
+            var filterObj = mParseNodes.Invoke(null, argsNodes);
+            Check(filterObj != null && argsNodes[1] == null, "ParseMineNodeFilter 识别 铁,金");
+            var badNodes = new object[] { "铁,火星矿", null };
+            Check(mParseNodes.Invoke(null, badNodes) == null && (string)badNodes[1] == "火星矿", "ParseMineNodeFilter 拒绝未知矿种");
+            var tGoal = asm.GetType("BlindWhaleFarmer.GameActions+MineGoal");
+            Check((bool)mPrefer.Invoke(null, new object[] { Enum.Parse(tGoal, "Ore"), false })
+                && !(bool)mPrefer.Invoke(null, new object[] { Enum.Parse(tGoal, "Balanced"), false })
+                && (bool)mPrefer.Invoke(null, new object[] { Enum.Parse(tGoal, "Balanced"), true }),
+                "goal=ore 或指定 nodes 时启用矿点优先");
+            Check(((string)mMismatch.Invoke(null, new object[] { "Skeleton", 15 })).Contains("71~79"), "骷髅在 15 层提示去 71~79 层");
+            Check(mMismatch.Invoke(null, new object[] { "Skeleton", 75 }) == null, "骷髅在 75 层不误报");
+            Check((bool)mMatchMon.Invoke(null, new object[] { "Sludge", "Red Sludge" }), "Sludge 匹配 Red Sludge");
+
+            // Item 6: clear_area 剩余大树桩提示
+            var mStumps = tActions.GetMethod("FormatRemainingStumpsNote", Any);
+            Check(((string)mStumps.Invoke(null, new object[] { 2, 0, false })).Contains("需要铜斧"), "普通斧头剩大树桩提示需要铜斧");
+            Check(((string)mStumps.Invoke(null, new object[] { 1, 1, true })).Contains("体力不够"), "铜斧体力不够剩大树桩提示体力不够");
+            Check(mStumps.Invoke(null, new object[] { 0, 1, false }) == null, "无剩余大树桩不提示");
+
+            // Item 7: tidy_backpack chest 参数解析
+            var mChest = tActions.GetMethod("TryParseChestTarget", Any);
+            var cArgs1 = new object[] { "Farm:69,15", null, default(Point), null };
+            Check((bool)mChest.Invoke(null, cArgs1) && (string)cArgs1[1] == "Farm" && (Point)cArgs1[2] == new Point(69, 15), "TryParseChestTarget 解析 Farm:69,15");
+            var cArgs2 = new object[] { "69,15", null, default(Point), null };
+            Check((bool)mChest.Invoke(null, cArgs2) && cArgs2[1] == null && (Point)cArgs2[2] == new Point(69, 15), "TryParseChestTarget 解析 69,15");
+            var cArgsBad = new object[] { "abc", null, default(Point), null };
+            Check(!(bool)mChest.Invoke(null, cArgsBad) && cArgsBad[3] != null, "TryParseChestTarget 拒绝非法格式");
+
+            // Item 8: 亲吻配偶条件
+            var mKiss = tActions.GetMethod("CanKissSpouse", Any);
+            Check((bool)mKiss.Invoke(null, new object[] { true, 10, true, false, 1200, 0 }), "满10心/睡床/未亲/22点前/无剩对话允许亲吻");
+            Check(!(bool)mKiss.Invoke(null, new object[] { true, 10, true, true, 1200, 0 }), "今天已亲过不再触发");
+            Check(!(bool)mKiss.Invoke(null, new object[] { true, 10, true, false, 2200, 0 }), "22:00 后不再触发亲吻");
+
+            // Item 9: 姜岛吊桥通行判定
+            var tPath = asm.GetType("BlindWhaleFarmer.Pathfinder");
+            var mBridge = tPath.GetMethod("IsOnSuspensionBridge", Any);
+            var bridgeRect = new Rectangle(10 * 64, 5 * 64, 4 * 64, 2 * 64);
+            Check((bool)mBridge.Invoke(null, new object[] { new Rectangle(11 * 64 + 8, 5 * 64, 48, 32), new[] { bridgeRect } }), "吊桥范围内判定为可通行");
+            Check(!(bool)mBridge.Invoke(null, new object[] { new Rectangle(11 * 64 + 8, 8 * 64, 48, 32), new[] { bridgeRect } }), "吊桥范围外不误判可通行");
+        }
     }
 
     static System.IO.DirectoryInfo repo2()

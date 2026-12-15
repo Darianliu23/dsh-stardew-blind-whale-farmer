@@ -695,6 +695,11 @@ namespace BlindWhaleFarmer
         /// <summary>把背包里的东西存进箱子（工具和武器只存点了全名的，比如“训练用鱼竿”）。和箱子界面里点背包物品一样：chest.addItem，全放进去才从背包移除。</summary>
         public IEnumerable<object> StoreItems(string items, int? x, int? y)
         {
+            if (Blocked(out string why))
+            {
+                yield return ActionResult.Fail(why);
+                yield break;
+            }
             // 没指定箱子：同样的东西存到已经放着它的箱子里，不是一律塞进最近的那个
             if (!x.HasValue || !y.HasValue)
             {
@@ -708,12 +713,23 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(error);
                 yield break;
             }
+            var startLoc = Loc;
             var o = new Outcome();
             foreach (var s in GoAdjacent(tile, o))
                 yield return s;
             if (!o.Ok)
             {
                 yield return ActionResult.Fail(o.Message);
+                yield break;
+            }
+            if (Blocked(out string whyAfter))
+            {
+                yield return ActionResult.Fail(whyAfter);
+                yield break;
+            }
+            if (Loc != startLoc || !IsChestStillPresent(Loc, tile, chest))
+            {
+                yield return ActionResult.Fail($"到场后地图变化或 ({tile.X},{tile.Y}) 的箱子已不可用，请先 get_state 确认状态");
                 yield break;
             }
             var (toStore, maxCounts) = PlanStoreItems(items);
@@ -760,8 +776,16 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var stored = new List<string>();
-            foreach (var s in StoreIntoChests(toStore, stored, maxCounts: maxCounts))
+            var abort = new Outcome();
+            foreach (var s in StoreIntoChests(toStore, stored, maxCounts: maxCounts, abort: abort))
                 yield return s;
+            if (!abort.Ok)
+            {
+                yield return stored.Count > 0
+                    ? ActionResult.Fail($"已存入 {string.Join("；", stored)}，但中途被迫停止：{abort.Message}")
+                    : ActionResult.Fail(abort.Message);
+                yield break;
+            }
             var remaining = toStore.Where(i => Player.Items.Contains(i) && maxCounts.GetValueOrDefault(i) > 0).ToList();
             var left = remaining.Select(Util.ItemDisplayName).Distinct().ToList();
             string rest = left.Count > 0 ? $"；{string.Join("、", left)} 还在背包里：" + ChestRoomNote(Loc, remaining) : "";
@@ -773,6 +797,11 @@ namespace BlindWhaleFarmer
         /// <summary>从箱子取东西回背包。和箱子界面里点箱子物品一样：先确认背包装得下再从箱子移除。</summary>
         public IEnumerable<object> TakeItems(string items, int? x, int? y, int? count = null)
         {
+            if (Blocked(out string why))
+            {
+                yield return ActionResult.Fail(why);
+                yield break;
+            }
             // 别的工具（buy、sell、ship_items）数量都叫 count，这里也认：只取一样东西时换成“干草x3”的写法
             if (count.HasValue)
             {

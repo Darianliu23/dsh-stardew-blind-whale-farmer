@@ -69,6 +69,10 @@ namespace BlindWhaleFarmer
 
             // 星之果实
             int museumTotal = Knowledge.MuseumCollection()?.Count ?? 95;
+            string woodsStatueWhere = Game1.getLocationFromName("Woods") is StardewValley.Locations.Woods pw
+                && Observer.FindWoodsStatueTile(pw) is Microsoft.Xna.Framework.Point wsp
+                ? $"秘密森林 Woods ({wsp.X},{wsp.Y}) 的老大师卡诺利雕像前拿着宝石甜莓 interact（眼睛变红后再 interact 领星之果实）"
+                : "秘密森林（Woods）的老大师卡诺利雕像前拿着宝石甜莓 interact（眼睛变红后再 interact 领星之果实）";
             var drops = new (string mail, string where)[]
             {
                 ("CF_Fair", "秋 16 日展览会用 2000 星星币换"),
@@ -77,7 +81,7 @@ namespace BlindWhaleFarmer
                 ("CF_Sewer", "下水道科罗布斯那里 20000 金买（open_shop）"),
                 ("museumComplete", $"博物馆捐齐 {museumTotal} 件"),
                 ("CF_Spouse", "配偶或室友好感很高时送"),
-                ("CF_Statue", "秘密森林的雕像前拿着宝石甜莓 interact"),
+                ("CF_Statue", woodsStatueWhere),
             };
             bool allDrops = Utility.foundAllStardrops(who);
             var missDrops = drops.Where(s => !(who.hasOrWillReceiveMail(s.mail) || (s.mail == "CF_Mines" && who.chestConsumedMineLevels.GetValueOrDefault(100, false)))).Select(s => s.where).ToList();

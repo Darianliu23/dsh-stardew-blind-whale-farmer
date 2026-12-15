@@ -42,6 +42,42 @@ static class FestivalAndSaveTests
             && (string)mCurName.Invoke(null, new object[] { 4 }) == "齐钻",
             "ShopCurrencyName 正确映射货币名称");
 
+        // ── 1b. 冰雪节冰钓选点纯函数 ──
+        var mIceScore = tActions.GetMethod("IsIceFishingScoringTile", Any);
+        bool IceScore(int x, int y) => (bool)mIceScore.Invoke(null, new object[] { new Microsoft.Xna.Framework.Point(x, y) });
+        check(IceScore(71, 31) && IceScore(78, 42), "冰钓计分区域包含 (71,31) 与边界内 (78,42)");
+        check(!IceScore(79, 31) && !IceScore(71, 43), "冰钓计分区域排除 X>=79 或 Y>=43（对照 Event.caughtFish）");
+
+        var mIcePick = tActions.GetMethod("PickIceFishingCast", Any);
+        (int dir, int distance)? IcePick(int x, int y, int facing, Func<int, int, bool> fishable, Func<int, int> maxDist)
+            => ((int, int)?)mIcePick.Invoke(null, new object[] { new Microsoft.Xna.Framework.Point(x, y), facing, fishable, maxDist });
+
+        // 距离 1 格的水面不可作为落点（FishingRod 最小抛竿 128px=2 格），只应选 k>=2
+        var onlyDist1 = IcePick(70, 30, 2, (x, y) => x == 70 && y == 31, _ => 4);
+        check(onlyDist1 == null, "冰钓不选 k=1 的水面（避免抛竿最小 2 格飞过头落冰面）");
+
+        // 面前 k=1 是水但 k=2 是冰，右边 k=2 是水：跳过面前改选右边 k=2
+        var skipDist1PickRight = IcePick(70, 30, 2, (x, y) => (x == 70 && y == 31) || (x == 72 && y == 30), _ => 4);
+        check(skipDist1PickRight is { dir: 1, distance: 2 }, "面前仅 k=1 有水时跳过，改选其他方向 k=2 的可抛点");
+
+        // 面前 k=2 有水时优先面朝方向
+        var preferFacing = IcePick(70, 30, 0, (x, y) => (x == 70 && y == 28) || (x == 72 && y == 30), _ => 4);
+        check(preferFacing is { dir: 0, distance: 2 }, "面朝方向有 k>=2 可抛点时优先保持当前朝向");
+
+        // 超过 maxCastDistance 的不选
+        var tooFar = IcePick(70, 30, 2, (x, y) => x == 70 && y == 35, _ => 3);
+        check(tooFar == null, "超出 maxCastDistance 的冰洞不选");
+
+        // ── 1c. 节日主活动进行中不再重复要求调用 festival start ──
+        var tObserver = modAsm.GetType("BlindWhaleFarmer.Observer");
+        var mFestRunning = tObserver.GetMethod("FormatFestivalMenuLineWithRunning", Any);
+        string runningLine = (string)mFestRunning.Invoke(null, new object[] { true, true, null, null, true });
+        string notRunningLine = (string)mFestRunning.Invoke(null, new object[] { true, true, null, null, false });
+        check(runningLine.Contains("正在自动参与") && runningLine.Contains("不要重复调用 festival start"),
+            "festival start 正在执行时，状态提示说明正在自动参与且不要重复调用：" + runningLine);
+        check(notRunningLine.Contains("马上用 festival start 加入"),
+            "festival start 未在执行时，状态仍提示马上用 festival start 加入：" + notRunningLine);
+
         // ── 2. AI 存档识别与选择 ──
         object MakeEntry(string slot, DateTime played) => Activator.CreateInstance(tSaveEntry, new object[] { slot, played });
         var listType = typeof(List<>).MakeGenericType(tSaveEntry);
@@ -99,5 +135,24 @@ static class FestivalAndSaveTests
             && formatted.Contains("旧AI档_333【AI 的存档】")
             && formatted.Contains("玩家存档_111（"),
             "FormatSaveList 正确标注当前存档、AI 最近游玩与 AI 存档：" + formatted);
+
+        // ── 3. 主机找刘易斯开启节日主活动：最多 4 轮对话、15 帧冷却与失败提示 ──
+        var mContLewis = tActions.GetMethod("ShouldContinueLewisTalk", Any);
+        var mLewisFail = tActions.GetMethod("FormatLewisNoAskFailure", Any);
+        int maxRounds = (int)tActions.GetField("MaxLewisTalkRounds", Any).GetValue(null);
+        int cooldown = (int)tActions.GetField("LewisTalkCooldownTicks", Any).GetValue(null);
+        check(maxRounds == 4 && cooldown == 15, $"刘易斯对话上限为 4 轮、冷却 15 帧（实际 {maxRounds}/{cooldown}）");
+
+        bool ContLewis(int r, bool asked = false, bool main = false, bool ctrl = true, bool same = true, bool ready = false) =>
+            (bool)mContLewis.Invoke(null, new object[] { r, asked, main, ctrl, same, ready });
+        check(ContLewis(0) && ContLewis(3) && !ContLewis(4), "刘易斯对话在第 0~3 轮继续，第 4 轮停止");
+        check(!ContLewis(1, asked: true), "已问过是否开始时停止继续对话");
+        check(!ContLewis(1, main: true), "主活动已启动时停止继续对话");
+        check(!ContLewis(1, ready: true), "出现联机准备框时停止继续对话");
+        check(!ContLewis(1, ctrl: false) && !ContLewis(1, same: false), "失去自由控制或切离节日事件时停止继续对话");
+
+        string failMsg = (string)mLewisFail.Invoke(null, new object[] { 2 });
+        check(failMsg.Contains("刘易斯没有问要不要开始") && failMsg.Contains("刘易斯剩余对话 2 条"),
+            "刘易斯对话轮数耗尽失败时包含剩余对话数：" + failMsg);
     }
 }

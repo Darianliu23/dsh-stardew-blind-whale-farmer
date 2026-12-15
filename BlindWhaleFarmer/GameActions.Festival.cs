@@ -19,6 +19,9 @@ namespace BlindWhaleFarmer
         /// </summary>
         private static bool festivalWalk;
 
+        /// <summary>festival 工具协程是否正在运行（供 Observer 区分“主活动已开始但还没加入”与“festival start 正在自动参与中”）。</summary>
+        internal static bool IsFestivalActionRunning => festivalWalk;
+
         /// <summary>走 travel_to 路线时允许进入节日地图（只在 festival enter 时打开）。</summary>
         private static bool travelIntoFestival;
 
@@ -222,6 +225,18 @@ namespace BlindWhaleFarmer
             _ => "货币"
         };
 
+        internal const int MaxLewisTalkRounds = 4;
+        internal const int LewisTalkCooldownTicks = 15;
+
+        /// <summary>主机在节日里找刘易斯开始主活动时，是否继续下一轮对话。纯逻辑，便于单测。</summary>
+        internal static bool ShouldContinueLewisTalk(int round, bool asked, bool mainRunning, bool playerControlSequence, bool sameEvent, bool isReadyCheck) =>
+            round < MaxLewisTalkRounds && !asked && !mainRunning && playerControlSequence && sameEvent && !isReadyCheck;
+
+        /// <summary>找刘易斯多轮对话仍未弹出开始询问时的失败提示，附带刘易斯剩余对话数便于排查。</summary>
+        internal static string FormatLewisNoAskFailure(int remainingDialogueCount) =>
+            $"刘易斯没有问要不要开始（可能还没到时间，或者这个节日没有主活动；刘易斯剩余对话 {remainingDialogueCount} 条）。"
+            + "展览会、万灵节没有要他宣布的主活动，逛完 festival leave；其他节日可以过一会儿再 festival start";
+
         /// <summary>节日上有哪些村民（Event.actors）。</summary>
         private static string FestivalPeople()
         {
@@ -423,22 +438,31 @@ namespace BlindWhaleFarmer
                     yield return ActionResult.Fail("走不到刘易斯旁边：" + o.Message);
                     yield break;
                 }
-                Face(tile);
-                Loc.checkAction(new xLocation(tile.X, tile.Y), Game1.viewport, Player);
-                // “大家准备好了吗？”选“是”，主活动开始
+                // 刘易斯初次对话可能有多条 Dialogue 叠在栈里（!isOnFinalDialogue），只有栈清空或到末页时 Event.cs:12559 才会 setNewDialogue(hostMessageKey)；
+                // 且 DialogueBox 关掉后需等几帧让游戏清理状态再对话下一轮。最多对话 4 轮，每轮间隔约 15 帧。
                 bool asked = false;
-                for (int t = 0; t < 900 && Game1.activeClickableMenu is DialogueBox; t++)
+                for (int talk = 0; ShouldContinueLewisTalk(talk, asked, FestivalMainRunning(ev), ev.playerControlSequence,
+                    Game1.CurrentEvent == ev, Game1.activeClickableMenu is ReadyCheckDialog); talk++)
                 {
-                    if (Game1.activeClickableMenu is DialogueBox { isQuestion: true })
-                        asked = true;
-                    foreach (var s in ClickThroughDialogue(YesChoice, 60))
-                        yield return s;
-                    yield return null;
+                    Face(tile);
+                    Loc.checkAction(new xLocation(tile.X, tile.Y), Game1.viewport, Player);
+                    for (int t = 0; t < 900 && Game1.activeClickableMenu is DialogueBox; t++)
+                    {
+                        foreach (var s in ClickThroughDialogue(db => { asked = true; return YesChoice(db); }, 60))
+                            yield return s;
+                        yield return null;
+                    }
+                    if (ShouldContinueLewisTalk(talk + 1, asked, FestivalMainRunning(ev), ev.playerControlSequence,
+                        Game1.CurrentEvent == ev, Game1.activeClickableMenu is ReadyCheckDialog)
+                        && Game1.activeClickableMenu == null)
+                    {
+                        foreach (var s in WaitTicks(LewisTalkCooldownTicks))
+                            yield return s;
+                    }
                 }
-                if (!asked && ev.playerControlSequence && Game1.CurrentEvent == ev)
+                if (!asked && !FestivalMainRunning(ev) && ev.playerControlSequence && Game1.CurrentEvent == ev && Game1.activeClickableMenu is not ReadyCheckDialog)
                 {
-                    yield return ActionResult.Fail("刘易斯没有问要不要开始（可能还没到时间，或者这个节日没有主活动）。"
-                        + "展览会、万灵节没有要他宣布的主活动，逛完 festival leave；其他节日可以过一会儿再 festival start");
+                    yield return ActionResult.Fail(FormatLewisNoAskFailure(lewis.CurrentDialogue?.Count ?? 0));
                     yield break;
                 }
 
@@ -468,7 +492,8 @@ namespace BlindWhaleFarmer
                 }
             }
 
-            // 主活动：大多是过场动画，自己点掉对话；找彩蛋时去捡彩蛋；冰钓比赛还不会钓，站着等它结束
+            // 主活动：大多是过场动画，自己点掉对话；找彩蛋时去捡彩蛋；冰钓比赛自动找冰洞抛竿
+            MainThread.Progress = "正在参与节日主活动";
             bool eggsDone = false, iceDone = false;
             for (int t = 0; t < 60 * 60 * 4 && Game1.eventUp && Game1.CurrentEvent != null; t++)
             {
@@ -490,6 +515,20 @@ namespace BlindWhaleFarmer
                     iceDone = true;
                     foreach (var s in IceFishing(ev, notes))
                         yield return s;
+                    if (incomingChat.Count > 0 && ev.playerControlSequence && ev.playerControlSequenceID == "iceFishing" && ev.festivalTimer > 0)
+                    {
+                        int secLeft = Math.Max(1, ev.festivalTimer / 1000);
+                        yield return ActionResult.Success((notes.Count > 0 ? string.Join("；", notes) + "。" : "")
+                            + $"冰钓比赛进行中（当前共钓到 {Player.festivalScore} 条，剩余约 {secLeft} 秒），有人说话了，先停下来回话；回完话再用 festival start 接着钓");
+                        yield break;
+                    }
+                }
+                if (incomingChat.Count > 0 && ev.playerControlSequence && ev.playerControlSequenceID == "iceFishing" && ev.festivalTimer > 0 && Game1.activeClickableMenu == null)
+                {
+                    int secLeft = Math.Max(1, ev.festivalTimer / 1000);
+                    yield return ActionResult.Success((notes.Count > 0 ? string.Join("；", notes) + "。" : "")
+                        + $"冰钓比赛进行中（当前共钓到 {Player.festivalScore} 条，剩余约 {secLeft} 秒），有人说话了，先停下来回话；回完话再用 festival start 接着参加");
+                    yield break;
                 }
                 if (Game1.activeClickableMenu is DialogueBox)
                     foreach (var s in ClickThroughDialogue(YesChoice, 120))

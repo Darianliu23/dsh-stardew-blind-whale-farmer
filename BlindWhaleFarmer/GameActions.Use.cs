@@ -172,6 +172,7 @@ namespace BlindWhaleFarmer
             bool xpBook = bookKind is BookKind.SkillBook or BookKind.PurpleBook;
             bool firstRead = bookKind == BookKind.PowerBook && Player.stats.Get(obj.ItemId) == 0;
             int notesBefore = Player.secretNotesSeen.Count;
+            var seenBefore = note ? new HashSet<int>(Player.secretNotesSeen) : null;
 
             Player.CurrentToolIndex = idx;
             if (!obj.performUseAction(Loc))
@@ -198,6 +199,14 @@ namespace BlindWhaleFarmer
                     foreach (var s in WaitTicks(10))
                         yield return s;
                 }
+                int? newNoteId = seenBefore != null
+                    ? Player.secretNotesSeen.Where(id => !seenBefore.Contains(id)).Cast<int?>().FirstOrDefault()
+                    : null;
+                string clue = newNoteId is int nid ? Observer.DescribeSecretNoteClue(nid) : null;
+                if (!string.IsNullOrEmpty(clue))
+                    text = string.IsNullOrWhiteSpace(text) || text.StartsWith("（图片线索纸条")
+                        ? clue
+                        : $"{text}\n{clue}";
                 string got = Player.secretNotesSeen.Count > notesBefore ? "" : "（好像没读到新的）";
                 yield return ActionResult.Success($"读了{name}{got}：\n{text}");
                 yield break;

@@ -51,8 +51,39 @@ partial class Program
             "collect_machines 蘑菇模式按已成熟产物筛选");
         // 满包后的产物留存需要原版拾取及玩家背包流程，交给游戏内实测。
 
-        Check((bool)Call("IsBatchMachine", "(BC)13") && (bool)Call("IsBatchMachine", "(BC)25")
-            && !(bool)Call("IsBatchMachine", "(BC)12"), "批量投料仅选熔炉和种子生产器");
+        var mSupports = actions.GetMethod("SupportsItemInputMachine", Any);
+        var validRule = new StardewValley.GameData.Machines.MachineData
+        {
+            OutputRules = new List<StardewValley.GameData.Machines.MachineOutputRule>
+            {
+                new()
+                {
+                    Triggers = new List<StardewValley.GameData.Machines.MachineOutputTriggerRule>
+                    {
+                        new() { Trigger = StardewValley.GameData.Machines.MachineOutputTrigger.ItemPlacedInMachine }
+                    },
+                    OutputItem = new List<StardewValley.GameData.Machines.MachineItemOutput> { new() { ItemId = "(O)306" } }
+                }
+            }
+        };
+        var passiveRule = new StardewValley.GameData.Machines.MachineData
+        {
+            OutputRules = new List<StardewValley.GameData.Machines.MachineOutputRule>
+            {
+                new()
+                {
+                    Triggers = new List<StardewValley.GameData.Machines.MachineOutputTriggerRule>
+                    {
+                        new() { Trigger = StardewValley.GameData.Machines.MachineOutputTrigger.DayUpdate }
+                    },
+                    OutputItem = new List<StardewValley.GameData.Machines.MachineItemOutput> { new() { ItemId = "(O)382" } }
+                }
+            }
+        };
+        Check((bool)mSupports.Invoke(null, new object[] { validRule })
+            && !(bool)mSupports.Invoke(null, new object[] { passiveRule })
+            && !(bool)mSupports.Invoke(null, new object[] { null }),
+            "批量投料按 MachineData.ItemPlacedInMachine 判定，支持蛋黄酱机/奶酪机/小桶等所有投料加工机");
         string Shortage(int available, int required, string material) => (string)Call("BatchMaterialShortage", available, required, material);
         Check(Shortage(4, 5, "铜矿石") == "铜矿石剩 4，每台要 5" && Shortage(0, 1, "煤炭") == "煤炭剩 0，每台要 1"
             && Shortage(5, 5, "铜矿石") == null && Shortage(1, 1, "作物") == null,

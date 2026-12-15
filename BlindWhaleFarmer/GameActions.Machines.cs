@@ -105,7 +105,7 @@ namespace BlindWhaleFarmer
                 if (loc != null && !loc.IsTemporary && !ModSupport.IsWarpRoom(loc.NameOrUniqueName))
                     pending.Enqueue(loc);
             }
-            Enqueue(Game1.getFarm());
+            Enqueue(Util.TryGetFarm());
             Enqueue(Game1.getLocationFromName("FarmHouse"));
             // 农场洞穴不在 buildings 里；农舍的地下室也由游戏单独关联。
             Enqueue(Game1.getLocationFromName("FarmCave"));

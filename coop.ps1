@@ -38,12 +38,19 @@ if (-not (Test-Path $config)) {
     $hostConfig = Join-Path $GamePath "Mods\BlindWhaleFarmer\config.json"
     Copy-Item $(if (Test-Path $hostConfig) { $hostConfig } else { "$src\config.json" }) $config
 }
-$text = [IO.File]::ReadAllText($config)
+$utf8NoBom = New-Object Text.UTF8Encoding($false)
+$utf8Strict = New-Object Text.UTF8Encoding($false, $true)
+try {
+    $text = [IO.File]::ReadAllText($config, $utf8Strict)
+} catch {
+    # 兼容被记事本或 Windows PowerShell 默认编码保存成 ANSI/GBK 的旧 config.json，避免中文 GuideFile 乱码
+    $text = [IO.File]::ReadAllText($config, [Text.Encoding]::Default)
+}
 if ($text -notmatch '"McpPort"\s*:\s*\d+') {
     Write-Host "$config 里没有 McpPort，没法设置端口。" -ForegroundColor Yellow
     exit 1
 }
-[IO.File]::WriteAllText($config, ($text -replace '("McpPort"\s*:\s*)\d+', "`${1}$Port"))
+[IO.File]::WriteAllText($config, ($text -replace '("McpPort"\s*:\s*)\d+', "`${1}$Port"), $utf8NoBom)
 
 if (-not $AiOnly -and $running.Count -eq 0) {
     $hostGame = Start-Process $smapi -WorkingDirectory $GamePath -PassThru

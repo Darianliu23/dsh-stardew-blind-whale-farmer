@@ -87,8 +87,8 @@ namespace BlindWhaleFarmer
                 P("npc", "string", "村民或动物名字（英文或中文，喂金色动物饼干可填动物名自动找过去喂），与 x,y 二选一", false),
                 P("item", "string", "手里拿的物品（名称或背包序号）；只传 item 自动找机器投料", false),
                 P("times", "integer", "连续交互次数（调长笛块 1~25、鼓块 1~7 用，默认 1）", false),
-                P("all", "boolean", "配合 item 批量投料，装当前地点和农场所有能投的空闲熔炉或种子生产器", false),
-                P("machine", "string", "all=true 时可指定机器名或 ID，如 Furnace、Seed Maker", false));
+                P("all", "boolean", "配合 item 批量投料，装当前地点和农场所有能接收该物品的空闲加工机", false),
+                P("machine", "string", "all=true 时可指定机器名或 ID，如 Furnace、Mayonnaise Machine", false));
 
             Add("place_item", "把背包里的物品放到某一格（种单颗种子、施肥、放置箱子/稻草人/机器等）。item 参数就是物品名，中英文都行，如 Chest / 宝箱，也可以写背包序号。x,y 可以不给：不给就在你身边 8 格内找离你最近、符合摆放规矩的一格放下，结果里会说放在了哪。农场上的机器、箱子建议集中放在一片（挨着已有的），不能放在田里、堵在建筑门口；洒水器、稻草人放田里。洒水器要放在没种作物的格子上（空耕地也行），普通款浇上下左右 4 格、优质 3x3、铱制 5x5；位置浇不到耕地或者有明显更好的位置会被拒绝，并告诉你最好的坐标，照着放就行。放箱子时也可以先用 storage_info 查储藏区，然后用 near=\"x,y\" 选定箱子群或新锚点，在它旁边挑一个合规空位。near 和直接放置的 x,y 二选一。拿大箱子/大石箱对着已有普通木箱/石箱的 x,y 放可原地升级（物品保留不用搬），也可另放空位。", 60,
                 j => () => a.PlaceItem(Str(j, "item"), OptInt(j, "x"), OptInt(j, "y"), OptBool(j, "force") ?? false, OptStr(j, "near"), OptStr(j, "building")),
@@ -171,10 +171,11 @@ namespace BlindWhaleFarmer
                 P("action", "string", "enter / greet / shop / start / leave / grange", true),
                 P("partner", "string", "花舞节 start 时要邀请的舞伴名字（不传会列出可邀请的人；不邀传 none）", false));
 
-            Add("tidy_backpack", "整理背包：每类常用工具（斧头、镐、锄头、水壶、鱼竿、镰刀、武器、淘盘等）最好的一把会留在身上，重复低级工具和用不上的杂物存箱子（只有背包空位极紧时才暂存这趟用不上的工具），一个箱子满了换下一个；这里没箱子会先回农场。出门前把今天要干的事写进 purpose，额外要带的写进 keep。还会提醒这次该带却没带的东西。", 300,
-                j => () => a.TidyBackpack(OptStr(j, "keep"), OptStr(j, "purpose")),
+            Add("tidy_backpack", "整理背包：每类常用工具（斧头、镐、锄头、水壶、鱼竿、镰刀、武器、淘盘等）最好的一把会留在身上，重复低级工具和用不上的杂物存箱子（只有背包空位极紧时才暂存这趟用不上的工具），一个箱子满了换下一个；这里没箱子会先回农场。出门前把今天要干的事写进 purpose，额外要带的写进 keep，可传 chest 只存进指定箱子。还会提醒这次该带却没带的东西。", 300,
+                j => () => a.TidyBackpack(OptStr(j, "keep"), OptStr(j, "purpose"), OptStr(j, "chest")),
                 P("keep", "string", "额外要留在身上的物品名，多个用逗号分隔（比如今天要送的礼物、要交的收集包材料）", false),
-                P("purpose", "string", "今天出门要做的所有事：mine 下矿、fish 钓鱼、farm 种地、town 去镇上。多个用逗号分隔，例如 fish,town。不传就按通用规则整理", false));
+                P("purpose", "string", "今天出门要做的所有事：mine 下矿、fish 钓鱼、farm 种地、town 去镇上。多个用逗号分隔，例如 fish,town。不传就按通用规则整理", false),
+                P("chest", "string", "只存进指定箱子坐标，如 \"69,15\" 或 \"Farm:69,15\"（联机避免放错别人箱子，可省略）", false));
 
             Add("list_chests", "列出所有箱子（农场、农舍、冰箱……）在哪、里面有什么；传 item 只找这样东西放在哪个箱子。不花游戏时间。找东西、出门前想想要带什么时用，别凭记忆。", 10,
                 j => () => a.ListChests(OptStr(j, "item")),
@@ -348,13 +349,14 @@ namespace BlindWhaleFarmer
                 P("radius", "integer", "多远以内的怪（格），默认 12", false),
                 P("min_health_percent", "integer", "生命低于百分之多少就吃东西，默认 40", false));
 
-            Add("explore_mine", "自动下矿洞：打附近的怪、用镐敲石头找楼梯、下楼，下够 levels 层或体力/生命/时间不够时停下。在矿洞外会先去矿洞入口；start_level 可用电梯直达（5 的倍数且到过）。出发前带上武器、镐子和回血食物。where=skull 去沙漠的骷髅洞穴（要有骷髅钥匙，会自己坐巴士过去；没有电梯，每次从第 1 层开始；遇到竖井、血量充足就跳，一次连降几层）。背包里有炸弹时，碰到一片值得炸的石头（罩住 2 个以上矿石/宝石，或 8 块以上石头；体力不到三成时 3 块就炸）会自己炸，炸完把掉的东西捡回来；骷髅洞穴里留 2 颗对付木乃伊。goal 会调整顺手挖矿和炸点偏好，炸矿门槛按节点总分折算（约等于两个常见矿点）；descent 先找楼梯，按石头数量决定要不要炸。", 900,
-                j => () => a.ExploreMine(OptInt(j, "levels") ?? 3, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal")),
+            Add("explore_mine", "自动下矿洞：打附近的怪、用镐敲石头找楼梯、下楼，下够 levels 层或体力/生命/时间不够时停下。在矿洞外会先去矿洞入口；start_level 可用电梯直达（5 的倍数且到过）。出发前带上武器、镐子和回血食物。where=skull 去沙漠的骷髅洞穴（要有骷髅钥匙，会自己坐巴士过去；没有电梯，每次从第 1 层开始；遇到竖井、血量充足就跳，一次连降几层）。背包里有炸弹时，碰到一片值得炸的石头（罩住 2 个以上矿石/宝石，或 8 块以上石头；体力不到三成时 3 块就炸）会自己炸，炸完把掉的东西捡回来；骷髅洞穴里留 2 颗对付木乃伊。goal 调整挖矿/打怪偏好，有打怪任务时也会主动清本层目标怪。", 900,
+                j => () => a.ExploreMine(OptInt(j, "levels") ?? 3, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal"), OptStr(j, "nodes")),
                 P("levels", "integer", "这次往下走几层（1~20），默认 3", false),
                 P("start_level", "integer", "从哪层开始（电梯层，5 的倍数且到过；不传就坐电梯到你到过的最深电梯层，没解锁电梯则从第 1 层；想从头挖传 1；骷髅洞穴没有电梯，总是从第 1 层开始）", false),
                 P("where", "string", "mine=普通矿洞（默认），skull=骷髅洞穴（也认 skullcavern、skull cavern、desert、沙漠、骷髅洞），volcano=姜岛火山（往上走 0~9 层到火山口：自己敲石头、用水壶浇冷挡路的岩浆、踩机关开关开门；levels 最多 10；第 0 层入口和第 5 层能给水壶灌水）。人已经在沙漠/骷髅洞穴入口时默认 skull，在火山里或岛北时默认 volcano", false),
                 P("bombs", "integer", "这次最多用几颗炸弹炸石头（默认 5，0=不用炸弹；炸木乃伊不算在内）", false),
-                P("goal", "string", "balanced=均衡（默认）；descent=优先下楼，只挖顺路的高分矿；ore=找金属矿（铱>金>铁>铜）；coal=找煤矿和容易掉煤的石头；gems=找宝石和晶球", false));
+                P("goal", "string", "balanced=均衡（默认）；descent=优先下楼；ore=优先清金属矿；coal=优先清煤矿；gems=优先清宝石晶球；monsters=主动打怪", false),
+                P("nodes", "string", "按矿种筛选（如 铁,金 / 煤 / 宝石 / 晶球），可省略", false));
 
             Add("use_bomb", "放炸弹：走到那格旁边放下，马上跑出爆炸范围，等它炸完再返回。不传坐标就自动挑：附近有倒地的木乃伊就炸它们（木乃伊倒地时只有炸弹能炸死），没有就按均衡模式的矿点评分和石头数量挑身边的炸点，炸完把掉出来的矿石宝石捡回来。爆炸范围是以炸弹为中心的正方形：樱桃炸弹半径 3、炸弹 5、超级炸弹 7；来不及跑出范围的位置不会放。fight 和 explore_mine 只剩倒地的木乃伊时也会自己用；explore_mine 碰到一片值得炸的石头也会自己炸。", 60,
                 j => () => a.UseBomb(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "kind")),

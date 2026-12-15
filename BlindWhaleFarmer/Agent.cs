@@ -374,7 +374,7 @@ namespace BlindWhaleFarmer
                 TotalDays: Game1.Date.TotalDays,
                 HouseUpgradeLevel: Game1.player.HouseUpgradeLevel,
                 QuestsCompleted: Game1.player.stats.QuestsCompleted,
-                GreenhouseUnlocked: Game1.getFarm()?.greenhouseUnlocked.Value == true,
+                GreenhouseUnlocked: Util.TryGetFarm()?.greenhouseUnlocked.Value == true,
                 BusRepaired: Exits.BusRepaired,
                 MinecartsRepaired: mails != null && (mails.Contains("ccBoilerRoom") || mails.Contains("jojaBoilerRoom")),
                 QuarryBridgeRepaired: mails != null && (mails.Contains("ccCraftsRoom") || mails.Contains("jojaCraftsRoom")),

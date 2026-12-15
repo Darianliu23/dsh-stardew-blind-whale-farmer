@@ -642,7 +642,7 @@ namespace BlindWhaleFarmer
             bool isJoja = HasMail("JojaMember");
             bool ccComplete = HasMail("ccIsComplete") || HasMail("jojaMemberComplete");
             bool ccDoor = HasMail("ccDoorUnlock");
-            bool greenhouse = Game1.getFarm()?.greenhouseUnlocked.Value == true;
+            bool greenhouse = Util.TryGetFarm()?.greenhouseUnlocked.Value == true;
             bool bus = Exits.BusRepaired;
             bool minecarts = HasMail("ccBoilerRoom") || HasMail("jojaBoilerRoom");
             bool quarry = HasMail("ccCraftsRoom") || HasMail("jojaCraftsRoom");
@@ -963,6 +963,18 @@ namespace BlindWhaleFarmer
                     items.Add(new TodayActionItem("witch_statue", "Railroad", "女巫雕像可解封（Railroad）", witchStatue));
             });
 
+            SafeCollect(() =>
+            {
+                if (WoodsStatueHint(player) is string woodsStatue)
+                    items.Add(new TodayActionItem("woods_statue", "Woods", "老大师卡诺利雕像可换星之果实（Woods）", woodsStatue));
+            });
+
+            SafeCollect(() =>
+            {
+                if (SecretNoteDigHint(player) is string digHint)
+                    items.Add(new TodayActionItem("secret_note_dig", ContentSignature(digHint), "纸条藏宝点可挖（use_tool hoe）", digHint));
+            });
+
             // 博物馆/收集包背包可交项
             SafeCollect(() =>
             {
@@ -1103,7 +1115,7 @@ namespace BlindWhaleFarmer
                         sb.AppendLine("工具升级：" + tool);
                     if (player.daysUntilHouseUpgrade.Value > 0)
                         sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
-                    var building = Game1.getFarm().buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
+                    var building = Util.TryGetFarm()?.buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
                     if (building != null)
                         sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
                     if (HomeGiftboxHint(player, loc) is string giftHint)
@@ -1142,7 +1154,7 @@ namespace BlindWhaleFarmer
                         sb.AppendLine("工具升级：" + tool);
                     if (player.daysUntilHouseUpgrade.Value > 0)
                         sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
-                    var building = Game1.getFarm().buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
+                    var building = Util.TryGetFarm()?.buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
                     if (building != null)
                         sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
                     if (GameActions.DailyQuestHint() is string quest)
@@ -1174,6 +1186,10 @@ namespace BlindWhaleFarmer
                         sb.AppendLine(unread);
                     if (WitchStatueHint(player) is string witchStatue)
                         sb.AppendLine(witchStatue);
+                    if (WoodsStatueHint(player) is string woodsStatue)
+                        sb.AppendLine(woodsStatue);
+                    if (SecretNoteDigHint(player) is string digHint)
+                        sb.AppendLine(digHint);
                     if (GameActions.IslandHint() is string island)
                         sb.AppendLine(island);
                     if (GameActions.AffordableParrotsHint() is string parrots)
@@ -1288,6 +1304,14 @@ namespace BlindWhaleFarmer
                 if (FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: true, new Point(cartTile.X + 4, cartTile.Y + 1)) is string forestCart)
                     sb.AppendLine(forestCart);
             }
+            if (loc is Woods curWoods)
+            {
+                bool hasBerry = player.Items.Any(i => i?.QualifiedItemId == "(O)417");
+                if (FormatWoodsStatueStatus(FindWoodsStatueTile(curWoods), curWoods.hasUnlockedStatue.Value, curWoods.localPlayerHasFoundStardrop(), hasBerry, player.freeSpotsInInventory()) is string woodsStatue)
+                    sb.AppendLine(woodsStatue);
+            }
+            if (FormatLocalSecretNoteDigHints(loc.Name, player.secretNotesSeen, player.hasOrWillReceiveMail) is string localDig)
+                sb.AppendLine(localDig);
             if (loc is MermaidHouse)
                 sb.AppendLine("美人鱼表演：进来几秒后自动开演，整场一分多钟（现实时间）。用 mermaid_show 等它演完并按顺序敲贝壳拿珍珠，别进来转一圈就出去（出去再进来要重新看）");
             if (loc is StardewValley.Locations.IslandWestCave1 cave)
@@ -1444,9 +1468,9 @@ namespace BlindWhaleFarmer
                     sb.AppendLine(sprClutter);
                 if (GameActions.UncoveredBySprinklerHint(loc) is string uncoveredSpr)
                     sb.AppendLine(uncoveredSpr);
-                if (loc is not Farm)
+                if (loc is not Farm && Util.TryGetFarm() is { } farmLoc)
                 {
-                    CountCrops(Game1.getFarm(), out int needWater, out int ready, out int total);
+                    CountCrops(farmLoc, out int needWater, out int ready, out int total);
                     sb.AppendLine($"（农场概况：共 {total} 株作物，需浇水 {needWater}，可收获 {ready}）");
                 }
             });
@@ -1470,6 +1494,12 @@ namespace BlindWhaleFarmer
 
             Safe(sb, () => AppendQuests(sb, compact));
 
+            if (!compact)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## 动物");
+                Safe(sb, () => AppendAnimalsDetail(sb));
+            }
             if (!compact && sectionFilter != null)
             {
                 sb.AppendLine();
@@ -1557,10 +1587,12 @@ namespace BlindWhaleFarmer
         /// <summary>动物：总体待办（任何地点都显示）+ 当前地点里每只动物的状态。</summary>
         private static void AppendAnimals(StringBuilder sb, GameLocation loc, Point pt)
         {
-            if (Game1.getFarm().IsWinterHere() && GameActions.WinterHeaterHint() is { } heaters)
+            var farm = Util.TryGetFarm();
+            if (farm?.IsWinterHere() == true && GameActions.WinterHeaterHint() is { } heaters)
                 sb.AppendLine(heaters);
             var houses = GameActions.AnimalBuildings();
-            var all = houses.SelectMany(h => h.house.animals.Values).Concat(Game1.getFarm().animals.Values).ToList();
+            var farmAnimals = farm != null ? farm.animals.Values : Enumerable.Empty<FarmAnimal>();
+            var all = houses.SelectMany(h => h.house.animals.Values).Concat(farmAnimals).ToList();
             if (all.Count == 0)
                 return;
             int unpet = all.Count(a => !a.wasPet.Value);
@@ -1570,7 +1602,7 @@ namespace BlindWhaleFarmer
             int hayMissing = houses.Sum(h => Math.Max(0, h.house.animalsThatLiveHere.Count
                 - h.house.objects.Values.Count(o => o.QualifiedItemId == "(O)178")));
             sb.AppendLine($"（动物共 {all.Count} 只：今天没摸 {unpet}，可挤奶/剪毛 {toolReady}，屋里地上待捡产物 {floor} 个，食槽缺干草 {hayMissing} 份，" +
-                $"筒仓干草 {Game1.getFarm().piecesOfHay.Value}。有待办就用 care_animals）");
+                $"筒仓干草 {farm?.piecesOfHay.Value ?? 0}。有待办就用 care_animals；全农场每只动物详情见 section=动物）");
 
             foreach (var a in loc.animals.Values.OrderBy(a => Util.Manhattan(a.TilePoint, pt)).Take(12))
             {
@@ -1578,6 +1610,79 @@ namespace BlindWhaleFarmer
                 string state = a.isAdult() ? (a.currentProduce.Value != null ? "有产物" : "") : "幼崽";
                 sb.AppendLine($"动物 {a.displayName}（{a.type.Value}）({t.X},{t.Y}) 好感{a.friendshipTowardFarmer.Value}/1000" +
                     $"{(a.wasPet.Value ? " 今天已摸" : " 今天没摸")}{(a.hasEatenAnimalCracker.Value ? " 已吃金色饼干" : "")}{(state.Length > 0 ? " " + state : "")}");
+            }
+        }
+
+        /// <summary>单只动物的详细状态行（用于 section=动物）。纯函数，便于单测。</summary>
+        internal static string FormatAnimalDetailLine(string name, string type, string whereLabel, Point tile,
+            bool wasPet, int happiness, int friendship, bool isAdult, bool hasToolProduce, string produceName, bool ateCracker)
+        {
+            string produce = !isAdult ? "幼崽"
+                : hasToolProduce ? $"可收产物（{(string.IsNullOrWhiteSpace(produceName) ? "可挤奶/剪毛" : produceName)}）"
+                : "无待收工具产物";
+            string cracker = ateCracker ? "｜已吃金色饼干" : "";
+            return $"- {name}（{type}）｜{whereLabel} ({tile.X},{tile.Y})｜{(wasPet ? "今天已摸" : "今天没摸")}｜心情{happiness}/255 好感{friendship}/1000｜{produce}{cracker}";
+        }
+
+        /// <summary>全农场动物详单（section=动物，联机农场工人也可读 Farm 与各 AnimalHouse 同步状态）。</summary>
+        private static void AppendAnimalsDetail(StringBuilder sb)
+        {
+            var farm = Util.TryGetFarm();
+            if (farm?.IsWinterHere() == true && GameActions.WinterHeaterHint() is { } heaters)
+                sb.AppendLine(heaters);
+            var houses = GameActions.AnimalBuildings(includeEmpty: true);
+            var entries = new List<(FarmAnimal animal, string whereLabel)>();
+            var floorNotes = new List<string>();
+            int totalFloor = 0;
+
+            foreach (var (b, house) in houses)
+            {
+                string bName = StardewValley.TokenizableStrings.TokenParser.ParseText(b.GetData()?.Name) ?? b.buildingType.Value;
+                string houseLabel = $"舍内：{bName}({b.tileX.Value},{b.tileY.Value})";
+                foreach (var a in house.animals.Values)
+                    entries.Add((a, houseLabel));
+                var spawned = house.objects.Values.Where(o => o.IsSpawnedObject).ToList();
+                if (spawned.Count > 0)
+                {
+                    totalFloor += spawned.Count;
+                    var grouped = spawned.GroupBy(o => o.DisplayName).Select(g => $"{g.Key}x{g.Count()}");
+                    floorNotes.Add($"{bName}({b.tileX.Value},{b.tileY.Value}) 地上：{string.Join("、", grouped)}");
+                }
+            }
+            if (farm != null)
+            {
+                foreach (var a in farm.animals.Values)
+                {
+                    string homePart = a.home != null
+                        ? $"（家：{(StardewValley.TokenizableStrings.TokenParser.ParseText(a.home.GetData()?.Name) ?? a.home.buildingType.Value)}({a.home.tileX.Value},{a.home.tileY.Value})）"
+                        : "";
+                    entries.Add((a, $"室外：Farm{homePart}"));
+                }
+            }
+
+            if (entries.Count == 0 && totalFloor == 0)
+            {
+                sb.AppendLine("农场目前没有饲养动物。");
+                return;
+            }
+
+            int unpet = entries.Count(e => !e.animal.wasPet.Value);
+            int toolReady = entries.Count(e => e.animal.isAdult() && e.animal.currentProduce.Value != null
+                && e.animal.GetHarvestType() == StardewValley.GameData.FarmAnimals.FarmAnimalHarvestType.HarvestWithTool);
+            int hayMissing = houses.Sum(h => Math.Max(0, h.house.animalsThatLiveHere.Count
+                - h.house.objects.Values.Count(o => o.QualifiedItemId == "(O)178")));
+            sb.AppendLine($"动物共 {entries.Count} 只：今天没摸 {unpet}，可挤奶/剪毛 {toolReady}，舍内地上产物 {totalFloor} 个，食槽缺干草 {hayMissing} 份，筒仓干草 {farm?.piecesOfHay.Value ?? 0}（照料用 care_animals）");
+            foreach (var note in floorNotes)
+                sb.AppendLine($"- {note}");
+            foreach (var (a, whereLabel) in entries.OrderBy(e => e.whereLabel, StringComparer.Ordinal).ThenBy(e => e.animal.displayName, StringComparer.Ordinal))
+            {
+                bool hasTool = a.isAdult() && a.currentProduce.Value != null
+                    && a.GetHarvestType() == StardewValley.GameData.FarmAnimals.FarmAnimalHarvestType.HarvestWithTool;
+                string prodName = hasTool ? Util.ObjectName(ItemRegistry.QualifyItemId(a.currentProduce.Value) ?? a.currentProduce.Value) : null;
+                sb.AppendLine(FormatAnimalDetailLine(
+                    a.displayName, a.type.Value, whereLabel, a.TilePoint,
+                    a.wasPet.Value, a.happiness.Value, a.friendshipTowardFarmer.Value,
+                    a.isAdult(), hasTool, prodName, a.hasEatenAnimalCracker.Value));
             }
         }
 
@@ -1837,6 +1942,127 @@ namespace BlindWhaleFarmer
                 return null;
             return FormatWitchStatueHint(hasDarkTalisman: true, statueGone: false, FindWitchStatueTile(railroad));
         }
+
+        /// <summary>秘密森林老大师卡诺利雕像：Woods.checkAction 按 Buildings 层 untitled tile sheet 编号 1140/1141 判定，没有 Action 属性。</summary>
+        internal static bool IsWoodsStatueTile(Woods woods, int x, int y) =>
+            woods != null && (uint)(woods.getTileIndexAt(x, y, "Buildings", "untitled tile sheet") - 1140) <= 1u;
+
+        internal static List<Point> FindWoodsStatueTiles(Woods woods)
+        {
+            var found = new List<Point>();
+            if (woods?.Map == null)
+                return found;
+            int w = Pathfinder.MapWidth(woods), h = Pathfinder.MapHeight(woods);
+            for (int x = 0; x < w; x++)
+                for (int y = 0; y < h; y++)
+                    if (IsWoodsStatueTile(woods, x, y))
+                        found.Add(new Point(x, y));
+            return found;
+        }
+
+        internal static Point? FindWoodsStatueTile(Woods woods)
+        {
+            var tiles = FindWoodsStatueTiles(woods);
+            return tiles.Count > 0 ? tiles[0] : null;
+        }
+
+        /// <summary>在秘密森林（Woods）“位置”段显示的老大师卡诺利雕像状态。纯逻辑，便于单测。</summary>
+        internal static string FormatWoodsStatueStatus(Point? statueTile, bool unlocked, bool foundStardrop, bool hasSweetGemBerry, int freeSpots)
+        {
+            if (statueTile is not Point p)
+                return null;
+            if (foundStardrop)
+                return $"老大师卡诺利雕像：({p.X},{p.Y})（已领取星之果实）";
+            if (unlocked)
+                return freeSpots > 0
+                    ? $"老大师卡诺利雕像：({p.X},{p.Y})（已献上宝石甜莓、眼睛泛红，直接 interact x={p.X} y={p.Y} 即可领取星之果实）"
+                    : $"老大师卡诺利雕像：({p.X},{p.Y})（已献上宝石甜莓，可领取星之果实，但背包没有空位：先腾出至少 1 个空位再 interact x={p.X} y={p.Y}）";
+            return hasSweetGemBerry
+                ? $"老大师卡诺利雕像：({p.X},{p.Y})（背包里有宝石甜莓！用 interact x={p.X} y={p.Y} item=\"宝石甜莓\" 献上，雕像眼睛变红后再 interact x={p.X} y={p.Y} 领取星之果实）"
+                : $"老大师卡诺利雕像：({p.X},{p.Y})（未解锁：拿着宝石甜莓对 ({p.X},{p.Y}) 用 interact item=\"宝石甜莓\" 可换取星之果实）";
+        }
+
+        /// <summary>未领星之果实且背包有宝石甜莓或雕像已解锁时的全局提示。纯逻辑，便于单测。</summary>
+        internal static string FormatWoodsStatueHint(bool hasSweetGemBerry, bool unlocked, bool foundStardrop, Point? statueTile)
+        {
+            if (foundStardrop || statueTile is not Point p || (!unlocked && !hasSweetGemBerry))
+                return null;
+            return unlocked
+                ? $"秘密森林老大师卡诺利雕像已解锁：去 Woods ({p.X},{p.Y}) 用 interact 领取星之果实（需背包有空位）"
+                : $"背包里有宝石甜莓：去秘密森林 Woods ({p.X},{p.Y}) 对老大师卡诺利雕像用 interact item=\"宝石甜莓\"，眼睛变红后再 interact 领取星之果实";
+        }
+
+        private static string WoodsStatueHint(Farmer player)
+        {
+            if (player == null || player.hasOrWillReceiveMail("CF_Statue"))
+                return null;
+            if (Game1.getLocationFromName("Woods") is not Woods woods)
+                return null;
+            bool unlocked = woods.hasUnlockedStatue.Value;
+            bool hasBerry = player.Items.Any(i => i?.QualifiedItemId == "(O)417");
+            return FormatWoodsStatueHint(hasBerry, unlocked, foundStardrop: false, FindWoodsStatueTile(woods));
+        }
+
+        internal sealed record SecretNoteDigSpot(int NoteId, string NoteName, string LocationName, Point Tile, string Reward, string DoneMail);
+
+        /// <summary>
+        /// 秘密纸条/日记残页的藏宝挖掘点（原版多为纯图片 `!image`，LetterViewerMenu 无文字，且坐标写死在各 Location.checkForBuriedItem 里）。
+        /// </summary>
+        internal static readonly SecretNoteDigSpot[] SecretNoteDigSpots =
+        {
+            new(16, "秘密纸条 #16", "Railroad", new Point(12, 38), "财宝箱", "SecretNote16_done"),
+            new(17, "秘密纸条 #17", "Town", new Point(98, 5), "诡异玩偶（绿）", "SecretNote17_done"),
+            new(18, "秘密纸条 #18", "Desert", new Point(40, 55), "诡异玩偶（黄）", "SecretNote18_done"),
+            new(1002, "日记残页 #2", "IslandSecret", new Point(82, 83), "财宝箱+金核桃", "Island_Secret_BuriedTreasure"),
+            new(1004, "日记残页 #4", "IslandWest", new Point(18, 42), "优质浮标+金核桃", "Island_W_BuriedTreasure"),
+            new(1006, "日记残页 #6", "IslandWest", new Point(104, 74), "珍珠+金核桃", "Island_W_BuriedTreasure2"),
+            new(1010, "日记残页 #10", "IslandNorth", new Point(27, 28), "鸵鸟蛋+金核桃", "Island_N_BuriedTreasure"),
+        };
+
+        /// <summary>阅读纸条后补充图片线索的准确坐标说明（供 use_item 读纸条时直接返回）。</summary>
+        internal static string DescribeSecretNoteClue(int noteId)
+        {
+            var spot = SecretNoteDigSpots.FirstOrDefault(s => s.NoteId == noteId);
+            if (spot != null)
+                return $"{spot.NoteName}（藏宝图）：去 {spot.LocationName} ({spot.Tile.X},{spot.Tile.Y}) 用锄头（use_tool tool=hoe x={spot.Tile.X} y={spot.Tile.Y}）挖掘，可获得{spot.Reward}";
+            return noteId switch
+            {
+                19 => "秘密纸条 #19（路线图）：按箭头从柳巷 1 号门口走到刘易斯家背后，对屋后雕像 interact 可拿纯金刘易斯雕像",
+                20 => "秘密纸条 #20（路线图）：按箭头走到 Joja 超市旁货车驾驶室旁 interact，交 1 个兔子的脚可换特殊魅力（永久提升每日运气）",
+                _ => null
+            };
+        }
+
+        /// <summary>已读且未挖的纸条藏宝点全局提示。纯逻辑，便于单测。</summary>
+        internal static string FormatSecretNoteDigHints(IEnumerable<int> seenNotes, Func<string, bool> hasDoneMail)
+        {
+            if (seenNotes == null || hasDoneMail == null)
+                return null;
+            var seen = seenNotes as ICollection<int> ?? seenNotes.ToHashSet();
+            var pending = SecretNoteDigSpots.Where(s => seen.Contains(s.NoteId) && !hasDoneMail(s.DoneMail)).ToList();
+            if (pending.Count == 0)
+                return null;
+            return "已读纸条藏宝点（带锄头过去用 use_tool tool=hoe 挖掘）："
+                + string.Join("；", pending.Select(s => $"{s.NoteName} → {s.LocationName} ({s.Tile.X},{s.Tile.Y})（{s.Reward}）"));
+        }
+
+        /// <summary>当前地图上已读且未挖的纸条藏宝点提示。纯逻辑，便于单测。</summary>
+        internal static string FormatLocalSecretNoteDigHints(string locationName, IEnumerable<int> seenNotes, Func<string, bool> hasDoneMail)
+        {
+            if (string.IsNullOrEmpty(locationName) || seenNotes == null || hasDoneMail == null)
+                return null;
+            var seen = seenNotes as ICollection<int> ?? seenNotes.ToHashSet();
+            var pending = SecretNoteDigSpots
+                .Where(s => s.LocationName.Equals(locationName, StringComparison.OrdinalIgnoreCase) && seen.Contains(s.NoteId) && !hasDoneMail(s.DoneMail))
+                .ToList();
+            if (pending.Count == 0)
+                return null;
+            return "本地纸条藏宝点：" + string.Join("；", pending.Select(s =>
+                $"{s.NoteName} → ({s.Tile.X},{s.Tile.Y})（{s.Reward}，用 use_tool tool=hoe x={s.Tile.X} y={s.Tile.Y} 挖掘）"));
+        }
+
+        private static string SecretNoteDigHint(Farmer player) =>
+            player == null ? null : FormatSecretNoteDigHints(player.secretNotesSeen, player.hasOrWillReceiveMail);
 
         /// <summary>旅行货车（猪车）的可见提示：周五/周日在森林营业至 20:00。纯逻辑，便于单测。</summary>
         internal static string FormatTravelingCartHint(bool isCartDay, int timeOfDay, bool inForest, Point counterTile)
@@ -2586,6 +2812,32 @@ namespace BlindWhaleFarmer
                 var p = new Point((int)rc.Tile.X, (int)rc.Tile.Y);
                 Add(ClumpName(rc) + $"（{rc.width.Value}x{rc.height.Value}，坐标是左上角）", "", p);
             }
+            // 秘密森林老大师卡诺利雕像：没有 Action 属性（Woods.checkAction 按 Buildings 层图块 1140/1141 判定），
+            // 且入口 (58,15) 距雕像 (8,7) 超过 ScanRadius，整张图列出，避免进森林找不到雕像。
+            if (loc is Woods nearbyWoods)
+            {
+                var statueTiles = FindWoodsStatueTiles(nearbyWoods);
+                if (statueTiles.Count > 0)
+                {
+                    bool found = Game1.player != null && nearbyWoods.localPlayerHasFoundStardrop();
+                    string hint = found ? "已领过星之果实"
+                        : nearbyWoods.hasUnlockedStatue.Value ? "interact 领取星之果实"
+                        : "interact item=\"宝石甜莓\" 献给雕像";
+                    foreach (var sp in statueTiles)
+                        Add("老大师卡诺利雕像（换星之果实）", hint, sp);
+                }
+            }
+            // 已读但尚未挖掘的秘密纸条/日记残页藏宝点：全图列出（不受 ScanRadius 截断），避免进图找不到挖掘坐标
+            if (Game1.player != null && !string.IsNullOrEmpty(loc.Name))
+            {
+                foreach (var spot in SecretNoteDigSpots)
+                {
+                    if (spot.LocationName.Equals(loc.Name, StringComparison.OrdinalIgnoreCase)
+                        && Game1.player.secretNotesSeen.Contains(spot.NoteId)
+                        && !Game1.player.hasOrWillReceiveMail(spot.DoneMail))
+                        Add($"纸条藏宝点[{spot.NoteName}：{spot.Reward}]", "use_tool tool=hoe 挖掘", spot.Tile);
+                }
+            }
             // 旅行货车（猪车）在 Forest 时已在“位置”段给出柜台坐标、收摊时间与 open_shop/interact，这里不再重复列出。
             foreach (var b in loc.buildings)
             {
@@ -2849,6 +3101,14 @@ namespace BlindWhaleFarmer
                 : $"你正在节日里{tokenHint}：时间不走，普通工具不能用（对话框打开时先用 dialogue 说完）。用 festival greet 打招呼、open_shop 逛摊位；主活动只有主机能开始，用 festival start 做好准备并等主机开始；festival leave 离开{shopHint}";
         }
 
+        /// <summary>节日进行中的界面说明（区分 festival start 是否已经在执行，避免主活动进行中反复提示再次调用 festival start）。纯函数便于单测。</summary>
+        internal static string FormatFestivalMenuLineWithRunning(bool mainRunning, bool isMasterGame, string shopSummary, int? starTokens, bool festivalActionRunning)
+        {
+            if (mainRunning && festivalActionRunning)
+                return "【节日主活动进行中】festival start 正在自动参与（会自动过对白、捡彩蛋或钓鱼），请等待完成，不要重复调用 festival start 或 festival leave";
+            return FormatFestivalMenuLine(mainRunning, isMasterGame, shopSummary, starTokens);
+        }
+
         public string DescribeMenu()
         {
             var sb = new StringBuilder();
@@ -2865,7 +3125,7 @@ namespace BlindWhaleFarmer
                     if (festEv.isSpecificFestival("fall16"))
                         starTokens = Game1.player.festivalScore;
                 }
-                sb.AppendLine(FormatFestivalMenuLine(mainRunning, Game1.IsMasterGame, shopSummary, starTokens));
+                sb.AppendLine(FormatFestivalMenuLineWithRunning(mainRunning, Game1.IsMasterGame, shopSummary, starTokens, GameActions.IsFestivalActionRunning));
             }
             else if (Game1.eventUp && Game1.CurrentEvent != null)
                 sb.AppendLine($"正在播放剧情/节日事件{(Game1.CurrentEvent.skippable ? "（可以用 skip_event 跳过）" : "")}。剧情中出现对话时用 dialogue 推进。");
@@ -2977,7 +3237,11 @@ namespace BlindWhaleFarmer
 
                 case LetterViewerMenu letter:
                     var msg = reflection.GetField<List<string>>(letter, "mailMessage", false)?.GetValue();
-                    sb.AppendLine("信件：" + (msg != null ? string.Join(" ", msg) : "(无法读取)"));
+                    string msgText = msg != null ? string.Join(" ", msg).Trim() : null;
+                    if (string.IsNullOrWhiteSpace(msgText) && letter.secretNoteImage >= 0)
+                        sb.AppendLine("信件：（图片线索纸条，无文字；若为藏宝图可在 get_state 的纸条藏宝点查看准确坐标）");
+                    else
+                        sb.AppendLine("信件：" + (msg != null ? string.Join(" ", msg) : "(无法读取)"));
                     var attached = letter.itemsToGrab.Where(c => c.item != null).Select(c => Util.ItemLabel(c.item)).ToList();
                     if (attached.Count > 0)
                         sb.AppendLine("附带物品：" + string.Join("、", attached));

@@ -41,8 +41,30 @@ namespace BlindWhaleFarmer
 
         // ───────────────────────── 基础工具 ─────────────────────────
 
+        internal const string ClientDisconnectedMessage = "联机连接已断开（客户端与主机失联），无法继续操作；请重新加入联机房间后再继续";
+
+        internal static bool IsMultiplayerClientDisconnected(bool isClient, bool clientNull, bool timedOut, bool hasPendingDisconnect)
+            => isClient && (clientNull || timedOut || hasPendingDisconnect);
+
+        internal static bool IsClientDisconnected()
+            => IsMultiplayerClientDisconnected(
+                Game1.IsClient,
+                Game1.client == null,
+                Game1.client?.timedOut == true,
+                Game1.client != null && Game1.client.pendingDisconnect != Multiplayer.DisconnectType.None);
+
         private static bool Blocked(out string why)
         {
+            if (IsClientDisconnected())
+            {
+                why = ClientDisconnectedMessage;
+                return true;
+            }
+            if (Player == null || Loc == null)
+            {
+                why = "当前玩家或地图尚未就绪（可能正在切换窗口、切图或已断开连接），请先 get_state 确认状态";
+                return true;
+            }
             // 暂停/背包菜单（E、Esc 打开的 GameMenu）对 AI 干活没用，被谁按出来的都直接关掉继续
             if (Game1.activeClickableMenu is GameMenu pause && pause.readyToClose())
                 pause.exitThisMenu(playSound: false);
@@ -478,6 +500,8 @@ namespace BlindWhaleFarmer
                 return building is ShippingBin ? "出货箱" : "建筑 " + building.buildingType.Value;
             if (Loc.characters.FirstOrDefault(c => c != null && c.TilePoint == p) is { } who)
                 return who.displayName;
+            if (Loc.animals.Values.FirstOrDefault(a => a != null && a.GetBoundingBox().Intersects(rect)) is { } animal)
+                return "动物 " + animal.displayName;
             return Loc.isWaterTile(p.X, p.Y) ? "水" : null;
         }
 
@@ -2229,6 +2253,21 @@ namespace BlindWhaleFarmer
             yield return o.Ok ? ActionResult.Success(msg) : ActionResult.Fail(msg + "；" + o.Message);
         }
 
+        /// <summary>婚后每天亲吻配偶条件（对照 NPC.cs:2597）：满 10 心、昨晚睡在床上、今天未亲过、22:00 前且当天对话已说完。</summary>
+        internal static bool CanKissSpouse(bool isSpouse, int hearts, bool sleptInBed, bool kissedToday, int timeOfDay, int remainingDialogue) =>
+            isSpouse && hearts >= 10 && sleptInBed && !kissedToday && timeOfDay < 2200 && remainingDialogue == 0;
+
+        private static bool IsSpouseKissReady(NPC npc) =>
+            npc != null && npc.isMarried() && string.Equals(npc.Name, Player.spouse, StringComparison.OrdinalIgnoreCase)
+            && CanKissSpouse(true, Player.getFriendshipHeartLevelForNPC(npc.Name), npc.sleptInBed.Value, npc.hasBeenKissedToday.Value, Game1.timeOfDay, npc.CurrentDialogue.Count);
+
+        private static string SpouseKissHint(NPC npc) =>
+            npc != null && npc.isMarried() && string.Equals(npc.Name, Player.spouse, StringComparison.OrdinalIgnoreCase)
+            && !npc.hasBeenKissedToday.Value && Player.getFriendshipHeartLevelForNPC(npc.Name) >= 10
+            && npc.sleptInBed.Value && Game1.timeOfDay < 2200
+                ? $"（当天对话说完后再空手 interact npc={npc.Name} 一次可亲吻，今天首次 +10 好感）"
+                : null;
+
         public IEnumerable<object> Interact(int? x, int? y, string npcName, string itemSpec, int times = 1, bool all = false, string machineSpec = null)
         {
             if (all || machineSpec != null)
@@ -2638,6 +2677,27 @@ namespace BlindWhaleFarmer
             if (mapSeatTarget != null)
                 Face(target);
             bool sittingBeforeAction = Player.IsSitting();
+            bool spouseKissedBefore = npc != null && npc.hasBeenKissedToday.Value;
+            // NPC.cs:2591 亲吻配偶要求站在配偶左/右侧（FacingDirection == 1 或 3）；若此时正好满足亲吻条件且站在正上/正下，先挪到左右相邻格
+            if (npc != null && itemIdx < 0 && IsSpouseKissReady(npc) && Player.TilePoint.Y != npc.TilePoint.Y)
+            {
+                var side = new[] { new Point(npc.TilePoint.X - 1, npc.TilePoint.Y), new Point(npc.TilePoint.X + 1, npc.TilePoint.Y) }
+                    .Where(p => Pathfinder.IsPassable(Loc, p.X, p.Y))
+                    .OrderBy(p => Util.Manhattan(p, Player.TilePoint))
+                    .Cast<Point?>().FirstOrDefault();
+                if (side is Point sp)
+                {
+                    var oSide = new Outcome();
+                    foreach (var s in GoToAny(new[] { sp }, oSide, npc.displayName))
+                        yield return s;
+                    if (oSide.Ok)
+                        Face(npc.TilePoint);
+                }
+            }
+            Woods woodsStatueTarget = npc == null && autoMachine == null && Loc is Woods wStatue
+                && Observer.IsWoodsStatueTile(wStatue, target.X, target.Y) ? wStatue : null;
+            bool woodsStatueUnlockedBefore = woodsStatueTarget != null && woodsStatueTarget.hasUnlockedStatue.Value;
+            bool woodsStatueFoundBefore = woodsStatueTarget != null && woodsStatueTarget.localPlayerHasFoundStardrop();
 
             bool ok;
             if (npc != null)
@@ -2677,6 +2737,48 @@ namespace BlindWhaleFarmer
                     yield return s;
                 yield return ActionResult.Success($"已取回 {claimingTool.DisplayName}");
                 yield break;
+            }
+
+            if (woodsStatueTarget != null)
+            {
+                if (!woodsStatueUnlockedBefore && handBefore?.QualifiedItemId == "(O)417")
+                {
+                    // Woods.checkAction 设 statueTimer=1000、freezePause=1000，计时结束后才调 statueAnimation 把 hasUnlockedStatue 设为 true
+                    for (int t = 0; t < 120 && Game1.currentLocation == woodsStatueTarget && !woodsStatueTarget.hasUnlockedStatue.Value
+                        && (Player.freezePause > 0 || t < 75); t++)
+                        yield return null;
+                    foreach (var s in WaitTicks(10))
+                        yield return s;
+                    if (woodsStatueTarget.hasUnlockedStatue.Value)
+                    {
+                        string next = Player.freeSpotsInInventory() > 0
+                            ? $"现在再对 ({target.X},{target.Y}) 用 interact（不用带物品）即可领取星之果实"
+                            : $"现在背包没有空位，先腾出至少 1 个空位后再对 ({target.X},{target.Y}) 用 interact 领取星之果实";
+                        yield return ActionResult.Success($"已将宝石甜莓献给 ({target.X},{target.Y}) 的老大师卡诺利雕像，雕像眼睛变红了！{next}");
+                        yield break;
+                    }
+                }
+                else if (woodsStatueUnlockedBefore && !woodsStatueFoundBefore)
+                {
+                    foreach (var s in WaitTicks(15))
+                        yield return s;
+                    if (woodsStatueTarget.localPlayerHasFoundStardrop())
+                    {
+                        string menuNote = Game1.activeClickableMenu != null ? $"\n{observer.DescribeMenu()}" : "";
+                        yield return ActionResult.Success($"已从 ({target.X},{target.Y}) 的老大师卡诺利雕像领取星之果实！体力上限已永久提升{menuNote}");
+                        yield break;
+                    }
+                    if (Player.freeSpotsInInventory() <= 0)
+                    {
+                        yield return ActionResult.Fail($"背包已满，无法从 ({target.X},{target.Y}) 的老大师卡诺利雕像领取星之果实：请先腾出至少 1 个背包空位再 interact");
+                        yield break;
+                    }
+                }
+                else if (woodsStatueFoundBefore)
+                {
+                    yield return ActionResult.Success($"({target.X},{target.Y}) 的老大师卡诺利雕像已经领过星之果实了，不会再给第二个");
+                    yield break;
+                }
             }
 
             foreach (var s in WaitTicks(npc is StardewValley.Characters.Raccoon ? 35 : 25))
@@ -2784,11 +2886,16 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
-            if (machine != null && machine.heldObject.Value != null && machine.heldObject.Value != heldBefore)
+            if (npc != null && !spouseKissedBefore && npc.hasBeenKissedToday.Value)
+                yield return ActionResult.Success($"亲吻了配偶 {npc.displayName}（今天首次亲吻 +10 好感，已解除疲惫）");
+            else if (machine != null && machine.heldObject.Value != null && machine.heldObject.Value != heldBefore)
                 yield return ActionResult.Success($"把 {handBefore?.DisplayName} 放进了 ({target.X},{target.Y}) 的{machine.DisplayName}，正在做{machine.heldObject.Value.DisplayName}"
                     + (machine.MinutesUntilReady > 0 ? $"，约 {machine.MinutesUntilReady} 分钟（游戏时间）后好" : ""));
             else if (Game1.activeClickableMenu != null && Game1.activeClickableMenu != before)
-                yield return ActionResult.Success("交互后打开了界面：\n" + observer.DescribeMenu());
+            {
+                string kissNote = npc != null ? SpouseKissHint(npc) : null;
+                yield return ActionResult.Success("交互后打开了界面：\n" + observer.DescribeMenu() + (kissNote != null ? "\n" + kissNote : ""));
+            }
             else if (Game1.currentLocation != fromLoc)
             {
                 var pt = Player.TilePoint;
@@ -2871,6 +2978,9 @@ namespace BlindWhaleFarmer
                 for (int y = center.Y - radius; y <= center.Y + radius; y++)
                     if (Loc.isTileOnMap(x, y) && Loc.doesTileHaveProperty(x, y, "Action", "Buildings") is { } action)
                         Add(new Point(x, y), "地图动作 " + action.Split(' ')[0]);
+            if (Loc is Woods nearbyWoods)
+                foreach (var sp in Observer.FindWoodsStatueTiles(nearbyWoods))
+                    Add(sp, "老大师卡诺利雕像");
             return found.Count == 0 ? null : string.Join("、", found.OrderBy(f => f.Dist).Take(6).Select(f => f.Text));
         }
 
@@ -3156,10 +3266,29 @@ namespace BlindWhaleFarmer
         private static string SoilPlacementId(SObject item) =>
             item.Category == SObject.fertilizerCategory ? item.QualifiedItemId : item.ItemId;
 
+        internal enum SeedPlantingKind
+        {
+            CropSeed,
+            Fertilizer,
+            WildTreeSeed,
+            OtherSapling
+        }
+
+        internal static SeedPlantingKind ClassifySeedPlantingKind(bool isFertilizer, bool isWildTreeSeed, bool isSapling)
+        {
+            if (isFertilizer)
+                return SeedPlantingKind.Fertilizer;
+            if (isWildTreeSeed)
+                return SeedPlantingKind.WildTreeSeed;
+            if (isSapling)
+                return SeedPlantingKind.OtherSapling;
+            return SeedPlantingKind.CropSeed;
+        }
+
         /// <summary>
-        /// 这一格物理上放不放得下（不管规矩）。种子、肥料要没种东西、也没放东西的耕地；其他东西用游戏自己的
-        /// Object.canBePlacedHere 判断（Utility.tryToPlaceItem 真正放的时候也用它），所以洒水器、稻草人放在空耕地上是可以的，
-        /// 蟹笼要水面、采脂器要树。路过的村民、玩家不算挡着（放的时候他们多半已经走开了）。放得下返回 null。
+        /// 这一格物理上放不放得下（不管规矩）。作物种子、肥料要没种东西、也没放东西的耕地；野树种子、果树苗、茶苗和其他东西用游戏自己的
+        /// Object.canBePlacedHere 判断（Utility.tryToPlaceItem 真正放的时候也用它），所以野树种子可直接种在铁路/农场等室外可挖空地上，
+        /// 洒水器、稻草人放在空耕地上是可以的，蟹笼要水面、采脂器要树。路过的村民、玩家不算挡着（放的时候他们多半已经走开了）。放得下返回 null。
         /// </summary>
         internal static string PlaceableProblem(GameLocation loc, Item item, Point t)
         {
@@ -3169,16 +3298,13 @@ namespace BlindWhaleFarmer
                 return $"({t.X},{t.Y}) 不在地图内";
             if (loc.Objects.TryGetValue(v, out var there))
                 return $"({t.X},{t.Y}) 上已经有{there.DisplayName}";
-            if (IsSeedLike(item))
+            if (item is SObject soilObj && IsSoilPlantingItem(soilObj))
             {
                 if (!loc.terrainFeatures.TryGetValue(v, out var tf) || tf is not HoeDirt dirt)
                     return $"{name}要放在耕地上，({t.X},{t.Y}) 不是耕地（先用锄头锄地）";
                 if (dirt.crop != null)
                     return $"({t.X},{t.Y}) 的耕地上已经种着东西，{name}要放在没种东西的耕地上";
-                var material = (SObject)item;
-                return IsSoilPlantingItem(material)
-                    ? SoilPlantingProblem(loc, t, dirt, SoilPlacementId(material), item.Category == SObject.fertilizerCategory)
-                    : null;
+                return SoilPlantingProblem(loc, t, dirt, SoilPlacementId(soilObj), item.Category == SObject.fertilizerCategory);
             }
             if (!item.isPlaceable())
                 return $"{name}不能放在地上";
@@ -3187,7 +3313,15 @@ namespace BlindWhaleFarmer
                 return loc.CanItemBePlacedHere(v) ? null : $"({t.X},{t.Y}) 被挡着，放不了{name}";
             const CollisionMask notPeople = CollisionMask.All & ~CollisionMask.Characters & ~CollisionMask.Farmers;
             if (!item.canBePlacedHere(loc, v, notPeople))
+            {
+                if (item is SObject sapling && sapling.isSapling())
+                {
+                    if (sapling.IsWildTreeSapling())
+                        return $"({t.X},{t.Y}) 种不下{name}（树种子不需要耕地，但需要室外可种树且无障碍的空地）";
+                    return $"({t.X},{t.Y}) 种不下{name}（果树苗/茶苗不需要耕地，但需要空地；果树苗周围 3×3 需空出）";
+                }
                 return $"({t.X},{t.Y}) 放不了{name}（{Observer.ClassifyFeature(loc, v).name ?? (loc.isWaterTile(t.X, t.Y) ? "是水面" : "被挡着或者不是能放东西的地面")}）";
+            }
             return null;
         }
 
@@ -3245,9 +3379,10 @@ namespace BlindWhaleFarmer
             var selected = (SObject)Player.Items[idx];
             bool soilPlacement = IsSoilPlantingItem(selected);
             bool fertilizing = selected.Category == SObject.fertilizerCategory;
-            // 显式指定施肥位置时允许已有作物，自动找位仍只挑空耕地。
-            string physicalProblem = soilPlacement ? SoilTargetProblem(loc, target, SoilPlacementId(selected), fertilizing, allowGardenPot: true)
-                : IsSeedLike(selected) ? null : PlaceableProblem(loc, selected, target);
+            // 显式指定施肥位置时允许已有作物，自动找位仍只挑空耕地；野树种子、果树苗、茶苗走原版 PlaceableProblem（canBePlacedHere），不要求耕地。
+            string physicalProblem = soilPlacement
+                ? SoilTargetProblem(loc, target, SoilPlacementId(selected), fertilizing, allowGardenPot: true)
+                : PlaceableProblem(loc, selected, target);
             if (physicalProblem != null)
             {
                 yield return ActionResult.Fail(soilPlacement ? $"不能在 ({x},{y}) 放置 {selected.DisplayName}：{physicalProblem}" : physicalProblem);
@@ -3359,7 +3494,9 @@ namespace BlindWhaleFarmer
             yield return placed
                 ? ActionResult.Success($"已在 ({x},{y}) 放置/种下 {name}{fertTag}" + (isSprinkler ? $"，能浇到 {sprinklerGain} 格耕地" : "") + (chestHint ?? ""))
                 : ActionResult.Fail(soilProblem != null ? $"不能在 ({x},{y}) 放置 {name}：{soilProblem}"
-                    : $"不能在 ({x},{y}) 放置 {name}（种子需要空耕地且当季可种；物品需要空地）");
+                    : item.isSapling()
+                        ? $"不能在 ({x},{y}) 种下 {name}（树种子/树苗不需要耕地，但需要可种树且无障碍的空地；果树苗周围 3×3 需空出）"
+                        : $"不能在 ({x},{y}) 放置 {name}（种子需要空耕地且当季可种；物品需要空地）");
         }
 
         // ───────────────────────── 批量农活 ─────────────────────────
@@ -3931,6 +4068,21 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var seed = (SObject)Player.Items[idx];
+            var seedKind = ClassifySeedPlantingKind(
+                seed.Category == SObject.fertilizerCategory,
+                seed.IsWildTreeSapling(),
+                seed.isSapling());
+            if (seedKind == SeedPlantingKind.WildTreeSeed)
+            {
+                foreach (var s in PlantWildTreeSeeds(seed, idx, x1, y1, x2, y2, max))
+                    yield return s;
+                yield break;
+            }
+            if (seedKind == SeedPlantingKind.OtherSapling)
+            {
+                yield return ActionResult.Fail($"{seed.DisplayName} 不需要耕地，请用 place_item 指定坐标种在空地上（果树苗周围 3×3 需空出）");
+                yield break;
+            }
             string seedName = seed.DisplayName;
             string seedId = seed.ItemId;
             string seedQid = seed.QualifiedItemId;
@@ -4129,6 +4281,107 @@ namespace BlindWhaleFarmer
             if (done == 0 && err == null)
                 err = "没有能种的耕地" + (loc is Farm && SuggestFieldExpansion(loc) is string ext ? "，" + ext : "");
             yield return done > 0 ? ActionResult.Success(msg + (err != null ? "；" + err : "")) : ActionResult.Fail(msg + "；" + err);
+        }
+
+        /// <summary>
+        /// 在空地上批量种野树种子（橡子、枫树种子、松果、桃花心木种子、苔藓种子、神秘树种子等）。
+        /// 原版野树种子直接用 Object.canBePlacedHere → canPlaceWildTreeSeed 判断，不需要先锄成耕地（铁路、农场、森林等室外可挖空地均可直接种）。
+        /// </summary>
+        private IEnumerable<object> PlantWildTreeSeeds(SObject seed, int idx, int? x1, int? y1, int? x2, int? y2, int max)
+        {
+            if (Blocked(out string why))
+            {
+                yield return ActionResult.Fail(why);
+                yield break;
+            }
+            string seedName = seed.DisplayName;
+            string seedQid = seed.QualifiedItemId;
+            if (ReservedChecker()(seed) == PlayerReserved)
+            {
+                yield return ActionResult.Fail($"{seedName} 是玩家要求保留的，不能种，换别的种子");
+                yield break;
+            }
+            var loc = Loc;
+            int MaterialsLeft() => Player.Items.Where(it => it != null && it.QualifiedItemId == seedQid).Sum(it => it.Stack);
+            int mapW = Pathfinder.MapWidth(loc), mapH = Pathfinder.MapHeight(loc);
+            int minX = x1.HasValue ? Math.Clamp(Math.Min(x1.Value, x2 ?? x1.Value), 0, Math.Max(0, mapW - 1)) : 0;
+            int maxX = x1.HasValue ? Math.Clamp(Math.Max(x1.Value, x2 ?? x1.Value), 0, Math.Max(0, mapW - 1)) : Math.Max(0, mapW - 1);
+            int minY = y1.HasValue ? Math.Clamp(Math.Min(y1.Value, y2 ?? y1.Value), 0, Math.Max(0, mapH - 1)) : 0;
+            int maxY = y1.HasValue ? Math.Clamp(Math.Max(y1.Value, y2 ?? y1.Value), 0, Math.Max(0, mapH - 1)) : Math.Max(0, mapH - 1);
+            const CollisionMask notPeople = CollisionMask.All & ~CollisionMask.Characters & ~CollisionMask.Farmers;
+            var tiles = new List<Point>();
+            for (int ty = minY; ty <= maxY; ty++)
+            {
+                for (int tx = minX; tx <= maxX; tx++)
+                {
+                    var v = new Vector2(tx, ty);
+                    if (loc.Objects.ContainsKey(v))
+                        continue;
+                    if (loc.terrainFeatures.TryGetValue(v, out var tf) && tf is HoeDirt { crop: not null })
+                        continue;
+                    if (seed.canBePlacedHere(loc, v, notPeople))
+                        tiles.Add(new Point(tx, ty));
+                }
+            }
+            if (tiles.Count == 0)
+            {
+                yield return ActionResult.Fail($"种下了 0 棵 {seedName}，剩余种子 {MaterialsLeft()} 颗；没有可种 {seedName} 的空地（树种子不需要耕地，但需要室外可种树且无障碍的地面）");
+                yield break;
+            }
+            var order = Util.NearestOrder(Player.TilePoint, tiles).ToList();
+            int limit = Math.Clamp(max, 1, Math.Max(order.Count, 2000));
+            int done = 0;
+            string err = null;
+            var o = new Outcome();
+            foreach (var p in order.Take(limit))
+            {
+                if (Player.Items[idx] == null || Player.Items[idx].QualifiedItemId != seedQid)
+                {
+                    int nextIdx = -1;
+                    for (int i = 0; i < Player.Items.Count; i++)
+                    {
+                        if (Player.Items[i] is { } it && it.QualifiedItemId == seedQid && ReservedChecker()(it) != PlayerReserved)
+                        {
+                            nextIdx = i;
+                            break;
+                        }
+                    }
+                    if (nextIdx < 0)
+                    {
+                        err = "种子用完了";
+                        break;
+                    }
+                    idx = nextIdx;
+                }
+                foreach (var s in GoAdjacent(p, o))
+                    yield return s;
+                if (!o.Ok)
+                {
+                    err = o.Message;
+                    if (Blocked(out _))
+                        break;
+                    continue;
+                }
+                if (Loc != loc || Player.Items[idx] is not SObject item || item.QualifiedItemId != seedQid
+                    || item.Stack <= 0 || ReservedChecker()(item) == PlayerReserved)
+                {
+                    err = "到场后地图或背包发生变化，无法继续种树";
+                    break;
+                }
+                Player.CurrentToolIndex = idx;
+                bool placed = Utility.tryToPlaceItem(loc, item, p.X * 64 + 32, p.Y * 64 + 32)
+                    && loc.terrainFeatures.TryGetValue(p.ToVector2(), out var afterTf) && afterTf is Tree;
+                if (placed)
+                    done++;
+                else
+                    err = $"({p.X},{p.Y}) 没能种下 {seedName}";
+                foreach (var s in WaitTicks(4))
+                    yield return s;
+            }
+            string summary = $"种下了 {done} 棵 {seedName}，剩余种子 {MaterialsLeft()} 颗";
+            yield return done > 0
+                ? ActionResult.Success(summary + (err != null ? "；" + err : ""))
+                : ActionResult.Fail(summary + (err != null ? "；" + err : "；没有能种的空地"));
         }
 
         private IEnumerable<object> RefillWateringCan(int canIdx, Outcome o)
@@ -5060,6 +5313,18 @@ namespace BlindWhaleFarmer
             return parts.Count > 0 ? "保留了 " + string.Join("、", parts) : null;
         }
 
+        /// <summary>clear_area 结束时若区域内仍有 2x2 大树桩（600），明确说明数量与原因（斧头等级不够/体力不够），不再静默跳过。</summary>
+        internal static string FormatRemainingStumpsNote(int remainingStumps, int axeUpgradeLevel, bool staminaLow)
+        {
+            if (remainingStumps <= 0)
+                return null;
+            if (axeUpgradeLevel < 1)
+                return $"剩下 {remainingStumps} 处大树桩，需要铜斧才能砍";
+            if (staminaLow)
+                return $"剩下 {remainingStumps} 处大树桩，体力不够未砍完";
+            return $"剩下 {remainingStumps} 处大树桩（走不到或达到单次上限）";
+        }
+
         private static bool HasScytheProtectedNear(GameLocation loc, Point p, bool includeTrees, int radius = 3)
         {
             for (int dx = -radius; dx <= radius; dx++)
@@ -5140,9 +5405,15 @@ namespace BlindWhaleFarmer
                     missingByTool[missingKey] = missingByTool.GetValueOrDefault(missingKey) + 1;
             }
             jobs.RemoveAll(j => j.tool < 0);
+            int axeLevel = axe >= 0 && Player.Items[axe] is Tool axeTool ? axeTool.UpgradeLevel : -1;
+            var stumpsInArea = loc.resourceClumps
+                .Where(c => c is not GiantCrop && c.parentSheetIndex.Value == 600
+                    && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
+                .OrderBy(c => Util.Manhattan(new Point((int)c.Tile.X, (int)c.Tile.Y), Player.TilePoint))
+                .ToList();
             string missingNote = FormatMissingClutterTools(missingByTool);
             string preservedNote = FormatClearAreaPreservedNote(skippedTrees, skippedFruitTrees, includeTrees);
-            if (jobs.Count == 0)
+            if (jobs.Count == 0 && (stumpsInArea.Count == 0 || axeLevel < 1))
             {
                 // 只说区域里真有的：大型障碍物（大树桩、大原木、大石头）存放在 resourceClumps 里，ClassifyFeature 不会返回 'R'
                 var left = RectTiles(cx1, cy1, cx2, cy2, 20000).Where(p => onlyTiles == null || onlyTiles.Contains(p)).Select(p => Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).Item1).ToList();
@@ -5151,13 +5422,15 @@ namespace BlindWhaleFarmer
                     notes.Add(missingNote);
                 if (left.Contains('d'))
                     notes.Add("有枯死作物需要用镰刀（或斧头/镐子）清除");
-                var clumps = loc.resourceClumps
-                    .Where(c => c is not GiantCrop && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
+                if (FormatRemainingStumpsNote(stumpsInArea.Count, axeLevel, staminaLow: false) is string stumpNote0)
+                    notes.Add(stumpNote0);
+                var otherClumps = loc.resourceClumps
+                    .Where(c => c is not GiantCrop && c.parentSheetIndex.Value != 600 && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
                     .Select(c => new Point((int)c.Tile.X, (int)c.Tile.Y))
                     .OrderBy(p => Util.Manhattan(p, Player.TilePoint))
                     .ToList();
-                if (clumps.Count > 0)
-                    notes.Add($"有 {clumps.Count} 处大型障碍物 R（大树桩/大原木/大石头等，需升级斧头或镐子用 use_tool 逐个清理）：{Util.Coords(clumps, 8)}");
+                if (otherClumps.Count > 0)
+                    notes.Add($"有 {otherClumps.Count} 处大型障碍物 R（大原木/大石头等，需升级斧头或镐子用 use_tool 逐个清理）：{Util.Coords(otherClumps, 8)}");
                 if (preservedNote != null)
                     notes.Add(preservedNote);
                 if (wholeMap && left.Contains('"'))
@@ -5165,11 +5438,13 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success("区域内没有可以清理的东西" + (notes.Count > 0 ? "（" + string.Join("；", notes) + "）" : ""));
                 yield break;
             }
-            int totalJobs = jobs.Count;
+            int totalJobs = jobs.Count + (axeLevel >= 1 ? stumpsInArea.Count : 0);
             var me0 = Player.TilePoint;
             jobs = jobs.OrderBy(j => Util.Manhattan(j.p, me0)).Take(60).ToList();
             var order = Util.NearestOrder(Player.TilePoint, jobs.Select(j => j.p));
-            int cleared = 0, deadCleared = 0, unreachable = 0;
+            int cleared = 0, deadCleared = 0, stumpsCleared = 0, unreachable = 0;
+            bool stumpStaminaLow = false;
+            var clearedPoints = new List<Point>();
             string err = null;
             var o = new Outcome();
             foreach (var p in order)
@@ -5239,15 +5514,72 @@ namespace BlindWhaleFarmer
                 if (afterCh != job.ch || TileName(p) != before)
                 {
                     cleared++;
+                    clearedPoints.Add(p);
                     if (job.ch == 'd')
                         deadCleared++;
                 }
             }
-            string msg = $"清理了 {cleared}/{order.Count} 处，剩余体力 {(int)Player.Stamina}";
+            // 斧头达到铜斧及以上时，顺便把区域内的 2x2 大树桩（600）一起砍掉
+            int stumpQuota = Math.Max(0, 60 - order.Count);
+            if (axeLevel >= 1 && stumpQuota > 0 && stumpsInArea.Count > 0 && err == null && !Blocked(out _))
+            {
+                foreach (var stump in stumpsInArea.Take(stumpQuota))
+                {
+                    if (!loc.resourceClumps.Contains(stump))
+                        continue;
+                    if (Player.Stamina < 10)
+                    {
+                        stumpStaminaLow = true;
+                        break;
+                    }
+                    var tiles = ClumpTiles(stump);
+                    foreach (var s in GoAdjacentToAny(tiles, o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        if (Blocked(out _)) { err = o.Message; break; }
+                        unreachable++;
+                        o.Succeed();
+                        continue;
+                    }
+                    var hitTile = tiles.OrderBy(p => Util.Manhattan(p, Player.TilePoint)).First();
+                    for (int hit = 0; hit < 16 && loc.resourceClumps.Contains(stump); hit++)
+                    {
+                        if (Player.Stamina < 4)
+                        {
+                            stumpStaminaLow = true;
+                            break;
+                        }
+                        foreach (var s in UseToolOnce(axe, hitTile, o))
+                            yield return s;
+                        if (!o.Ok)
+                            break;
+                    }
+                    if (!o.Ok)
+                    {
+                        err = o.Message;
+                        break;
+                    }
+                    if (!loc.resourceClumps.Contains(stump))
+                    {
+                        cleared++;
+                        stumpsCleared++;
+                        clearedPoints.Add(hitTile);
+                    }
+                }
+            }
+            int remainingStumps = loc.resourceClumps.Count(c => c is not GiantCrop && c.parentSheetIndex.Value == 600
+                && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))));
+            int plannedTotal = order.Count + (axeLevel >= 1 ? Math.Min(stumpQuota, stumpsInArea.Count) : 0);
+            string msg = $"清理了 {cleared}/{plannedTotal} 处，剩余体力 {(int)Player.Stamina}";
+            if (stumpsCleared > 0)
+                msg += $"（含大树桩 {stumpsCleared} 处）";
             if (deadCleared > 0)
                 msg += $"（其中清理枯死作物 {deadCleared} 格，留下的空耕地可直接 plant_seeds）";
             if (totalJobs > 60)
                 msg += $"（一次最多处理 60 处，这次先清了离你最近的，区域里还有约 {totalJobs - cleared} 处，体力够就再调用一次）";
+            if (FormatRemainingStumpsNote(remainingStumps, axeLevel, stumpStaminaLow) is string stumpLeft)
+                msg += "；" + stumpLeft;
             if (unreachable > 0)
                 msg += $"；{unreachable} 处走不到旁边（被围住或在水边、悬崖上），跳过了";
             if (missingNote != null)
@@ -5255,10 +5587,10 @@ namespace BlindWhaleFarmer
             if (preservedNote != null)
                 msg += "；" + preservedNote;
             // 敲完马上走开时掉落物还在弹，不会被吸过来：最后回头把这次清过的那一片的掉落物捡一遍（清整张图时不满地图跑）
-            if (!Blocked(out _))
+            if (!Blocked(out _) && clearedPoints.Count > 0)
             {
                 var pickup = new List<string>();
-                int bx1 = order.Min(q => q.X), by1 = order.Min(q => q.Y), bx2 = order.Max(q => q.X), by2 = order.Max(q => q.Y);
+                int bx1 = clearedPoints.Min(q => q.X), by1 = clearedPoints.Min(q => q.Y), bx2 = clearedPoints.Max(q => q.X), by2 = clearedPoints.Max(q => q.Y);
                 foreach (var s in CollectDebris(new Rectangle(bx1 - 8, by1 - 8, bx2 - bx1 + 17, by2 - by1 + 17), pickup, 120))
                     yield return s;
                 if (pickup.Count > 0)
@@ -6413,7 +6745,7 @@ namespace BlindWhaleFarmer
             }
             // 种子：这个季节种不熟的先别买（真机春 19 日买了 36 个花椰菜种子，要长 12 天、只剩 9 天，2880g 白花）。
             // 买来留着下个季节、或者种温室的，传 force=true
-            if (!force && salable is SObject seedItem && SeedWontRipen(seedItem, Game1.getFarm(), out int seedGrow, out int seedDaysLeft))
+            if (!force && salable is SObject seedItem && Util.TryGetFarm() is { } buyFarm && SeedWontRipen(seedItem, buyFarm, out int seedGrow, out int seedDaysLeft))
             {
                 yield return ActionResult.Fail($"{salable.DisplayName} 要长 {seedGrow} 天才熟，这个季节只剩 {seedDaysLeft} 天，种在农场上换季那天会枯死，买了也白买。"
                     + "挑熟得快的种子（防风草 4 天、青豆 10 天、土豆 6 天、郁金香 6 天），或者等下个季节再买；买来种温室、姜岛农场，或者留着下个季节种，就再调用一次并传 force=true");
@@ -7606,8 +7938,8 @@ namespace BlindWhaleFarmer
             if (candidates.Count == 0)
                 return null;
 
-            var farm = Game1.getFarm();
-            if (BedtimeFarmArrival(farm, now) is not { } arrival)
+            var farm = Util.TryGetFarm();
+            if (farm == null || BedtimeFarmArrival(farm, now) is not { } arrival)
                 return null;
             var (from, minutes) = arrival;
             var bin = farm.buildings.OfType<ShippingBin>()

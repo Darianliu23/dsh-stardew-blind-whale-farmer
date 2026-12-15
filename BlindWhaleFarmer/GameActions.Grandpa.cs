@@ -49,7 +49,12 @@ namespace BlindWhaleFarmer
         public IEnumerable<object> Grandpa(string action)
         {
             action = (action ?? "status").Trim().ToLowerInvariant();
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             int score = Utility.getGrandpaScore();
             int candlesNow = Utility.getGrandpaCandlesFromScore(score);
             int lit = farm.grandpaScore.Value;

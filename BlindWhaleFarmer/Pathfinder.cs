@@ -195,6 +195,11 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        /// <summary>纯逻辑：判断碰撞箱是否落在姜岛吊桥（SuspensionBridge）可通行桥面内（对照 GameLocation.cs:2554）。</summary>
+        internal static bool IsOnSuspensionBridge(Rectangle rect, IEnumerable<Rectangle> bridgeBounds) =>
+            bridgeBounds != null && bridgeBounds.Any(b =>
+                !b.IsEmpty && rect.Right >= b.X && rect.Left <= b.Right && rect.Top >= b.Top && rect.Bottom <= b.Bottom);
+
         /// <summary>农夫能否站在这一格。用的是农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样；可传 ridingHorse 覆盖步行/骑马碰撞箱）。</summary>
         public static bool IsPassable(GameLocation loc, int x, int y, bool? ridingHorse = null)
         {
@@ -206,6 +211,13 @@ namespace BlindWhaleFarmer
             var rect = FarmerTileBox(x, y, ridingHorse);
             if (IsBlockedByLocationSpecial(loc, rect))
                 return false;
+            // 姜岛吊桥：农夫还没踏上桥时 farmer.onBridge=false，原版 isCollidingPosition 会把桥下水面判成碰撞；桥面本身可通行
+            if (loc is IslandNorth inorth && inorth.suspensionBridges?.Count > 0
+                && IsOnSuspensionBridge(rect, inorth.suspensionBridges.Select(b => b.bridgeBounds)))
+                return true;
+            if (loc is IslandSecret isec && isec.suspensionBridges?.Count > 0
+                && IsOnSuspensionBridge(rect, isec.suspensionBridges.Select(b => b.bridgeBounds)))
+                return true;
             // pathfinding + skipCollisionEffects：只做检测，不触发推开 NPC、草晃动等副作用；NPC 不算障碍（会走开）
             return !loc.isCollidingPosition(rect, Game1.viewport, true, 0, false, Game1.player,
                 pathfinding: true, projectile: false, ignoreCharacterRequirement: false, skipCollisionEffects: true);

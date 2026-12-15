@@ -10,7 +10,10 @@ namespace BlindWhaleFarmer
 {
     internal sealed partial class GameActions
     {
-        internal static bool IsBatchMachine(string id) => id is "(BC)13" or "(BC)25";
+        /// <summary>按 MachineData 判断机器是否支持手动/批量投料（存在 ItemPlacedInMachine 触发规则且有产出）。</summary>
+        internal static bool SupportsItemInputMachine(MachineData data) =>
+            data?.OutputRules?.Any(rule => rule?.OutputItem is { Count: > 0 }
+                && rule.Triggers?.Any(t => t != null && t.Trigger.HasFlag(MachineOutputTrigger.ItemPlacedInMachine)) == true) == true;
 
         internal static bool IsFurnaceId(string id) => id is "(BC)13" or "(BC)HeavyFurnace";
 
@@ -143,7 +146,7 @@ namespace BlindWhaleFarmer
             var outcome = new Outcome();
             var locations = new[] { Loc }.Concat(FarmMachineLocations()).DistinctBy(l => l.NameOrUniqueName).ToList();
             var candidates = locations.SelectMany(EnumerateMachines)
-                .Where(m => IsBatchMachine(m.Object.QualifiedItemId) && m.State == MachineState.Idle
+                .Where(m => SupportsItemInputMachine(m.Data) && m.State == MachineState.Idle
                     && MatchesMachineFilter(machineSpec, m.Object.DisplayName, m.Object.Name, m.Object.QualifiedItemId, null, null, null)
                     && BatchTrigger(m, selected) != null)
                 .GroupBy(m => m.Location.NameOrUniqueName)
@@ -151,7 +154,8 @@ namespace BlindWhaleFarmer
             int planned = candidates.Values.Sum(m => m.Count);
             if (planned == 0)
             {
-                yield return ActionResult.Fail($"没有能接收{name}的空闲熔炉或种子生产器。用 list_machines 查状态");
+                string filterNote = string.IsNullOrWhiteSpace(machineSpec) ? "" : $"（筛选：{machineSpec}）";
+                yield return ActionResult.Fail($"没有能接收{name}的空闲加工机{filterNote}。用 list_machines 查状态");
                 yield break;
             }
 

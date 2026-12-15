@@ -900,5 +900,76 @@ partial class Program
         string c3 = Coal(1, 3, 3, 5, "Farm(69,15)有5个");
         Check(c3 != null && c3.Contains("3 台熔炉共需 3 个煤炭") && c3.Contains("还差 2 个") && c3.Contains("煤炭x2"),
             "批量烧矿煤不够时提前算清差额并指引取煤：" + c3);
+
+        // ── 4. 群友 #1844131583 四项修复（野树种子、攻略编码乱码回退、TryGetFarm、联机断连检测） ──
+        var mSeedKind = tActions.GetMethod("ClassifySeedPlantingKind", Any);
+        Check(mSeedKind != null, "存在 GameActions.ClassifySeedPlantingKind");
+        if (mSeedKind != null)
+        {
+            string Kind(bool fert, bool wild, bool sapling) => mSeedKind.Invoke(null, new object[] { fert, wild, sapling })?.ToString();
+            Check(Kind(false, true, true) == "WildTreeSeed", "野树种子分类为 WildTreeSeed（不要求空耕地）");
+            Check(Kind(false, false, true) == "OtherSapling", "果树苗/茶苗分类为 OtherSapling");
+            Check(Kind(true, false, false) == "Fertilizer", "肥料分类为 Fertilizer");
+            Check(Kind(false, false, false) == "CropSeed", "普通作物种子分类为 CropSeed");
+        }
+
+        var tGuide = asm.GetType("BlindWhaleFarmer.Guide");
+        var mGarbled = tGuide?.GetMethod("LooksLikeGarbledGuideFile", Any);
+        var mGuideLoad = tGuide?.GetMethod("Load", Any);
+        Check(mGarbled != null && mGuideLoad != null, "存在 Guide.LooksLikeGarbledGuideFile 与 Guide.Load");
+        if (mGarbled != null && mGuideLoad != null)
+        {
+            Check((bool)mGarbled.Invoke(null, new object[] { "guide/\uFFFD\uFFFD.md" }), "包含 U+FFFD 判定为乱码攻略路径");
+            Check((bool)mGarbled.Invoke(null, new object[] { "guide/鏀荤暐.md" }), "GBK 错解 UTF-8“攻略”判定为乱码攻略路径");
+            Check(!(bool)mGarbled.Invoke(null, new object[] { "guide/攻略.md" }), "正常中文路径不误判为乱码");
+
+            string tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "bwf-guide-fallback-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(tmpDir, "guide"));
+                System.IO.File.WriteAllText(System.IO.Path.Combine(tmpDir, "guide", "攻略.md"), "# 测试主攻略", new UTF8Encoding(false));
+                System.IO.File.WriteAllText(System.IO.Path.Combine(tmpDir, "guide", "钓鱼.md"), "# 测试钓鱼", new UTF8Encoding(false));
+                string loadMsg = (string)mGuideLoad.Invoke(null, new object[] { tmpDir, "guide/\uFFFD\uFFFD.md" });
+                Check(loadMsg.Contains("乱码") && loadMsg.Contains("已自动回退到默认攻略") && loadMsg.Contains("已加载攻略"),
+                    "攻略路径乱码时自动回退加载默认攻略：" + loadMsg);
+                string mainText = (string)tGuide.GetProperty("Text", Any)?.GetValue(null);
+                Check(mainText == "# 测试主攻略", "回退后主攻略正文正确加载");
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(tmpDir))
+                    System.IO.Directory.Delete(tmpDir, recursive: true);
+            }
+        }
+
+        var mDisc = tActions.GetMethod("IsMultiplayerClientDisconnected", Any);
+        Check(mDisc != null, "存在 GameActions.IsMultiplayerClientDisconnected");
+        if (mDisc != null)
+        {
+            bool Disc(bool isClient, bool clientNull, bool timedOut, bool pending)
+                => (bool)mDisc.Invoke(null, new object[] { isClient, clientNull, timedOut, pending });
+            Check(!Disc(false, true, false, false), "单机/主机不判定为客户端断连");
+            Check(!Disc(true, false, false, false), "正常联机客户端不判定为断连");
+            Check(Disc(true, true, false, false), "联机客户端 Game1.client 为 null 判定为断连");
+            Check(Disc(true, false, true, false), "联机客户端 timedOut 判定为断连");
+            Check(Disc(true, false, false, true), "联机客户端 pendingDisconnect!=None 判定为断连");
+        }
+
+        var tUtil = asm.GetType("BlindWhaleFarmer.Util");
+        Check(tUtil?.GetMethod("TryGetFarm", Any) != null, "存在 Util.TryGetFarm 安全获取农场场景");
+        string dir = AppContext.BaseDirectory;
+        while (dir != null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir, "BlindWhaleFarmer")))
+            dir = System.IO.Directory.GetParent(dir)?.FullName;
+        string modSrcDir = dir != null ? System.IO.Path.Combine(dir, "BlindWhaleFarmer") : null;
+        Check(modSrcDir != null, "找到模组源码目录以校验 Game1.getFarm() 用法");
+        if (modSrcDir != null)
+        {
+            var badFarmCalls = System.IO.Directory.GetFiles(modSrcDir, "*.cs")
+                .SelectMany(f => System.IO.File.ReadAllLines(f).Select((line, idx) => (file: System.IO.Path.GetFileName(f), line: idx + 1, text: line)))
+                .Where(x => x.text.Contains("Game1.getFarm()", StringComparison.Ordinal) && !x.text.TrimStart().StartsWith("//"))
+                .ToList();
+            Check(badFarmCalls.Count == 0, "模组源码不再直接调用会抛 KeyNotFoundException 的 Game1.getFarm()："
+                + string.Join(", ", badFarmCalls.Select(x => $"{x.file}:{x.line}")));
+        }
     }
 }

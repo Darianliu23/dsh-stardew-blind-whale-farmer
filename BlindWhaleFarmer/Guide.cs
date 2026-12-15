@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace BlindWhaleFarmer
 {
@@ -62,6 +63,20 @@ namespace BlindWhaleFarmer
         public static void SetOverrides(Dictionary<string, string> map) =>
             overrides = map?.Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value) ?? new();
 
+        /// <summary>判断配置里的攻略文件名是否疑似因非 UTF-8 编码读取成了乱码（如包含替换字符 U+FFFD，或常见 GBK/Latin1 错解“攻略”）。</summary>
+        internal static bool LooksLikeGarbledGuideFile(string file)
+        {
+            if (string.IsNullOrWhiteSpace(file))
+                return false;
+            if (file.IndexOf('\uFFFD') >= 0)
+                return true;
+            string norm = file.Replace('\\', '/').Trim();
+            // UTF-8 的“攻略”被当成 GBK/GB18030 解码会变成“鏀荤暐”，被当成 Latin1/Windows-1252 解码会含 “æ”/“ç”
+            if (norm.Contains("鏀荤暐", StringComparison.Ordinal) || norm.Contains("æ»ç¥", StringComparison.Ordinal))
+                return true;
+            return false;
+        }
+
         /// <summary>从模组目录读取主攻略和同目录的专题，返回一行给日志看的说明。file 可以是相对模组目录的路径或绝对路径。</summary>
         public static string Load(string modDir, string file)
         {
@@ -69,21 +84,39 @@ namespace BlindWhaleFarmer
                 file = DefaultFile;
             string path = Path.IsPathRooted(file) ? file : Path.Combine(modDir, file);
             fromFiles.Clear();
-            mainName = Path.GetFileNameWithoutExtension(path);
+            string fallbackNote = null;
             try
             {
                 if (!File.Exists(path))
-                    return $"没有找到攻略文件 {path}，AI 只使用基本操作规则";
+                {
+                    string defaultPath = Path.Combine(modDir, DefaultFile);
+                    if (!string.Equals(path, defaultPath, StringComparison.OrdinalIgnoreCase) && File.Exists(defaultPath))
+                    {
+                        bool garbled = LooksLikeGarbledGuideFile(file);
+                        fallbackNote = garbled
+                            ? $"配置中的攻略路径 {path} 疑似因非 UTF-8 编码乱码而找不到，已自动回退到默认攻略 {DefaultFile}"
+                            : $"没有找到攻略文件 {path}（若路径含中文请确认 config.json 为 UTF-8 编码），已自动回退到默认攻略 {DefaultFile}";
+                        file = DefaultFile;
+                        path = defaultPath;
+                    }
+                    else
+                    {
+                        mainName = Path.GetFileNameWithoutExtension(path);
+                        return $"没有找到攻略文件 {path}，AI 只使用基本操作规则";
+                    }
+                }
+                mainName = Path.GetFileNameWithoutExtension(path);
                 foreach (var md in Directory.GetFiles(Path.GetDirectoryName(path), "*.md"))
                 {
                     string topic = Path.GetFileNameWithoutExtension(md);
                     // 改名前的旧主攻略（zh-CN.md）更新模组后可能还留在游戏目录里，别把它当成专题
                     if (topic == Path.GetFileNameWithoutExtension(LegacyDefaultFile) && topic != mainName)
                         continue;
-                    fromFiles[topic] = File.ReadAllText(md).Trim();
+                    fromFiles[topic] = File.ReadAllText(md, Encoding.UTF8).Trim();
                 }
                 var topics = Topics;
-                return $"已加载攻略 {file}（{Text.Length} 字）" + (topics.Count > 0 ? $"，专题：{string.Join("、", topics)}" : "");
+                string loaded = $"已加载攻略 {file}（{Text.Length} 字）" + (topics.Count > 0 ? $"，专题：{string.Join("、", topics)}" : "");
+                return fallbackNote != null ? $"{fallbackNote}；{loaded}" : loaded;
             }
             catch (Exception ex)
             {

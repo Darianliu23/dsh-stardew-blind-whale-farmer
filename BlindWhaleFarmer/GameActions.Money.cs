@@ -50,7 +50,7 @@ namespace BlindWhaleFarmer
         private static int CountEverywhere(string qualifiedId)
         {
             int n = Player.Items.Where(i => i?.QualifiedItemId == qualifiedId).Sum(i => i.Stack);
-            if (Game1.getFarm() is { } farm)
+            if (Util.TryGetFarm() is { } farm)
                 foreach (var (_, chest) in PlayerChests(farm))
                     n += chest.GetItemsForPlayer().Where(i => i?.QualifiedItemId == qualifiedId).Sum(i => i.Stack);
             return n;
@@ -99,7 +99,7 @@ namespace BlindWhaleFarmer
             else if (Player.HouseUpgradeLevel == 1 && money >= 65000)
                 tips.Add($"再升级房子：65000g + 100 硬木（你有 {hardwood}）");
 
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
             bool Has(string type) => farm?.buildings.Any(b => b.buildingType.Value == type) == true;
             if (farm != null)
             {

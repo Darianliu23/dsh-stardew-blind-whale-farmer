@@ -892,7 +892,7 @@ namespace BlindWhaleFarmer
         /// <summary>血量到这个数才跳竖井：一次最多连降 15 层、掉 45 点血，跳完还要剩三成血应付下面的怪。</summary>
         private static int ShaftSafeHealth => 45 + (int)(Player.maxHealth * 0.3f);
 
-        internal enum MineGoal { Balanced, Descent, Ore, Coal, Gems }
+        internal enum MineGoal { Balanced, Descent, Ore, Coal, Gems, Monsters }
 
         internal enum MineNodeTier
         {
@@ -908,8 +908,99 @@ namespace BlindWhaleFarmer
             "ore" => MineGoal.Ore,
             "coal" => MineGoal.Coal,
             "gems" => MineGoal.Gems,
+            "monsters" or "monster" or "slay" or "打怪" or "怪" => MineGoal.Monsters,
             _ => null
         };
+
+        /// <summary>解析 explore_mine 的 nodes 矿种筛选参数（如 "铁,金"、"iron,coal"）。空返回 null；含未知词返回 null 且设 unknown。</summary>
+        internal static HashSet<MineNodeTier> ParseMineNodeFilter(string nodes, out string unknown)
+        {
+            unknown = null;
+            if (string.IsNullOrWhiteSpace(nodes))
+                return null;
+            var set = new HashSet<MineNodeTier>();
+            var parts = nodes.Split(new[] { ',', '，', '、', ' ', ';', '；', '/', '|' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var raw in parts)
+            {
+                string key = raw.ToLowerInvariant();
+                switch (key)
+                {
+                    case "铜" or "铜矿" or "copper": set.Add(MineNodeTier.Copper); break;
+                    case "铁" or "铁矿" or "iron": set.Add(MineNodeTier.Iron); break;
+                    case "金" or "金矿" or "gold": set.Add(MineNodeTier.Gold); break;
+                    case "铱" or "铱矿" or "iridium": set.Add(MineNodeTier.Iridium); break;
+                    case "煤" or "煤炭" or "煤矿" or "coal":
+                        set.Add(MineNodeTier.Coal); set.Add(MineNodeTier.CoalStone); set.Add(MineNodeTier.LowCoalStone); break;
+                    case "宝石" or "gem" or "gems": set.Add(MineNodeTier.Gem); break;
+                    case "晶球" or "geode" or "geodes":
+                        set.Add(MineNodeTier.Geode); set.Add(MineNodeTier.FrozenGeode); set.Add(MineNodeTier.MagmaGeode); set.Add(MineNodeTier.OmniGeode); break;
+                    case "神秘" or "神秘石" or "mystic": set.Add(MineNodeTier.Mystic); break;
+                    case "放射性" or "radioactive": set.Add(MineNodeTier.Radioactive); break;
+                    case "三花蛋" or "calico": set.Add(MineNodeTier.CalicoEgg); break;
+                    case "火山" or "火山晶石" or "cinder": set.Add(MineNodeTier.CinderShard); break;
+                    case "骨头" or "骨头矿" or "bone": set.Add(MineNodeTier.Bone); break;
+                    case "黏土" or "粘土" or "clay": set.Add(MineNodeTier.Clay); break;
+                    default:
+                        unknown = raw;
+                        return null;
+                }
+            }
+            return set.Count == 0 ? null : set;
+        }
+
+        internal static bool PreferMineNodesFirst(MineGoal goal, bool hasNodeFilter) =>
+            hasNodeFilter || goal is MineGoal.Ore or MineGoal.Coal or MineGoal.Gems;
+
+        internal static int EffectiveMineScore(MineNodeTier tier, MineGoal goal, ISet<MineNodeTier> nodeFilter)
+        {
+            if (nodeFilter != null)
+            {
+                if (!nodeFilter.Contains(tier))
+                    return 0;
+                var baseGoal = goal is MineGoal.Descent or MineGoal.Monsters ? MineGoal.Ore : goal;
+                return Math.Max(10, ScoreMineNodeTier(tier, baseGoal));
+            }
+            return ScoreMineNodeTier(tier, goal);
+        }
+
+        /// <summary>按星露谷源码（MineShaft.populateLevel / SlayMonsterQuest）给出常见打怪任务目标的刷新层段。</summary>
+        internal static (int minLevel, int maxLevel, string whereHint)? MonsterFloorRange(string monsterName)
+        {
+            if (string.IsNullOrWhiteSpace(monsterName))
+                return null;
+            return monsterName.Trim().ToLowerInvariant() switch
+            {
+                "green slime" => (1, 39, "矿井 1~39 层（start_level=5/15/25）"),
+                "duggy" => (6, 29, "矿井 6~29 层泥土地（start_level=5/15）"),
+                "rock crab" => (1, 29, "矿井 1~29 层（start_level=5/15）"),
+                "bat" => (31, 39, "矿井 31~39 层（start_level=30）"),
+                "frost jelly" or "frost bat" or "dust spirit" => (41, 79, "矿井 41~79 层（start_level=45/55/65）"),
+                "ghost" => (51, 79, "矿井 51~79 层（start_level=55/65）"),
+                "skeleton" => (71, 79, "矿井 71~79 层（start_level=70）"),
+                "sludge" or "red sludge" or "purple sludge" or "lava crab" or "lava bat" or "shadow brute" or "shadow shaman" or "metal head" =>
+                    (81, 119, "矿井 81~119 层（start_level=85/95/105）"),
+                "squid kid" => (91, 119, "矿井 91~119 层（start_level=90/95/105）"),
+                "mummy" or "serpent" => (121, 999, "沙漠骷髅洞穴（where=skull）"),
+                _ => null
+            };
+        }
+
+        internal static bool MatchesSlayQuestMonster(string questMonsterName, string actualMonsterName)
+        {
+            if (string.IsNullOrWhiteSpace(questMonsterName) || string.IsNullOrWhiteSpace(actualMonsterName))
+                return false;
+            return actualMonsterName.Equals(questMonsterName, StringComparison.OrdinalIgnoreCase)
+                || actualMonsterName.Contains(questMonsterName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string FormatMonsterFloorMismatch(string monsterName, int currentLevel)
+        {
+            if (currentLevel <= 0 || MonsterFloorRange(monsterName) is not { } range)
+                return null;
+            if (currentLevel >= range.minLevel && currentLevel <= range.maxLevel)
+                return null;
+            return $"打怪目标「{monsterName}」不在第 {currentLevel} 层出现，建议去{range.whereHint}";
+        }
 
         // GameLocation.cs:14861-15062 是专属掉落；这里只给有额外煤率的石头单列档位。
         // 普通矿层石头仍可能随机出煤、矿或晶球（MineShaft.cs:3670-3709），继续按普通石头找楼梯。
@@ -977,7 +1068,7 @@ namespace BlindWhaleFarmer
             };
             return goal switch
             {
-                MineGoal.Descent => descent,
+                MineGoal.Descent or MineGoal.Monsters => descent,
                 MineGoal.Ore => ore,
                 MineGoal.Coal => coal,
                 MineGoal.Gems => gems,
@@ -987,9 +1078,9 @@ namespace BlindWhaleFarmer
 
         private static int MineNodeDetour(int score, MineGoal goal) => goal == MineGoal.Descent ? 0 : score;
 
-        private static IEnumerable<(Point pt, int score)> ScoredMineStones(GameLocation location, MineGoal goal) =>
+        private static IEnumerable<(Point pt, int score)> ScoredMineStones(GameLocation location, MineGoal goal, ISet<MineNodeTier> nodeFilter = null) =>
             location.objects.Pairs.Where(kv => kv.Value.IsBreakableStone())
-                .Select(kv => (new Point((int)kv.Key.X, (int)kv.Key.Y), ScoreMineNode(kv.Value, location, goal)));
+                .Select(kv => (new Point((int)kv.Key.X, (int)kv.Key.Y), EffectiveMineScore(GetMineNodeTier(kv.Value, location), goal, nodeFilter)));
 
         // 通路已找到才顺手挖。下楼目标只挖站在原路线就够得着的矿；其他目标按真实步数限制绕路。
         private static (Point tile, Point stand)? MineNodeNearExit(GameLocation mine, MineGoal goal,
@@ -1052,6 +1143,8 @@ namespace BlindWhaleFarmer
             private GameLocation last;
 
             public int Rocks { get; private set; }
+            public int SpecialRocks => mined.Values.Sum();
+            public int PlainRocks => Math.Max(0, Rocks - SpecialRocks);
 
             public void Observe(GameLocation location)
             {
@@ -1074,13 +1167,14 @@ namespace BlindWhaleFarmer
                         remaining[tile] = (node, GetMineNodeTier(node, location));
             }
 
-            public string Summary(MineGoal goal)
+            public string Summary(MineGoal goal, string nodesLabel = null)
             {
                 Observe(null);
-                string label = goal.ToString().ToLowerInvariant();
-                return mined.Count == 0 ? $"；目标 {label}，没有挖到特殊节点"
+                string label = goal.ToString().ToLowerInvariant() + (string.IsNullOrWhiteSpace(nodesLabel) ? "" : $"(nodes={nodesLabel})");
+                string counts = $"（本趟矿点 {SpecialRocks} 个、石头 {PlainRocks} 块）";
+                return mined.Count == 0 ? $"；目标 {label}，没有挖到特殊节点{counts}"
                     : $"；目标 {label}，挖掉的节点 " + string.Join("、", mined.OrderByDescending(kv => ScoreMineNodeTier(kv.Key, goal))
-                        .ThenBy(kv => kv.Key).Select(kv => $"{MineNodeName(kv.Key)} {kv.Value}"));
+                        .ThenBy(kv => kv.Key).Select(kv => $"{MineNodeName(kv.Key)} {kv.Value}")) + counts;
             }
         }
 
@@ -1193,13 +1287,20 @@ namespace BlindWhaleFarmer
             }
         }
 
-        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null)
+        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null, string nodes = null)
         {
             if (ParseMineGoal(goal) is not MineGoal miningGoal)
             {
-                yield return ActionResult.Fail($"不认识采矿目标“{goal}”，可以用 balanced、descent、ore、coal 或 gems");
+                yield return ActionResult.Fail($"不认识采矿目标“{goal}”，可以用 balanced、descent、ore、coal、gems 或 monsters");
                 yield break;
             }
+            var nodeFilter = ParseMineNodeFilter(nodes, out string unknownNode);
+            if (unknownNode != null)
+            {
+                yield return ActionResult.Fail($"不认识矿种筛选“{unknownNode}”，可用：铜、铁、金、铱、煤、宝石、晶球、神秘、放射性、三花蛋、火山、骨头、黏土");
+                yield break;
+            }
+            bool preferNodes = PreferMineNodesFirst(miningGoal, nodeFilter != null);
 
             var o = new Outcome();
             string startNote = null; // 没传 start_level 时自动坐电梯去最深层，结果里说清楚
@@ -1390,6 +1491,8 @@ namespace BlindWhaleFarmer
             int bombBudget = Math.Clamp(maxBombs ?? 5, 0, 50), blastBombs = 0, blastStones = 0, blastOres = 0;
             var skippedBlasts = new HashSet<Point>();
             var blastNotes = new List<string>();
+            var huntedUnreachable = new HashSet<int>();
+            var floorHints = new HashSet<string>();
             // 这一层是不是“有空”把东西收拾干净再走：体力、血量够，身边没怪，在这层待得还不到 90 分钟。
             int levelSeen = -1, levelSince = 0;
             while (descended < levels && guard++ < 400)
@@ -1493,6 +1596,39 @@ namespace BlindWhaleFarmer
                 }
                 o.Succeed();
 
+                // 1.5) 有未完成的打怪任务（SlayMonsterQuest）或 goal=monsters：本层主动去找目标怪打，打完或够不到再下楼
+                var activeSlay = Player.questLog
+                    .OfType<StardewValley.Quests.SlayMonsterQuest>()
+                    .Where(q => !q.completed.Value && q.numberKilled.Value < q.numberToKill.Value)
+                    .ToList();
+                foreach (var sq in activeSlay)
+                    if (FormatMonsterFloorMismatch(sq.monsterName.Value, mine.mineLevel) is string mismatch)
+                        floorHints.Add(mismatch);
+                bool huntMonsters = miningGoal == MineGoal.Monsters || activeSlay.Count > 0;
+                if (huntMonsters && !huntedUnreachable.Contains(mine.mineLevel) && Player.health >= Player.maxHealth * 0.45f)
+                {
+                    bool hasTargetMonster = miningGoal == MineGoal.Monsters
+                        ? LiveMonsters(mine).Any()
+                        : LiveMonsters(mine).Any(m => activeSlay.Any(q => MatchesSlayQuestMonster(q.monsterName.Value, m.Name)));
+                    if (hasTargetMonster)
+                    {
+                        int huntSwingsBefore = st.Swings;
+                        foreach (var s in FightInner(60, 0.45f, 45, st, o))
+                            yield return s;
+                        lastHp = Player.health;
+                        if (!o.Ok && o.Message.StartsWith("!"))
+                        {
+                            stop = o.Message.Substring(1);
+                            break;
+                        }
+                        o.Succeed();
+                        if (st.Swings == huntSwingsBefore)
+                            huntedUnreachable.Add(mine.mineLevel);
+                        else
+                            continue;
+                    }
+                }
+
                 // 2) 有宝箱先开（每 10 层的奖励箱、宝藏房），再找楼梯
                 if (MineChests(mine).Where(c => !skippedChests.Contains(c.tile)).Select(c => (Point?)c.tile).FirstOrDefault() is Point chestTile)
                 {
@@ -1551,10 +1687,26 @@ namespace BlindWhaleFarmer
                     continue;
                 }
 
-                // 有楼梯且路通，体力有余就按目标顺手敲矿。路堵了直接去开路。
-                var nearLadder = !opening && ladderRoute != null && Player.Stamina >= Player.MaxStamina * 0.2f
-                    && NearestThreat(3) == null && !Player.isInventoryFull()
-                    ? MineNodeNearExit(mine, miningGoal, ladderRoute, ScoredMineStones(mine, miningGoal).Where(t => Available(t.pt))) : null;
+                // 有楼梯且路通，体力有余就按目标顺手敲矿。goal=ore/coal/gems 或指定 nodes 时先清本层可达目标矿点再下楼。
+                var scoredAll = ScoredMineStones(mine, miningGoal, nodeFilter).Where(t => Available(t.pt)).ToList();
+                (Point tile, Point stand)? nearLadder = null;
+                if (!opening && ladderRoute != null && Player.Stamina >= Player.MaxStamina * 0.2f
+                    && NearestThreat(3) == null && !Player.isInventoryFull())
+                {
+                    if (preferNodes)
+                    {
+                        var bestNode = scoredAll.Where(t => t.score > 0)
+                            .OrderBy(t => Util.Manhattan(t.pt, me) - MineNodeDetour(t.score, miningGoal))
+                            .ThenByDescending(t => t.score)
+                            .Select(t => (Point?)t.pt).FirstOrDefault();
+                        if (bestNode is Point bn)
+                            nearLadder = (bn, Point.Zero);
+                    }
+                    else
+                    {
+                        nearLadder = MineNodeNearExit(mine, miningGoal, ladderRoute, scoredAll);
+                    }
+                }
                 if (ladder.HasValue && nearLadder == null)
                 {
                     foreach (var s in GoAdjacent(ladder.Value, o))
@@ -1601,11 +1753,14 @@ namespace BlindWhaleFarmer
                     }
                 }
 
-                // 仍然敲石头找楼梯。挡路时先敲身边或通往出口的石头；平时用评分抵掉一部分距离。
+                // 仍然敲石头找楼梯。goal=ore/coal/gems 或指定 nodes 时优先敲本层目标矿点，矿点清完/够不到才敲普通石头找楼梯。
                 Point? digToward = blockedShaft ? shaft : ladder;
                 me = Player.TilePoint;
-                var stones = ScoredMineStones(mine, miningGoal).Where(t => Available(t.pt)).ToList();
-                var targets = nearLadder is { } near ? new[] { near.tile } : stones
+                var stones = ScoredMineStones(mine, miningGoal, nodeFilter).Where(t => Available(t.pt)).ToList();
+                var pool = !opening && preferNodes && stones.Any(t => t.score > 0)
+                    ? stones.Where(t => t.score > 0).ToList()
+                    : stones;
+                var targets = nearLadder is { } near ? new[] { near.tile } : pool
                     .OrderBy(t => Util.Manhattan(t.pt, me) + (surrounded ? 0 : digToward is Point exit
                         ? Util.Manhattan(t.pt, exit) : -MineNodeDetour(t.score, miningGoal)))
                     .ThenBy(t => opening ? Util.Manhattan(t.pt, me) : -t.score)
@@ -1613,7 +1768,8 @@ namespace BlindWhaleFarmer
                 bool hit = false, skippedStone = false;
                 foreach (var stone in targets)
                 {
-                    foreach (var s in GoAdjacent(stone, o, nearLadder?.stand))
+                    Point? prefStand = nearLadder is { stand: var stp } && stp != Point.Zero ? stp : null;
+                    foreach (var s in GoAdjacent(stone, o, prefStand))
                         yield return s;
                     if (!o.Ok)
                     {
@@ -1721,9 +1877,16 @@ namespace BlindWhaleFarmer
                 yield return s;
 
             int now = Loc is MineShaft m2 ? m2.mineLevel : 0;
-            string nodeSummary = minedNodes.Summary(miningGoal);
+            string nodeSummary = minedNodes.Summary(miningGoal, nodes);
             string msg = $"从{MineLevelName(startLvl)}下到{(now > 0 ? MineLevelName(now) : "第 ? 层")}（下了 {descended} 层{(shaftJumps > 0 ? $"，其中跳了 {shaftJumps} 次竖井" : "")}），敲了 {minedNodes.Rocks} 块石头，打倒 {st.Kills} 只怪，吃了 {st.Eaten} 次东西；生命 {Player.health}/{Player.maxHealth}，体力 {(int)Player.Stamina}";
             msg += nodeSummary;
+            var slaySummary = Player.questLog.OfType<StardewValley.Quests.SlayMonsterQuest>()
+                .Select(q => $"{q.monsterName.Value} {q.numberKilled.Value}/{q.numberToKill.Value}" + (q.completed.Value ? "（已完成）" : ""))
+                .ToList();
+            if (slaySummary.Count > 0)
+                msg += "；打怪任务进度：" + string.Join("、", slaySummary);
+            if (floorHints.Count > 0)
+                msg += "；" + string.Join("；", floorHints);
             if (startNote != null)
                 msg += "。" + startNote;
             if (MummyNote(st, 12) is string mummyNote)

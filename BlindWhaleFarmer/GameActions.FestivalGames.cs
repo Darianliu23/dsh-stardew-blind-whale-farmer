@@ -255,10 +255,83 @@ namespace BlindWhaleFarmer
             notes.Add($"找彩蛋捡到 {got} 个{(got >= 9 ? "，应该能赢" : "（要 9 个才赢）")}");
         }
 
+        /// <summary>冰雪节冰钓计分区域（Event.cs caughtFish: who.TilePoint.X &lt; 79 &amp;&amp; who.TilePoint.Y &lt; 43）。纯逻辑，便于单测。</summary>
+        internal static bool IsIceFishingScoringTile(Point tile) => tile.X < 79 && tile.Y < 43;
+
+        /// <summary>
+        /// 站在 stand 时，按面朝方向优先、其余三方向次之，找一个真正能抛进冰洞的方向与落点距离。
+        /// 游戏里 FishingRod 抛竿最小距离固定为 128 像素（2 格），所以 k 必须从 2 开始，不能选 k=1（否则落点飞到 2 格外的冰面上）。纯逻辑，便于单测。
+        /// </summary>
+        internal static (int dir, int distance)? PickIceFishingCast(
+            Point stand, int facingDir, System.Func<int, int, bool> isFishable, System.Func<int, int> maxCastDistance)
+        {
+            if (isFishable == null || maxCastDistance == null)
+                return null;
+            int[] dirs = facingDir is >= 0 and <= 3
+                ? new[] { facingDir, 0, 1, 2, 3 }.Distinct().ToArray()
+                : new[] { 0, 1, 2, 3 };
+            foreach (int dir in dirs)
+            {
+                var d = DirVec[dir];
+                int maxK = System.Math.Max(2, maxCastDistance(dir));
+                for (int k = 2; k <= maxK; k++)
+                {
+                    if (isFishable(stand.X + d.X * k, stand.Y + d.Y * k))
+                        return (dir, k);
+                }
+            }
+            return null;
+        }
+
+        private FishingSpot FindIceFishingSpot(Event ev, Point from, int facingDir, HashSet<Point> excluded)
+        {
+            if (IsIceFishingScoringTile(from) && (excluded == null || !excluded.Contains(from))
+                && PickIceFishingCast(from, facingDir, (x, y) => Fishable(Loc, x, y), d => MaxCastDistance(Player, d)) is { } here)
+            {
+                return new FishingSpot(from, here.dir, here.distance);
+            }
+
+            var occupied = Pathfinder.NpcOccupiedTiles(Loc);
+            if (ev?.actors != null)
+            {
+                foreach (var a in ev.actors)
+                    if (a != null)
+                        occupied.Add(a.TilePoint);
+            }
+            foreach (var f in Game1.getOnlineFarmers())
+            {
+                if (f != null && !f.IsLocalPlayer && f.currentLocation == Loc)
+                    occupied.Add(f.TilePoint);
+            }
+
+            var cands = new Dictionary<Point, FishingSpot>();
+            int w = Pathfinder.MapWidth(Loc), h = Pathfinder.MapHeight(Loc);
+            int minX = System.Math.Max(0, from.X - 12), maxX = System.Math.Min(System.Math.Min(w - 1, 78), from.X + 12);
+            int minY = System.Math.Max(0, from.Y - 12), maxY = System.Math.Min(System.Math.Min(h - 1, 42), from.Y + 12);
+            for (int x = minX; x <= maxX; x++)
+            {
+                for (int y = minY; y <= maxY; y++)
+                {
+                    var stand = new Point(x, y);
+                    if ((excluded != null && excluded.Contains(stand)) || occupied.Contains(stand))
+                        continue;
+                    if (Loc.isWaterTile(x, y) || !Pathfinder.IsPassable(Loc, x, y) || Pathfinder.IsTouchWarp(Loc, x, y))
+                        continue;
+                    if (PickIceFishingCast(stand, facingDir, (tx, ty) => Fishable(Loc, tx, ty), d => MaxCastDistance(Player, d)) is { } cast)
+                        cands[stand] = new FishingSpot(stand, cast.dir, cast.distance);
+                }
+            }
+            if (cands.Count == 0)
+                return null;
+            var path = Pathfinder.FindPath(Loc, from, cands.Keys.ToList());
+            return path != null && path.Count > 0 ? cands[path[^1]] : null;
+        }
+
         /// <summary>
         /// 冰雪节冰钓比赛：活动发一根带精装旋式鱼饵的竹竿（Farmer.TemporaryItem），限时 120 秒，钓到 5 条以上获胜。
-        /// 钓上来的鱼由 Event.caughtFish 计分，所以直接用平时的抛竿 + 自动玩小游戏（FishOnce + FishingAssist）就行。
-        /// 冰洞在面前：先看面朝的方向，再看其他方向，找最近的能钓鱼的格子。
+        /// 钓上来的鱼由 Event.caughtFish 计分（要求站在 X&lt;79 &amp;&amp; Y&lt;43），用抛竿 + 自动玩小游戏（FishOnce + FishingAssist）。
+        /// 抛竿距离至少 2 格：原地能抛进冰洞就直接抛，原地不行（比如离洞太近导致飞过头，或联机出生点偏了）就走到附近能抛进冰洞的格再抛。
+        /// 联机时有玩家说话会在两竿之间停下，让 AI 回话后再继续。
         /// </summary>
         private IEnumerable<object> IceFishing(Event ev, List<string> notes)
         {
@@ -267,39 +340,70 @@ namespace BlindWhaleFarmer
                 notes.Add("冰钓比赛开始了，但手上没有活动发的鱼竿，没法钓");
                 yield break;
             }
-            FishingSpot spot = null;
-            var me = Player.TilePoint;
-            foreach (int dir in new[] { Player.FacingDirection, 0, 1, 2, 3 }.Distinct())
+            if (Player.Stamina <= 1f)
             {
-                var d = DirVec[dir];
-                for (int k = 1; k <= 4 && spot == null; k++)
-                    if (Fishable(Loc, me.X + d.X * k, me.Y + d.Y * k))
-                        spot = new FishingSpot(me, dir, k);
-                if (spot != null)
-                    break;
-            }
-            if (spot == null)
-            {
-                notes.Add("冰钓比赛：身边没找到能抛竿的冰洞");
+                notes.Add("冰钓比赛开始了，但体力见底（≤1），没法抛竿");
                 yield break;
             }
-            int start = Player.festivalScore, misses = 0;
+            int start = Player.festivalScore, misses = 0, badSpots = 0;
+            var excluded = new HashSet<Point>();
+            FishingSpot spot = null;
             FishingAssist.Active = true;
             try
             {
-                for (int cast = 0; cast < 40 && ev.festivalTimer > 4000 && ev.playerControlSequenceID == "iceFishing"; cast++)
+                for (int cast = 0; cast < 40 && ev.festivalTimer > 4000 && ev.playerControlSequence && ev.playerControlSequenceID == "iceFishing"; cast++)
                 {
+                    MainThread.Progress = $"冰钓比赛中，已钓到 {Player.festivalScore} 条，剩余约 {System.Math.Max(1, ev.festivalTimer / 1000)} 秒";
+                    if (incomingChat.Count > 0)
+                        break;
+                    if (spot == null)
+                    {
+                        spot = FindIceFishingSpot(ev, Player.TilePoint, Player.FacingDirection, excluded);
+                        if (spot == null)
+                        {
+                            notes.Add("冰钓比赛：附近没找到能抛竿的冰洞");
+                            break;
+                        }
+                        if (spot.Stand != Player.TilePoint)
+                        {
+                            var walk = new Outcome();
+                            foreach (var s in GoToAny(new[] { spot.Stand }, walk, "冰洞旁"))
+                                yield return s;
+                            if (!walk.Ok)
+                            {
+                                excluded.Add(spot.Stand);
+                                spot = null;
+                                if (++badSpots >= 6)
+                                    break;
+                                continue;
+                            }
+                            if (ev.festivalTimer <= 4000 || !ev.playerControlSequence || ev.playerControlSequenceID != "iceFishing" || incomingChat.Count > 0)
+                                break;
+                        }
+                    }
+
                     var o = new Outcome();
                     foreach (var s in FishOnce(-1, spot, o))
                         yield return s;
                     if (!o.Ok)
                     {
                         misses++;
-                        if (o.Message.StartsWith("!") && misses > 3)
-                            break;
+                        if (o.Message.StartsWith("!"))
+                        {
+                            if (o.Message.Contains("没抛进水里"))
+                            {
+                                excluded.Add(spot.Stand);
+                                spot = null;
+                                if (++badSpots >= 4)
+                                    break;
+                                continue;
+                            }
+                            if (misses > 3)
+                                break;
+                        }
                     }
                     // 钓上来的展示动画结束后再抛下一竿
-                    for (int t = 0; t < 120 && (Player.UsingTool || Game1.activeClickableMenu != null); t++)
+                    for (int t = 0; t < 120 && ev.playerControlSequence && ev.playerControlSequenceID == "iceFishing" && (Player.UsingTool || Game1.activeClickableMenu != null); t++)
                     {
                         if (Game1.activeClickableMenu is DialogueBox)
                             foreach (var s in ClickThroughDialogue(YesChoice, 60))
@@ -313,7 +417,8 @@ namespace BlindWhaleFarmer
                 FishingAssist.Active = false;
             }
             int got = Player.festivalScore - start;
-            notes.Add($"冰钓比赛钓到 {got} 条{(got >= 5 ? "，应该能赢" : "（5 条以上才赢）")}");
+            if (got > 0 || incomingChat.Count == 0)
+                notes.Add($"冰钓比赛钓到 {got} 条{(Player.festivalScore >= 5 ? "，应该能赢" : "（5 条以上才赢）")}");
         }
 
         /// <summary>展示柜计分时的种类（照抄 Event.judgeGrange 的分组），不计分的返回 null。</summary>

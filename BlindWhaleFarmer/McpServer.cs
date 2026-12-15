@@ -75,7 +75,7 @@ namespace BlindWhaleFarmer
 - 不确定该怎么玩时调用 get_guide 读攻略（游戏常识和第一年路线）。如果上面已经有“游戏常识”一节，就不用再读。
 - 攻略还有专题（钓鱼、采矿、节日等），get_guide 传 topic 读：去钓鱼前看看哪片水域有值钱的鱼，下矿前看看要带什么，节日当天看看怎么参加。
 - get_state 最前面的【你的长期笔记】是之前（可能是别的会话）用 update_notes 写下的目标和计划：接着它玩，计划有变化就用 update_notes 更新，换会话也不会丢。
-- 一个工具执行完会返回结果文字；动作执行期间游戏时间照常流逝，你思考时游戏时间是冻结的。
+- 一个工具执行完会返回结果文字；动作执行期间游戏时间照常流逝，单人时你思考游戏时间会冻结，联机时时间不冻结。
 - 长动作（fish、water_crops、wait 等）可能要几十秒到几分钟，fish 一次建议 casts 不超过 5。
 - “内置 AI”是模组自带的另一个 AI：玩家在游戏里按 F8 启动，它会自己接管游戏，花的是玩家自己的 API 额度。你就是在玩游戏的 AI，不需要、也不要去启动它。它和你不能同时操作：它运行时你只能查信息（get_state、get_guide、gift_info、bundle_info、list_chests、list_machines、map_info、museum_info、storage_info），其他工具会返回“内置 AI 正在运行”。玩家让你来玩时，用 toggle_ai 传 on=false 停掉它，或请玩家按 F8。
 - get_state 说游戏还在标题画面时，先用 list_saves 看存档（标出 AI 的存档），再用 load_save 读档（不传参数优先读 AI 的存档）。
@@ -344,7 +344,8 @@ namespace BlindWhaleFarmer
             ["chests"] = "箱子", ["chest"] = "箱子", ["storage"] = "箱子", ["储物"] = "箱子", ["储物箱"] = "箱子",
             ["machines"] = "农场机器", ["machine"] = "农场机器", ["机器"] = "农场机器", ["农场机器"] = "农场机器",
             ["exits"] = "出口", ["exit"] = "出口", ["doors"] = "出口", ["本地出口"] = "出口",
-            ["people"] = "人物", ["npc"] = "人物", ["npcs"] = "人物", ["characters"] = "人物", ["animals"] = "人物", ["村民"] = "人物", ["动物"] = "人物",
+            ["people"] = "人物", ["npc"] = "人物", ["npcs"] = "人物", ["characters"] = "人物", ["村民"] = "人物",
+            ["animals"] = "动物", ["animal"] = "动物", ["动物"] = "动物", ["牲畜"] = "动物", ["畜牧"] = "动物",
             ["crops"] = "作物", ["crop"] = "作物", ["farm"] = "作物", ["fields"] = "作物", ["农田"] = "作物", ["庄稼"] = "作物",
             ["objects"] = "附近物体", ["object"] = "附近物体", ["nearby"] = "附近物体", ["附近"] = "附近物体", ["物体"] = "附近物体",
             ["map"] = "地图", ["文字地图"] = "地图",
@@ -609,6 +610,8 @@ namespace BlindWhaleFarmer
                     {
                         if (!Context.IsWorldReady)
                             return (false, "游戏还没有进入存档（在标题画面或正在加载）。请玩家先读取存档。");
+                        if (GameActions.IsClientDisconnected())
+                            return (false, "【联机已断开】" + GameActions.ClientDisconnectedMessage);
                         mod.Agent?.SyncNotesMilestones();
                         return (true, mod.Observer.Build(full, includeRecentScreen: true, record: true, sectionFilter: sectionFilter, compact: compact, forceFullSection: explicitSectionFilter));
                     }).ConfigureAwait(false);

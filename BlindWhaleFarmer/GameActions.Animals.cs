@@ -59,8 +59,14 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(why);
                 yield break;
             }
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             var buildings = AnimalBuildings();
-            if (buildings.Count == 0 && Game1.getFarm().animals.Length == 0)
+            if (buildings.Count == 0 && farm.animals.Length == 0)
             {
                 yield return ActionResult.Fail("你还没有动物（先在 Robin 那里建鸡舍/畜棚，再去 Marnie 的牧场 AnimalShop 买动物）");
                 yield break;
@@ -101,16 +107,17 @@ namespace BlindWhaleFarmer
             }
 
             // 农场外面的动物 + 动物门
-            bool outsideAnimals = Game1.getFarm().animals.Length > 0;
+            var farmNow = Util.TryGetFarm();
+            bool outsideAnimals = farmNow != null && farmNow.animals.Length > 0;
             bool doorChange = !string.IsNullOrEmpty(door) && door is "open" or "close" or "打开" or "关闭";
             if (outsideAnimals || doorChange)
             {
-                if (Loc != Game1.getFarm())
+                if (farmNow != null && Loc != farmNow)
                 {
                     foreach (var s in TravelInner("Farm", o))
                         yield return s;
                 }
-                if (Loc == Game1.getFarm())
+                if (farmNow != null && Loc == farmNow)
                 {
                     if (outsideAnimals)
                     {
@@ -223,7 +230,12 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             var locations = HayLocations(farm);
             var start = HayStorage(locations);
             if (start.silos == 0)
@@ -349,8 +361,8 @@ namespace BlindWhaleFarmer
 
         private static string HayShortageHint()
         {
-            var farm = Game1.getFarm();
-            return HayStorage(HayLocations(farm)).silos > 0 && farm.terrainFeatures.Pairs.Any(p => IsHayGrass(p.Value))
+            var farm = Util.TryGetFarm();
+            return farm != null && HayStorage(HayLocations(farm)).silos > 0 && farm.terrainFeatures.Pairs.Any(p => IsHayGrass(p.Value))
                 ? "有筒仓、农场上有草，先用 cut_hay 补干草，不够再去 Marnie 那里买"
                 : "去 Marnie 那里买干草，有筒仓且农场有草时可以先用 cut_hay 补";
         }
@@ -653,7 +665,7 @@ namespace BlindWhaleFarmer
                 }
             }
             AddFrom(Loc);
-            AddFrom(Game1.getFarm());
+            AddFrom(Util.TryGetFarm());
             foreach (var (_, house) in AnimalBuildings())
                 AddFrom(house);
             return list;

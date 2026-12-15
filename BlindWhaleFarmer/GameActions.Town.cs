@@ -881,7 +881,12 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             var stock = Utility.getPurchaseAnimalStock(farm);
             string Label(SObject s) => $"{AnimalDisplayName(s.Name)}({s.Name}) {s.salePrice()}g" + (s.Type != null ? $"【{(s.Type.Length > 0 ? s.Type : "缺少需要的建筑")}】" : "");
             var pick = string.IsNullOrWhiteSpace(typeSpec) ? null :
@@ -1004,7 +1009,12 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var o = new Outcome();
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             // 用木匠界面对象拿到可建列表、价格和扣材料的逻辑（不显示界面）。
             // 法师（拿回魔法墨水以后）建方尖碑、黄金时钟、祝尼魔小屋这些，用法师塔里那本书，和 Robin 是两份图纸
             bool hasWizard = Player.mailReceived.Contains("hasPickedUpMagicInk") || Player.hasMagicInk;
@@ -1425,7 +1435,12 @@ namespace BlindWhaleFarmer
         public IEnumerable<object> MoveBuilding(string buildingSpec, int? x, int? y)
         {
             var o = new Outcome();
-            var farm = Game1.getFarm();
+            var farm = Util.TryGetFarm();
+            if (farm == null)
+            {
+                yield return ActionResult.Fail("当前找不到农场场景（可能正在切换窗口、切图或世界尚未完全加载），请稍候再试");
+                yield break;
+            }
             var menu = new CarpenterMenu("Robin", farm);
             if (farm.buildings.Count == 0)
             {

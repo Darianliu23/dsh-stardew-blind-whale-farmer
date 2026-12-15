@@ -10,6 +10,9 @@ namespace BlindWhaleFarmer
 {
     internal static class Util
     {
+        /// <summary>安全获取农场场景：Game1.getFarm() 在 Farm 尚未加载或切换窗口/断连时会抛 KeyNotFoundException，这里改用 getLocationFromName 返回 null。</summary>
+        internal static Farm TryGetFarm() => Game1.getLocationFromName("Farm") as Farm;
+
         /// <summary>玩家箱子里有没有这样东西：有就返回“地点(x,y) 几个”（最多列 3 处），没有返回 null。</summary>
         internal static string ItemInChests(string qualifiedId)
         {

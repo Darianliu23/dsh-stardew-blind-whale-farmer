@@ -369,6 +369,11 @@ namespace BlindWhaleFarmer
                 Finish("失败：游戏世界未就绪（可能回到了标题画面）");
                 return;
             }
+            if (Safe(() => GameActions.IsClientDisconnected(), false))
+            {
+                Finish("失败：" + GameActions.ClientDisconnectedMessage);
+                return;
+            }
 
             // 社区中心修复房间之类的过场：游戏冻结操作（freezeControls），这时走路会被我们直接设位置硬拖着走、卡在半路。
             // 动作开始前先等过场播完（最多 60 秒，不算进动作自己的时限）

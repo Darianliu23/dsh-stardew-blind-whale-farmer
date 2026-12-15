@@ -756,6 +756,7 @@ namespace BlindWhaleFarmer
         private string status = "";
         private string thought = "";
         private string action = "";
+        private string lastAction = "";
         private HashSet<char> glyphs;
 
         public void SetStatus(string s)
@@ -773,7 +774,21 @@ namespace BlindWhaleFarmer
         public void SetAction(string s)
         {
             lock (sync)
-                action = s;
+            {
+                action = s ?? "";
+                if (!string.IsNullOrWhiteSpace(action))
+                    lastAction = action;
+            }
+        }
+
+        /// <summary>HUD 动作行：动作结束到下一动作之间的空窗期保留上次动作名并显示“思考中…”，避免空白。</summary>
+        internal static string FormatActionLine(string currentAction, string previousAction, bool thinking)
+        {
+            if (!string.IsNullOrWhiteSpace(currentAction))
+                return currentAction;
+            if (!string.IsNullOrWhiteSpace(previousAction))
+                return thinking ? $"上次：{previousAction}（思考中…）" : $"上次：{previousAction}（等待下一步…）";
+            return thinking ? "思考中…" : "空闲";
         }
 
         /// <summary>HUD 第一行：MCP 思考时只有真的冻住了时间才说“时间已冻结”（联机时冻不了，以前照样这么写）。</summary>
@@ -784,12 +799,13 @@ namespace BlindWhaleFarmer
 
         public void Draw(SpriteBatch b, bool running, bool thinking, bool viaMcp = false, bool timeFrozen = false)
         {
-            string s, t, a;
+            string s, t, a, prev;
             lock (sync)
             {
                 s = status;
                 t = thought;
                 a = action;
+                prev = lastAction;
             }
             if (!running && string.IsNullOrEmpty(s))
                 return;
@@ -805,7 +821,7 @@ namespace BlindWhaleFarmer
             if (running)
             {
                 lines.AddRange(Wrap(font, "想法：" + t, width - 24, 4));
-                lines.AddRange(Wrap(font, "动作：" + a, width - 24, 2));
+                lines.AddRange(Wrap(font, "动作：" + FormatActionLine(a, prev, thinking), width - 24, 2));
             }
 
             float lineH = font.LineSpacing;

@@ -201,10 +201,31 @@ namespace BlindWhaleFarmer
         /// 整理背包：把用不上的东西存进农场（或当前地点）的箱子，一个箱子满了换下一个。
         /// 低级的鱼竿、多余的武器等重复工具也存起来，每类只留最好的一把。
         /// </summary>
-        public IEnumerable<object> TidyBackpack(string keep, string purposeSpec = null)
-            => TidyBackpack(keep, purposeSpec, null);
+        /// <summary>解析 tidy_backpack 的 chest 参数：支持 "x,y"、"(x,y)"、"Farm:x,y"、"Farm (x,y)"。</summary>
+        internal static bool TryParseChestTarget(string chestSpec, out string locationName, out Point tile, out string error)
+        {
+            locationName = null;
+            tile = Point.Zero;
+            error = null;
+            if (string.IsNullOrWhiteSpace(chestSpec))
+                return true;
+            string s = chestSpec.Trim();
+            var m = System.Text.RegularExpressions.Regex.Match(s, @"^(?:(?<loc>[^\s:,，()（）]+)\s*[:：\s])?\s*[（(]?\s*(?<x>-?\d+)\s*[,，\s]\s*(?<y>-?\d+)\s*[)）]?\s*$");
+            if (!m.Success || !int.TryParse(m.Groups["x"].Value, out int x) || !int.TryParse(m.Groups["y"].Value, out int y))
+            {
+                error = $"chest 参数“{chestSpec}”格式不对，请写坐标如 \"69,15\" 或 \"Farm:69,15\"";
+                return false;
+            }
+            if (m.Groups["loc"].Success)
+                locationName = m.Groups["loc"].Value.Trim();
+            tile = new Point(x, y);
+            return true;
+        }
 
-        internal IEnumerable<object> TidyBackpack(string keep, string purposeSpec, Func<Item, bool> keepExtra)
+        public IEnumerable<object> TidyBackpack(string keep, string purposeSpec = null, string chestSpec = null)
+            => TidyBackpack(keep, purposeSpec, null, chestSpec);
+
+        internal IEnumerable<object> TidyBackpack(string keep, string purposeSpec, Func<Item, bool> keepExtra, string chestSpec = null)
         {
             if (Blocked(out string why))
             {
@@ -216,6 +237,12 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(error);
                 yield break;
             }
+            if (!TryParseChestTarget(chestSpec, out string wantLoc, out Point wantTile, out string chestErr))
+            {
+                yield return ActionResult.Fail(chestErr);
+                yield break;
+            }
+            Point? onlyChest = string.IsNullOrWhiteSpace(chestSpec) ? null : wantTile;
             var nameFilter = string.IsNullOrWhiteSpace(keep) ? null : ItemFilter(keep);
             Func<Item, bool> keepFilter = nameFilter == null
                 ? (keepExtra ?? (_ => false))
@@ -231,9 +258,40 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
-            // 这里没有箱子就回农场
+            // 指定了箱子就去对应地图找那一个；没指定时这里没有箱子就回农场
             var o = new Outcome();
-            if (!PlayerChests(Loc).Any())
+            if (onlyChest is Point targetChestTile)
+            {
+                if (!string.IsNullOrEmpty(wantLoc) && !Loc.NameOrUniqueName.Equals(wantLoc, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var s in TravelInner(wantLoc, o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        yield return ActionResult.Fail($"去 {wantLoc} 找箱子 ({targetChestTile.X},{targetChestTile.Y}) 失败：" + o.Message);
+                        yield break;
+                    }
+                }
+                else if (string.IsNullOrEmpty(wantLoc) && !PlayerChests(Loc).Any(c => c.tile == targetChestTile)
+                    && Util.TryGetFarm() is { } farmLoc && PlayerChests(farmLoc).Any(c => c.tile == targetChestTile))
+                {
+                    foreach (var s in TravelInner("Farm", o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        yield return ActionResult.Fail($"回农场找箱子 ({targetChestTile.X},{targetChestTile.Y}) 失败：" + o.Message);
+                        yield break;
+                    }
+                }
+                if (!PlayerChests(Loc).Any(c => c.tile == targetChestTile))
+                {
+                    var avail = PlayerChests(Loc).Select(c => $"({c.tile.X},{c.tile.Y})").ToList();
+                    yield return ActionResult.Fail($"{Loc.NameOrUniqueName} 的 ({targetChestTile.X},{targetChestTile.Y}) 没有玩家的箱子"
+                        + (avail.Count > 0 ? $"（本地箱子：{string.Join("、", avail)}）" : "（本地没有箱子，用 list_chests 查看）"));
+                    yield break;
+                }
+            }
+            else if (!PlayerChests(Loc).Any())
             {
                 foreach (var s in TravelInner("Farm", o))
                     yield return s;
@@ -252,8 +310,16 @@ namespace BlindWhaleFarmer
 
             var stored = new List<string>();
             var storedTools = new List<Item>();
-            foreach (var s in StoreIntoChests(toStore, stored, storedTools))
+            var abort = new Outcome();
+            foreach (var s in StoreIntoChests(toStore, stored, storedTools, abort: abort, onlyChest: onlyChest))
                 yield return s;
+            if (!abort.Ok)
+            {
+                yield return stored.Count > 0
+                    ? ActionResult.Fail($"已存起来：{string.Join("；", stored)}，但中途被迫停止：{abort.Message}")
+                    : ActionResult.Fail(abort.Message);
+                yield break;
+            }
 
             var leftover = toStore.Where(i => Player.Items.Contains(i)).Select(i => i.DisplayName).ToList();
             var kept = Player.Items.Where(i => i != null).Select(i => i.DisplayName).ToList();
@@ -275,10 +341,16 @@ namespace BlindWhaleFarmer
         /// 同样的东西归到一起：先放进已经有这种东西的箱子（能叠就叠），再放进装着同一类东西的箱子，都没有才放进最近的有空位的箱子。
         /// 按计划一个箱子一个箱子走过去放；计划的箱子放不下了（比如格子算错），剩下的再按远近找有空位的箱子。走不到的箱子跳过。
         /// </summary>
-        private IEnumerable<object> StoreIntoChests(List<Item> toStore, List<string> stored, List<Item> storedTools = null, Dictionary<Item, int> maxCounts = null)
+        private static bool IsChestStillPresent(GameLocation loc, Point tile, Chest chest)
+            => loc != null && chest != null
+               && ((loc.objects.TryGetValue(tile.ToVector2(), out var cur) && ReferenceEquals(cur, chest))
+                   || ReferenceEquals(chest, loc.GetFridge()));
+
+        private IEnumerable<object> StoreIntoChests(List<Item> toStore, List<string> stored, List<Item> storedTools = null, Dictionary<Item, int> maxCounts = null, Outcome abort = null, Point? onlyChest = null)
         {
+            var startLoc = Loc;
             var o = new Outcome();
-            var chests = PlayerChests(Loc).ToList();
+            var chests = PlayerChests(Loc).Where(c => onlyChest == null || c.tile == onlyChest.Value).ToList();
             var plan = PlanChests(toStore.Where(i => Player.Items.Contains(i)).ToList(), chests);
             var perChest = new Dictionary<Chest, List<string>>();
             var tiles = chests.ToDictionary(c => c.chest, c => c.tile);
@@ -297,9 +369,26 @@ namespace BlindWhaleFarmer
                     yield return s;
                 if (!o.Ok)
                 {
+                    if (Blocked(out string blockWhy))
+                    {
+                        abort?.Fail(blockWhy);
+                        yield break;
+                    }
                     o.Succeed();
                     continue;
                 }
+                if (Blocked(out string blockAfter))
+                {
+                    abort?.Fail(blockAfter);
+                    yield break;
+                }
+                if (Loc != startLoc)
+                {
+                    abort?.Fail("存东西途中地图发生变化，已停止");
+                    yield break;
+                }
+                if (!IsChestStillPresent(Loc, tiles[next], next))
+                    continue;
                 at = Player.TilePoint;
                 PutInto(next, items, perChest, storedTools, maxCounts);
             }
@@ -316,9 +405,26 @@ namespace BlindWhaleFarmer
                     yield return s;
                 if (!o.Ok)
                 {
+                    if (Blocked(out string blockWhy))
+                    {
+                        abort?.Fail(blockWhy);
+                        yield break;
+                    }
                     o.Succeed();
                     continue;
                 }
+                if (Blocked(out string blockAfter))
+                {
+                    abort?.Fail(blockAfter);
+                    yield break;
+                }
+                if (Loc != startLoc)
+                {
+                    abort?.Fail("存东西途中地图发生变化，已停止");
+                    yield break;
+                }
+                if (!IsChestStillPresent(Loc, tile, chest))
+                    continue;
                 PutInto(chest, pending, perChest, storedTools, maxCounts);
             }
             foreach (var (chest, names) in perChest)
@@ -708,7 +814,7 @@ namespace BlindWhaleFarmer
                     onTidied?.Invoke($"⚠ 出发前背包只剩 {free} 个空位，路上可能装不下，记得先存箱子或 tidy_backpack");
                 yield break;
             }
-            var chestLoc = PlayerChests(Loc).Any() ? Loc : Game1.getFarm();
+            var chestLoc = PlayerChests(Loc).Any() ? Loc : Util.TryGetFarm();
             bool hasChestRoom = chestLoc != null
                 && PlayerChests(chestLoc).Any(c => toStore.Any(item => ChestHasRoomFor(c.chest, item)));
             if (!NeedsMinePreTidy(free, toStore.Count, hasChestRoom))

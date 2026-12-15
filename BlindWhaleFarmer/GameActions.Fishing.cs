@@ -523,6 +523,10 @@ namespace BlindWhaleFarmer
             {
                 if (Game1.activeClickableMenu != null && Game1.activeClickableMenu is not BobberBar)
                     break;
+                if (Game1.CurrentEvent is { isFestival: true } fev && !fev.playerControlSequence)
+                    break;
+                if (rodIdx < 0 && incomingChat.Count > 0)
+                    break;
                 yield return null;
             }
             if (!rod.isNibbling)
@@ -554,7 +558,11 @@ namespace BlindWhaleFarmer
             // 等小游戏出现，或者直接钓上来（垃圾、海草之类没有小游戏）
             t = 0;
             while (t++ < 300 && Game1.activeClickableMenu is not BobberBar && !rod.fishCaught && !rod.showingTreasure)
+            {
+                if (Game1.CurrentEvent is { isFestival: true } fev && !fev.playerControlSequence)
+                    break;
                 yield return null;
+            }
 
             bool sawBar = false, sawCaught = rod.fishCaught;
             float lastProgress = 0f;
