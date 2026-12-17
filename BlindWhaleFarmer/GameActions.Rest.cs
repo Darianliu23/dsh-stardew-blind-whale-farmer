@@ -125,11 +125,11 @@ namespace BlindWhaleFarmer
         }
 
         internal static string RestHint() =>
-            Context.IsWorldReady ? RestHintText(Context.IsMultiplayer, Player.Stamina, Player.MaxStamina, Game1.timeOfDay) : null;
+            Context.IsWorldReady ? RestHintText(HasOtherOnlinePlayers(), Player.Stamina, Player.MaxStamina, Game1.timeOfDay) : null;
 
         public IEnumerable<object> Rest(int? staminaArg, int? minutesArg)
         {
-            string refuse = RestRefusal(Context.IsMultiplayer, Game1.timeOfDay, Player.Stamina, Player.MaxStamina, Player.health, Player.maxHealth);
+            string refuse = RestRefusal(HasOtherOnlinePlayers(), Game1.timeOfDay, Player.Stamina, Player.MaxStamina, Player.health, Player.maxHealth);
             if (refuse != null)
             {
                 yield return ActionResult.Fail(refuse);
@@ -153,7 +153,7 @@ namespace BlindWhaleFarmer
                 }
             }
             // 走回家花了时间，重新判断一次
-            refuse = RestRefusal(Context.IsMultiplayer, Game1.timeOfDay, Player.Stamina, Player.MaxStamina, Player.health, Player.maxHealth);
+            refuse = RestRefusal(HasOtherOnlinePlayers(), Game1.timeOfDay, Player.Stamina, Player.MaxStamina, Player.health, Player.maxHealth);
             if (refuse != null)
             {
                 yield return ActionResult.Fail("已经躺到床上了，但" + refuse);

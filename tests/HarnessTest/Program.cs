@@ -78,6 +78,11 @@ partial class Program
         TestPlacementSelfTrap(tActions);
         TestLocationWeather(asm);
         TestRest(tActions, schema);
+        TestMineDwarfPathfinding(asm, tActions);
+        TestIndoorPotInspection(asm);
+        TestUseToolTreasure(tActions);
+        TestObeliskTravel(tActions);
+        TestAiHostCoop(asm, tActions);
         await TestCoalesceScytheAndRarecrow(asm, tMain, tActions, schema);
 
         var exec = tTools.GetMethod("Execute");

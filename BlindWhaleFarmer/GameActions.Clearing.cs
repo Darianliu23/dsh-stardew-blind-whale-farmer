@@ -30,9 +30,22 @@ namespace BlindWhaleFarmer
                 || obj.Category is StardewValley.Object.GemCategory or StardewValley.Object.mineralsCategory
                 || obj.isForage());
 
+        /// <summary>纯逻辑：判断物体是不是矿洞入口（Mine）挡住矮人洞窟的巨石（Mine.cs:15，bigCraftable 且 ItemId=="78" 或 Name 含 Boulder）。</summary>
+        internal static bool IsMineDwarfBoulder(bool isMineEntrance, bool isBigCraftable, string itemId, string name) =>
+            isMineEntrance && isBigCraftable
+            && (string.Equals(itemId, "78", StringComparison.OrdinalIgnoreCase)
+                || (name != null && name.Contains("Boulder", StringComparison.OrdinalIgnoreCase)));
+
+        internal static bool IsMineDwarfBoulder(GameLocation loc, StardewValley.Object obj) =>
+            loc is Mine && obj != null && IsMineDwarfBoulder(true, obj.bigCraftable.Value, obj.ItemId, obj.Name);
+
+        /// <summary>纯逻辑：判断当前工具是否能敲开矿洞入口挡住矮人的巨石（对照 Pickaxe.cs:186，需钢镐及以上 UpgradeLevel >= 2）。</summary>
+        internal static bool CanBreakMineDwarfBoulder(int bestPickaxeUpgradeLevel) =>
+            bestPickaxeUpgradeLevel >= 2;
+
         /// <summary>
         /// 这格挡路的东西能不能清掉。杂草、木桶（游戏里 isHeavyHitter 的工具都能打：武器、镰刀、镐子、斧头、锄头）、
-        /// 能敲的石头（镐子）、地上能捡的采集物（洞穴萝卜、蘑菇、水晶之类，捡起来就不挡了）。
+        /// 能敲的石头（镐子）、矿洞入口通往矮人洞窟的巨石（钢镐及以上）、地上能捡的采集物（洞穴萝卜、蘑菇、水晶之类，捡起来就不挡了）。
         /// </summary>
         private static bool ClearableObstacle(Point p)
         {
@@ -41,6 +54,9 @@ namespace BlindWhaleFarmer
                 return VolcanoCanWithWater() >= 0;
             if (!Loc.objects.TryGetValue(new Vector2(p.X, p.Y), out var obj) || obj.isPassable())
                 return false;
+            // 矿洞入口通往矮人的巨石（Mine.cs:15，(BC)78）：钢镐及以上（Pickaxe.cs:186 UpgradeLevel >= 2）可直接敲开
+            if (IsMineDwarfBoulder(Loc, obj))
+                return Util.FindTool<Pickaxe>(pk => CanBreakMineDwarfBoulder(pk.UpgradeLevel)) >= 0;
             // 矿洞外面清杂草、捡野菜，地上自然长的小石头、树枝也清（游戏里的杂物，不是玩家摆的东西）；木桶只在矿洞里有
             if (!InDungeon)
                 return obj.IsWeeds() || IsGrabbable(obj)
@@ -102,6 +118,9 @@ namespace BlindWhaleFarmer
                 if (tool < 0)
                     tool = Util.FindTool<MeleeWeapon>(w => w.isScythe());
             }
+            // 矿洞入口挡住矮人的巨石只能用钢镐及以上敲开
+            else if (IsMineDwarfBoulder(Loc, obj))
+                tool = Util.FindTool<Pickaxe>(pk => CanBreakMineDwarfBoulder(pk.UpgradeLevel));
             else if (!obj.IsBreakableStone())
             {
                 tool = Util.FindTool<MeleeWeapon>(w => w.isScythe());

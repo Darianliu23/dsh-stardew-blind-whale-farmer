@@ -20,7 +20,7 @@ namespace BlindWhaleFarmer
             if (cost <= 0)
                 return true;
 
-            bool multiplayer = StardewModdingAPI.Context.IsMultiplayer;
+            bool multiplayer = HasOtherOnlinePlayers();
             bool sharedWallet = !Player.useSeparateWallets;
             bool allowed = CanSpendSharedMoney(multiplayer, sharedWallet, AllowSpendSharedMoney, confirm);
             if (!multiplayer || !sharedWallet)

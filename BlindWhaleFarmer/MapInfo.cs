@@ -410,8 +410,15 @@ namespace BlindWhaleFarmer
 
             if (loc.Objects.TryGetValue(tile, out var obj))
             {
-                if (obj is StardewValley.Objects.IndoorPot pot && pot.hoeDirt.Value != null)
-                    parts.Add($"花盆：{DescribeHoeDirt(pot.hoeDirt.Value)}");
+                if (obj is StardewValley.Objects.IndoorPot pot)
+                {
+                    string bushDesc = pot.bush.Value is { } potBush
+                        ? DescribeBush(potBush.size.Value, potBush.getAge(), potBush.readyForHarvest())
+                        : null;
+                    string heldName = pot.heldObject.Value != null ? Util.ItemDisplayName(pot.heldObject.Value) : null;
+                    string dirtDesc = pot.hoeDirt.Value != null ? DescribeHoeDirt(pot.hoeDirt.Value) : null;
+                    parts.Add(DescribeIndoorPotContent(bushDesc, heldName, dirtDesc));
+                }
                 else
                 {
                     string objDesc = obj.DisplayName ?? obj.Name ?? "物体";
@@ -490,6 +497,30 @@ namespace BlindWhaleFarmer
             return $"{name}（约 {days} 天后熟，{waterText}{fert}）";
         }
 
+        /// <summary>纯逻辑：描述灌木/茶树（含花盆里的茶苗，对照 Bush.cs:27,31,196,240）。</summary>
+        internal static string DescribeBush(int size, int age, bool readyForHarvest)
+        {
+            if (size != Bush.greenTeaBush)
+                return "灌木";
+            if (readyForHarvest)
+                return "茶树（可收获茶叶，不需浇水）";
+            if (age < Bush.daysToMatureGreenTeaBush)
+                return $"茶树（成长中，还差约 {Bush.daysToMatureGreenTeaBush - age} 天成熟，不需浇水）";
+            return "茶树（已成熟，每季 22-28 日产茶叶，不需浇水）";
+        }
+
+        /// <summary>纯逻辑：描述花盆（IndoorPot）内容，优先级按游戏逻辑：bush（茶苗）> heldObject（采集作物）> hoeDirt（普通作物/空土）。</summary>
+        internal static string DescribeIndoorPotContent(string bushDesc, string heldObjectName, string hoeDirtDesc)
+        {
+            if (!string.IsNullOrEmpty(bushDesc))
+                return $"花盆：{bushDesc}";
+            if (!string.IsNullOrEmpty(heldObjectName))
+                return $"花盆：{heldObjectName}（可收获）";
+            if (!string.IsNullOrEmpty(hoeDirtDesc))
+                return $"花盆：{hoeDirtDesc}";
+            return "花盆：空";
+        }
+
         private static string DescribeTerrainFeature(TerrainFeature tf)
         {
             switch (tf)
@@ -502,7 +533,7 @@ namespace BlindWhaleFarmer
                 case Tree t:
                     return t.stump.Value ? "树桩" : $"树（阶段 {t.growthStage.Value}）";
                 case Bush b:
-                    return b.size.Value == Bush.greenTeaBush ? "茶树" : "灌木";
+                    return DescribeBush(b.size.Value, b.getAge(), b.readyForHarvest());
                 case Flooring:
                     return "地板/小路";
                 case Grass:

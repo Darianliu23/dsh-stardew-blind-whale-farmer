@@ -2327,6 +2327,30 @@ namespace BlindWhaleFarmer
                         needWater++;
                 }
             }
+            foreach (var pair in loc.Objects.Pairs)
+            {
+                if (pair.Value is not StardewValley.Objects.IndoorPot pot)
+                    continue;
+                if (pot.bush.Value is { size.Value: Bush.greenTeaBush } potBush)
+                {
+                    total++;
+                    if (potBush.readyForHarvest())
+                        ready++;
+                }
+                else if (pot.heldObject.Value != null)
+                {
+                    total++;
+                    ready++;
+                }
+                else if (pot.hoeDirt.Value is { crop: not null } potDirt && !potDirt.crop.dead.Value)
+                {
+                    total++;
+                    if (potDirt.readyForHarvest())
+                        ready++;
+                    else if (NeedsWater(potDirt))
+                        needWater++;
+                }
+            }
         }
 
         public static bool NeedsWater(HoeDirt hd)
@@ -2473,6 +2497,30 @@ namespace BlindWhaleFarmer
             return lines;
         }
 
+        /// <summary>纯逻辑：将花盆中种植的茶树汇总为可读行。</summary>
+        internal static string FormatIndoorPotTeaBushes(IReadOnlyList<(Point Tile, int Age, bool Ready)> bushes, Point pt)
+        {
+            if (bushes == null || bushes.Count == 0)
+                return null;
+            int readyCount = bushes.Count(b => b.Ready);
+            var growing = bushes.Where(b => !b.Ready && b.Age < Bush.daysToMatureGreenTeaBush).ToList();
+            int matureIdle = bushes.Count - readyCount - growing.Count;
+            var parts = new List<string>();
+            if (readyCount > 0)
+                parts.Add($"{readyCount} 株可收获茶叶");
+            if (matureIdle > 0)
+                parts.Add($"{matureIdle} 株已成熟（每季 22-28 日产茶叶）");
+            if (growing.Count > 0)
+            {
+                int minLeft = growing.Min(b => Bush.daysToMatureGreenTeaBush - b.Age);
+                int maxLeft = growing.Max(b => Bush.daysToMatureGreenTeaBush - b.Age);
+                string daysText = minLeft == maxLeft ? $"还差约 {minLeft} 天成熟" : $"还差约 {minLeft}~{maxLeft} 天成熟";
+                parts.Add($"{growing.Count} 株成长中（{daysText}）");
+            }
+            string coords = Util.Coords(bushes.Select(b => b.Tile).OrderBy(p => Util.Manhattan(p, pt)), 30);
+            return $"花盆茶树 {bushes.Count} 株（{string.Join("，", parts)}，不需浇水）：{coords}";
+        }
+
         private void AppendCrops(StringBuilder sb, GameLocation loc, Point pt, bool compact = false)
         {
             var needWater = new List<Point>();
@@ -2481,6 +2529,7 @@ namespace BlindWhaleFarmer
             var emptyDirt = new List<Point>();
             var cropInfos = new List<CropTileInfo>();
             var fruitTreesReady = new List<Point>();
+            var potTeaBushes = new List<(Point Tile, int Age, bool Ready)>();
             int readyFruits = 0;
 
             foreach (var pair in loc.terrainFeatures.Pairs)
@@ -2517,7 +2566,47 @@ namespace BlindWhaleFarmer
                     needWater.Add(p);
             }
 
-            int total = cropInfos.Count + dead.Count;
+            foreach (var pair in loc.Objects.Pairs)
+            {
+                if (pair.Value is not StardewValley.Objects.IndoorPot pot)
+                    continue;
+                var p = new Point((int)pair.Key.X, (int)pair.Key.Y);
+                if (pot.bush.Value is { size.Value: Bush.greenTeaBush } potBush)
+                {
+                    bool isReady = potBush.readyForHarvest();
+                    potTeaBushes.Add((p, potBush.getAge(), isReady));
+                    if (isReady)
+                        ready.Add(p);
+                    continue;
+                }
+                if (pot.heldObject.Value != null)
+                {
+                    string heldName = Util.ItemDisplayName(pot.heldObject.Value) + "(花盆)";
+                    cropInfos.Add(new CropTileInfo(p, heldName, 0, true, false, pot.hoeDirt.Value?.isWatered() ?? false));
+                    ready.Add(p);
+                    continue;
+                }
+                if (pot.hoeDirt.Value is { crop: not null } potDirt)
+                {
+                    if (potDirt.crop.dead.Value)
+                    {
+                        dead.Add(p);
+                        continue;
+                    }
+                    string name = CropDisplayName(potDirt.crop) + "(花盆)";
+                    bool isReady = potDirt.readyForHarvest();
+                    bool isWatered = potDirt.isWatered();
+                    bool needsWater = !isReady && NeedsWater(potDirt);
+                    int left = isReady ? 0 : DaysLeft(potDirt.crop);
+                    cropInfos.Add(new CropTileInfo(p, name, left, isReady, needsWater, isWatered));
+                    if (isReady)
+                        ready.Add(p);
+                    else if (needsWater)
+                        needWater.Add(p);
+                }
+            }
+
+            int total = cropInfos.Count + dead.Count + potTeaBushes.Count;
             if (total == 0 && emptyDirt.Count == 0 && fruitTreesReady.Count == 0)
             {
                 sb.AppendLine("无");
@@ -2532,6 +2621,8 @@ namespace BlindWhaleFarmer
                 sb.AppendLine($"需要浇水 {needWater.Count} 株：{near(needWater)}");
             foreach (string line in FormatCropGroups(cropInfos, pt, compact))
                 sb.AppendLine(line);
+            if (FormatIndoorPotTeaBushes(potTeaBushes, pt) is string teaLine)
+                sb.AppendLine(teaLine);
             if (dead.Count > 0)
                 sb.AppendLine($"枯死作物 {dead.Count} 株（可用镰刀清除）：{near(dead)}");
             if (emptyDirt.Count > 0)
@@ -2624,6 +2715,23 @@ namespace BlindWhaleFarmer
                         return ('X', "蟹笼（没放鱼饵）", "check_crab_pots");
                     return ('X', "蟹笼（等待中）", "");
                 }
+                if (o is StardewValley.Objects.IndoorPot gardenPot)
+                {
+                    var potBush = gardenPot.bush.Value;
+                    var potDirt = gardenPot.hoeDirt.Value;
+                    var potCrop = potDirt?.crop;
+                    return ClassifyIndoorPot(
+                        bushSize: potBush?.size.Value,
+                        bushAge: potBush?.getAge() ?? 0,
+                        bushReady: potBush?.readyForHarvest() ?? false,
+                        heldObjectName: gardenPot.heldObject.Value != null ? Util.ItemDisplayName(gardenPot.heldObject.Value) : null,
+                        hasCrop: potCrop != null,
+                        cropName: potCrop != null ? CropDisplayName(potCrop) : null,
+                        cropDead: potCrop?.dead.Value ?? false,
+                        cropReady: potCrop != null && potDirt.readyForHarvest(),
+                        cropNeedsWater: potCrop != null && NeedsWater(potDirt),
+                        dirtWatered: potDirt?.isWatered() ?? false);
+                }
                 if (o.readyForHarvest.Value && o.heldObject.Value != null)
                 {
                     var (mCh, mName, mHint) = FormatMachineNearbyFeature(o.DisplayName, readyForHarvest: true, heldName: o.heldObject.Value.DisplayName, minutesUntilReady: 0, isEmptyMachine: false);
@@ -2713,6 +2821,39 @@ namespace BlindWhaleFarmer
                 }
             }
             return ('\0', null, null);
+        }
+
+        /// <summary>纯逻辑：花盆（IndoorPot）在附近物体与文字地图里的符号和名称（含茶苗 bush、采集物 heldObject、普通作物 hoeDirt）。</summary>
+        internal static (char ch, string name, string hint) ClassifyIndoorPot(
+            int? bushSize, int bushAge, bool bushReady, string heldObjectName,
+            bool hasCrop, string cropName, bool cropDead, bool cropReady, bool cropNeedsWater, bool dirtWatered)
+        {
+            if (bushSize.HasValue)
+            {
+                if (bushSize.Value == Bush.greenTeaBush)
+                {
+                    if (bushReady)
+                        return ('!', "花盆：茶树(可收获)", "interact");
+                    if (bushAge < Bush.daysToMatureGreenTeaBush)
+                        return ('c', "花盆：茶树(成长中)", "");
+                    return ('c', "花盆：茶树(已成熟)", "");
+                }
+                return ('c', "花盆：灌木", "");
+            }
+            if (!string.IsNullOrEmpty(heldObjectName))
+                return ('!', $"花盆：{heldObjectName}(可收获)", "interact");
+            if (hasCrop)
+            {
+                string label = string.IsNullOrEmpty(cropName) ? "作物" : cropName;
+                if (cropDead)
+                    return ('d', $"花盆：枯死的{label}", "镰刀");
+                if (cropReady)
+                    return ('!', $"花盆：{label}(可收获)", "interact");
+                if (cropNeedsWater)
+                    return ('v', $"花盆：{label}(需浇水)", "水壶");
+                return ('c', $"花盆：{label}", "");
+            }
+            return ('X', dirtWatered ? "花盆(空，湿)" : "花盆(空)", "");
         }
 
         internal const string ProcessingMachineHint = "剩余时间用 list_machines 看";
@@ -3109,6 +3250,20 @@ namespace BlindWhaleFarmer
             return FormatFestivalMenuLine(mainRunning, isMasterGame, shopSummary, starTokens);
         }
 
+        /// <summary>非节日剧情里的自由操控阶段（如海莉海边找手镯 haleyBeach / haleyBeach2）给 AI 的明确提示。纯函数便于单测。</summary>
+        internal static string FormatEventControlMenuLine(string sequenceId, Point targetTile, bool skippable)
+        {
+            string skip = skippable ? "（也可以用 skip_event 跳过剧情）" : "";
+            if (sequenceId == "haleyBeach")
+                return $"【剧情自由互动中（海莉海边找手镯）】现在可以自由移动！海莉丢失的手镯在 ({targetTile.X},{targetTile.Y})，请用 interact(x={targetTile.X}, y={targetTile.Y}) 走过去捡起手镯，也可以先用 move_to 走动{skip}。";
+            if (sequenceId == "haleyBeach2")
+                return $"【剧情自由互动中（海莉海边找手镯）】已找到手镯！现在去找海莉（({targetTile.X},{targetTile.Y})），用 interact(x={targetTile.X}, y={targetTile.Y}) 或 interact(npc=\"海莉\") 把手镯还给她以继续剧情{skip}。";
+            string targetHint = targetTile != Point.Zero
+                ? $"目标位置在 ({targetTile.X},{targetTile.Y})，请用 interact(x={targetTile.X}, y={targetTile.Y}) 或 move_to 推进剧情"
+                : "请用 move_to / interact 在当前场景中推进剧情";
+            return $"【剧情自由互动中】当前剧情允许自由移动与互动，{targetHint}{skip}。";
+        }
+
         public string DescribeMenu()
         {
             var sb = new StringBuilder();
@@ -3127,8 +3282,13 @@ namespace BlindWhaleFarmer
                 }
                 sb.AppendLine(FormatFestivalMenuLineWithRunning(mainRunning, Game1.IsMasterGame, shopSummary, starTokens, GameActions.IsFestivalActionRunning));
             }
-            else if (Game1.eventUp && Game1.CurrentEvent != null)
-                sb.AppendLine($"正在播放剧情/节日事件{(Game1.CurrentEvent.skippable ? "（可以用 skip_event 跳过）" : "")}。剧情中出现对话时用 dialogue 推进。");
+            else if (Game1.eventUp && Game1.CurrentEvent is { } ev)
+            {
+                if (GameActions.IsInteractiveEventControl(Game1.eventUp, ev.isFestival, ev.playerControlSequence, ev.playerControlSequenceID, Game1.player?.CanMove == true))
+                    sb.AppendLine(FormatEventControlMenuLine(ev.playerControlSequenceID, ev.playerControlTargetTile, ev.skippable));
+                else
+                    sb.AppendLine($"正在播放剧情/节日事件{(ev.skippable ? "（可以用 skip_event 跳过）" : "")}。剧情中出现对话时用 dialogue 推进。");
+            }
 
             if (Game1.currentMinigame is StardewValley.Minigames.Darts darts)
                 sb.AppendLine($"正在玩海盗湾投飞镖小游戏（剩余 {darts.points} 分，剩余 {darts.dartCount} 支飞镖，状态 {darts.currentGameState}）：用 darts_game 自动投完，或 close_menu 退出。");

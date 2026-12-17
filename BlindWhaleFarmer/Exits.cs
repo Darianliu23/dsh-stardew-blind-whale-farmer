@@ -364,6 +364,14 @@ namespace BlindWhaleFarmer
             return $"去女巫沼泽（{targetName}）的洞口被铁路 Railroad ({p.X},{p.Y}) 的女巫雕像封住了，需要先拿到暗黑护身符（完成社区中心或 Joja 后去铁路触发法师任务，到下水道找科罗布斯开突变虫穴 BugLand 拿暗黑护身符），再带护身符去 Railroad ({p.X},{p.Y}) 用 interact 解除封印";
         }
 
+        /// <summary>目标为矿洞口（Mine）且山区滑坡尚未清理（第一年春 5 日前）时，给出明确原因；否则返回 null。</summary>
+        internal static string MineBlockedReason(string targetName, bool mountainLandslide)
+        {
+            if (!string.Equals(targetName, "Mine", StringComparison.OrdinalIgnoreCase) || !mountainLandslide)
+                return null;
+            return "通往矿洞（Mine）的山体滑坡还没清开，需要等到第一年春季第 5 天 Joja 清理完山体滑坡后才能进入";
+        }
+
         /// <summary>目标为铁路或澡堂/温泉（Railroad / BathHouse_*）且未开放或误选异性更衣室时，给出明确原因；可进入返回 null。</summary>
         internal static string BathHouseBlockedReason(string targetName, bool railroadBlocked, bool isMale)
         {
@@ -684,6 +692,20 @@ namespace BlindWhaleFarmer
             return AreaFromGrid(grid, grid.GetLength(0), grid.GetLength(1), tile);
         }
 
+        /// <summary>判断同一张地图上的两个格子是否属于同一个静态可通行区域（无法分块时视为同一区域）。</summary>
+        public static bool IsSameArea(GameLocation loc, Point a, Point b)
+        {
+            if (loc?.Map == null)
+                return true;
+            int areaA = Area(loc, a);
+            int areaB = Area(loc, b);
+            return IsTargetAreaMatch(areaA, areaB);
+        }
+
+        /// <summary>纯逻辑：判断跨图到达的区域编号是否匹配目的地目标格所在区域（任一方为 0 表示未分块，均放行）。</summary>
+        internal static bool IsTargetAreaMatch(int nextArea, int targetArea) =>
+            targetArea == 0 || nextArea == 0 || nextArea == targetArea;
+
         private static int[,] GetAreaGrid(GameLocation loc)
         {
             string key = loc.NameOrUniqueName;
@@ -861,21 +883,28 @@ namespace BlindWhaleFarmer
         /// <param name="avoid">这次走不通的出口（ExitKey），规划时绕开。</param>
         /// <param name="avoidLocation">路过不了的地图（比如在布置节日的小镇），除非它就是目的地。</param>
         /// <param name="allowObelisks">是否允许使用农场方尖碑（仅从 Farm / FarmHouse 出发时开启）。</param>
-        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null, bool allowObelisks = false)
+        /// <param name="targetTile">可选：目的地内要到达的目标格；多分区地图（如 Mine 的普通矿洞口与采石场矿洞口）据此落入正确区域。</param>
+        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null, bool allowObelisks = false, Point? targetTile = null)
         {
             if (from.NameOrUniqueName.Equals(targetName, StringComparison.OrdinalIgnoreCase))
-                return new List<Exit>();
+            {
+                if (targetTile == null || from != Game1.currentLocation || Game1.player == null || IsSameArea(from, Game1.player.TilePoint, targetTile.Value))
+                    return new List<Exit>();
+            }
             if (allowObelisks)
             {
-                var obRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: true);
-                var normalRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false);
+                var obRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: true, targetTile);
+                var normalRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile);
                 return ShouldPreferObeliskRoute(obRoute, normalRoute) ? obRoute : normalRoute;
             }
-            return PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false);
+            return PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile);
         }
 
-        private static List<Exit> PlanRouteCore(GameLocation from, string targetName, ISet<string> avoid, string avoidLocation, bool includeObelisks)
+        private static List<Exit> PlanRouteCore(GameLocation from, string targetName, ISet<string> avoid, string avoidLocation, bool includeObelisks, Point? targetTile = null)
         {
+            int targetArea = 0;
+            if (targetTile is Point tt && Game1.getLocationFromName(targetName) is { } targetLoc)
+                targetArea = Area(targetLoc, tt);
 
             // 火山的层每层都要现生成地图，别为了找路把整座火山都生成一遍：
             // 只在要去火山里某层时往上找到那层为止，人在火山里时只往下走回入口
@@ -933,7 +962,7 @@ namespace BlindWhaleFarmer
                     if (prev.ContainsKey(next))
                         continue;
                     prev[next] = (Key(name, area), e);
-                    if (e.Target.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                    if (e.Target.Equals(targetName, StringComparison.OrdinalIgnoreCase) && IsTargetAreaMatch(nextArea, targetArea))
                     {
                         var route = new List<Exit>();
                         string cur = next;

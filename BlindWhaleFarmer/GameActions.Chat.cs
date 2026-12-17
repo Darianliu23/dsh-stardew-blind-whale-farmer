@@ -110,6 +110,90 @@ namespace BlindWhaleFarmer
             return "⚠ 刚才别人对你说的话，你还没用 say 回。写在回复里的字对方看不到，只有 say 说的话游戏里才看得到，现在补一句";
         }
 
+        /// <summary>联机时当前是否有其他玩家在线（不含自己；对照原版 Game1.IsMultiplayer = otherFarmers.Count > 0）。</summary>
+        internal static bool HasOtherOnlinePlayers()
+        {
+            if (!Context.IsMultiplayer)
+                return false;
+            try
+            {
+                return Game1.getOnlineFarmers().Any(f => f != null && !f.IsLocalPlayer);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Dictionary<long, string> knownOtherPlayers = new();
+
+        /// <summary>纯逻辑：比对上一帧与当前在线的其他玩家名单，返回新加入与已退出的玩家名。</summary>
+        internal static (List<string> joined, List<string> left) DiffOnlinePlayers(
+            IReadOnlyDictionary<long, string> prev, IReadOnlyDictionary<long, string> now)
+        {
+            var joined = new List<string>();
+            var left = new List<string>();
+            if (now != null)
+                foreach (var kv in now)
+                    if (prev == null || !prev.ContainsKey(kv.Key))
+                        joined.Add(string.IsNullOrWhiteSpace(kv.Value) ? "其他玩家" : kv.Value);
+            if (prev != null)
+                foreach (var kv in prev)
+                    if (now == null || !now.ContainsKey(kv.Key))
+                        left.Add(string.IsNullOrWhiteSpace(kv.Value) ? "其他玩家" : kv.Value);
+            return (joined, left);
+        }
+
+        /// <summary>读档完成时记录当前在线的其他玩家快照，避免把本来就在局里的玩家误报成“新加入”。</summary>
+        internal static void InitOnlinePlayersSnapshot()
+        {
+            knownOtherPlayers.Clear();
+            if (!Context.IsMultiplayer)
+                return;
+            try
+            {
+                foreach (var f in Game1.getOnlineFarmers())
+                    if (f != null && !f.IsLocalPlayer)
+                        knownOtherPlayers[f.UniqueMultiplayerID] = string.IsNullOrWhiteSpace(f.Name) ? "其他玩家" : f.Name;
+            }
+            catch { }
+        }
+
+        /// <summary>每帧检查联机其他玩家的加入/退出，把通知塞进 incomingChat，下次 get_state 或动作结果自动带给 AI。</summary>
+        internal static void PollOnlinePlayers()
+        {
+            if (!Context.IsMultiplayer)
+            {
+                knownOtherPlayers.Clear();
+                return;
+            }
+            Dictionary<long, string> current;
+            try
+            {
+                current = new Dictionary<long, string>();
+                foreach (var f in Game1.getOnlineFarmers())
+                    if (f != null && !f.IsLocalPlayer)
+                        current[f.UniqueMultiplayerID] = string.IsNullOrWhiteSpace(f.Name) ? "其他玩家" : f.Name;
+            }
+            catch
+            {
+                return;
+            }
+            var (joined, left) = DiffOnlinePlayers(knownOtherPlayers, current);
+            if (joined.Count > 0 || left.Count > 0)
+            {
+                knownOtherPlayers = current;
+                foreach (string name in joined)
+                    incomingChat.Add($"🔔 玩家 {name} 加入了游戏（联机模式：{ModeName(Mode)}）");
+                foreach (string name in left)
+                    incomingChat.Add(current.Count == 0
+                        ? $"🔔 玩家 {name} 退出了游戏，现在只有你在线，可以自己继续玩"
+                        : $"🔔 玩家 {name} 退出了游戏");
+                while (incomingChat.Count > 20)
+                    incomingChat.RemoveAt(0);
+            }
+        }
+
         /// <summary>联机时要跟的人：有主机跟主机（AI 自己是主机时跟第一个别的玩家）。</summary>
         private static Farmer OtherPlayer() =>
             Game1.getOnlineFarmers().Where(f => !f.IsLocalPlayer).OrderBy(f => f.IsMainPlayer ? 0 : 1).FirstOrDefault();
@@ -123,7 +207,12 @@ namespace BlindWhaleFarmer
                 .Select(f => $"{f.Name}{(f.IsMainPlayer ? "（主机）" : "")}在 {f.currentLocation?.NameOrUniqueName ?? "未知地点"} ({f.TilePoint.X},{f.TilePoint.Y})").ToList();
             bool ccLocked = !Game1.IsMasterGame && Game1.stats.DaysPlayed >= 5 && !Game1.MasterPlayer.mailReceived.Contains("ccDoorUnlock")
                 && !Game1.MasterPlayer.mailReceived.Contains("JojaMember");
-            return (others.Count > 0 ? "联机中，其他玩家：" + string.Join("、", others) : "联机中，现在只有你在线")
+            string hostPrefix = Game1.IsMasterGame ? "联机主持中（你是主机），" : "联机中，";
+            string cabinWarn = "";
+            if (Game1.IsMasterGame && others.Count == 0 && Util.TryGetFarm() is { } farm
+                && !farm.buildings.Any(b => b.isCabin && !b.isUnderConstruction()))
+                cabinWarn = "（农场目前没有已完工的联机小屋，其他玩家暂时进不来，先找罗宾建小屋 Cabin）";
+            return (others.Count > 0 ? hostPrefix + "其他玩家：" + string.Join("、", others) : hostPrefix + "现在只有你在线" + cabinWarn)
                 + $"\n【联机模式：{ModeName(Mode)}】{ModeAdvice()}。别人要换模式就用 set_mode"
                 + (ccLocked ? "\n" + Knowledge.FarmhandCommunityCenterNote : "");
         }
@@ -215,14 +304,19 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> WaitChat(int seconds)
         {
-            if (!Context.IsMultiplayer)
+            if (!Context.IsMultiplayer || !HasOtherOnlinePlayers())
             {
-                yield return ActionResult.Fail("只有联机时才有人和你聊天");
+                yield return ActionResult.Fail("现在没有别的玩家在线，不用等聊天，可以自己继续玩");
                 yield break;
             }
             seconds = Math.Clamp(seconds, 5, 300);
             for (int i = 0; i < seconds * 60 && incomingChat.Count == 0; i++)
             {
+                if (!HasOtherOnlinePlayers())
+                {
+                    yield return ActionResult.Success("其他玩家已下线，停止等待聊天，可以自己继续玩");
+                    yield break;
+                }
                 if ((Game1.eventUp && Game1.CurrentEvent != null) || Game1.activeClickableMenu != null)
                 {
                     yield return ActionResult.Success("等待被打断：出现了剧情或界面。当前界面：" + observer.DescribeMenu());
@@ -390,7 +484,7 @@ namespace BlindWhaleFarmer
                 var target = OtherPlayer();
                 if (target == null)
                 {
-                    yield return ActionResult.Fail("对方下线了");
+                    yield return ActionResult.Success("对方已下线，停止跟随，可以自己继续玩");
                     yield break;
                 }
                 var where = target.currentLocation;

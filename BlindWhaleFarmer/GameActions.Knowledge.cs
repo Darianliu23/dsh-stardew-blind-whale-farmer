@@ -529,9 +529,9 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"{npc.displayName} 这会儿还没在镇上出场（在后台等待区 {npcLoc.NameOrUniqueName}，进不去）。{NpcScheduleHint(npc)}");
                 yield break;
             }
-            if (npcLoc != null && npcLoc != Loc)
+            if (npcLoc != null && (npcLoc != Loc || !Exits.IsSameArea(Loc, Player.TilePoint, npc.TilePoint)))
             {
-                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o))
+                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o, targetTile: npc.TilePoint))
                     yield return s;
                 if (!o.Ok)
                 {
@@ -705,9 +705,9 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"{npc.displayName} 这会儿还没在镇上出场（在后台等待区 {npcLoc.NameOrUniqueName}，进不去）。{NpcScheduleHint(npc)}");
                 yield break;
             }
-            if (npcLoc != null && npcLoc != Loc)
+            if (npcLoc != null && (npcLoc != Loc || !Exits.IsSameArea(Loc, Player.TilePoint, npc.TilePoint)))
             {
-                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o))
+                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o, targetTile: npc.TilePoint))
                     yield return s;
                 if (!o.Ok)
                 {

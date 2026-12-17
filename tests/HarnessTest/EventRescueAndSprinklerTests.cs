@@ -151,5 +151,40 @@ partial class Program
             "洒水器范围外只有空耕地时提示正确：" + hEmpty);
         Check(Uncov(3, 5, true) == null, "下雨天不提示洒水器范围外浇水");
         Check(Uncov(0, 0, false) == null, "范围外无待浇水作物与空耕地时不提示");
+
+        // ── 非节日剧情自由操控阶段（如海莉海边找手镯 haleyBeach / haleyBeach2） ──
+        var isEventCtrl = tActions.GetMethod("IsInteractiveEventControl", Any);
+        var tObserver = tActions.Assembly.GetType("BlindWhaleFarmer.Observer");
+        var fmtEventCtrl = tObserver?.GetMethod("FormatEventControlMenuLine", Any);
+        Check(isEventCtrl != null && fmtEventCtrl != null,
+            "GameActions 暴露 IsInteractiveEventControl，Observer 暴露 FormatEventControlMenuLine");
+
+        bool IsCtrl(bool eventUp, bool isFestival, bool seq, string id, bool canMove) =>
+            (bool)isEventCtrl.Invoke(null, new object[] { eventUp, isFestival, seq, id, canMove });
+        string FmtCtrl(string id, Point tile, bool skippable) =>
+            (string)fmtEventCtrl.Invoke(null, new object[] { id, tile, skippable });
+
+        Check(IsCtrl(true, false, true, "haleyBeach", true), "haleyBeach 阶段识别为剧情自由操控");
+        Check(IsCtrl(true, false, true, "haleyBeach2", true), "haleyBeach2 阶段识别为剧情自由操控");
+        Check(IsCtrl(true, false, true, "customSeq", true), "其他非节日 playerControl 序列识别为剧情自由操控");
+        Check(!IsCtrl(true, false, true, "boatRide", true), "boatRide 过场不误判为自由操控");
+        Check(!IsCtrl(true, false, true, "parrotRide", true), "parrotRide 过场不误判为自由操控");
+        Check(!IsCtrl(true, true, true, "eggHunt", true), "节日活动不走非节日剧情自由操控");
+        Check(!IsCtrl(true, false, false, "haleyBeach", true), "playerControlSequence=false 不判为自由操控");
+        Check(!IsCtrl(true, false, true, "haleyBeach", false), "canMove=false 不判为自由操控");
+        Check(!IsCtrl(false, false, true, "haleyBeach", true), "eventUp=false 不判为自由操控");
+
+        string hBeach1 = FmtCtrl("haleyBeach", new Point(53, 8), true);
+        Check(hBeach1.Contains("(53,8)") && hBeach1.Contains("interact(x=53, y=8)") && hBeach1.Contains("skip_event"),
+            "haleyBeach 提示包含手镯坐标与 interact 指引：" + hBeach1);
+        string hBeach2 = FmtCtrl("haleyBeach2", new Point(35, 11), false);
+        Check(hBeach2.Contains("(35,11)") && hBeach2.Contains("interact(x=35, y=11)") && hBeach2.Contains("海莉") && !hBeach2.Contains("skip_event"),
+            "haleyBeach2 提示包含海莉坐标、归还指引且不可跳过时不提 skip_event：" + hBeach2);
+        string hGeneric = FmtCtrl("customSeq", new Point(10, 20), true);
+        Check(hGeneric.Contains("(10,20)") && hGeneric.Contains("interact(x=10, y=20)"),
+            "通用 playerControl 带目标格时提示目标坐标：" + hGeneric);
+        string hGenericNoTile = FmtCtrl("customSeq", Point.Zero, false);
+        Check(hGenericNoTile.Contains("move_to / interact") && !hGenericNoTile.Contains("(0,0)"),
+            "通用 playerControl 无目标格时不报 (0,0)：" + hGenericNoTile);
     }
 }

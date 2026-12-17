@@ -147,5 +147,8 @@ namespace BlindWhaleFarmer
 
         /// <summary>每次游玩最多玩多少现实分钟（从这次第一个动作开始算，默认 60；0 = 不限），到了就让 AI 回家睡觉存档后停下。与 SessionDays 先到哪个先停。</summary>
         public int SessionMinutes { get; set; } = 60;
+
+        /// <summary>load_save 未显式传 host 时，是否默认以联机主机方式开档（Game1.multiplayerMode = 2），让玩家可随时加入。</summary>
+        public bool HostCoopByDefault { get; set; } = false;
     }
 }

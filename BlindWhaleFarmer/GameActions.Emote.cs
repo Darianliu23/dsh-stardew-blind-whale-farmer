@@ -40,6 +40,7 @@ namespace BlindWhaleFarmer
             LastPassbyGreetedUtc.Clear();
             LastPassbyMissUtc.Clear();
             ResetProactiveGiftState();
+            knownOtherPlayers.Clear();
         }
 
         internal static bool ShouldTriggerPassbyEmote(

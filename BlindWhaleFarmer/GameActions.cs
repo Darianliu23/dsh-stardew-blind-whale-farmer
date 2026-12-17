@@ -53,6 +53,20 @@ namespace BlindWhaleFarmer
                 Game1.client?.timedOut == true,
                 Game1.client != null && Game1.client.pendingDisconnect != Multiplayer.DisconnectType.None);
 
+        /// <summary>非节日剧情里的自由操控阶段（如海莉海边找手镯 haleyBeach / haleyBeach2），允许 move_to / interact 走路与互动。</summary>
+        private static bool eventControlWalk;
+
+        /// <summary>判断是否处于非节日剧情的可自由移动/互动阶段（排除 boatRide / parrotRide 这类过场动画）。纯函数便于单测。</summary>
+        internal static bool IsInteractiveEventControl(bool eventUp, bool isFestival, bool playerControlSequence, string sequenceId, bool canMove)
+            => eventUp && !isFestival && playerControlSequence && canMove && sequenceId is not ("boatRide" or "parrotRide");
+
+        /// <summary>当前是否处于非节日剧情的可自由移动/互动阶段，且没有菜单/切图挡着。</summary>
+        internal static bool EventFreeRoam() =>
+            Game1.eventUp && Game1.game1 != null
+            && Game1.CurrentEvent is { isFestival: false } ev
+            && IsInteractiveEventControl(Game1.eventUp, ev.isFestival, ev.playerControlSequence, ev.playerControlSequenceID, Player?.CanMove == true)
+            && Game1.activeClickableMenu == null && !Game1.isWarping && !Game1.fadeToBlack;
+
         private static bool Blocked(out string why)
         {
             if (IsClientDisconnected())
@@ -97,10 +111,17 @@ namespace BlindWhaleFarmer
                 why = null;
                 return false;
             }
+            // 非节日剧情里的自由操控阶段（如海莉海边找手镯 haleyBeach / haleyBeach2）：允许 move_to / interact
+            if (eventControlWalk && EventFreeRoam())
+            {
+                why = null;
+                return false;
+            }
             if (Game1.eventUp)
             {
                 why = Game1.CurrentEvent is { isFestival: true } ? "正在参加节日（节日里用 festival 工具：greet 打招呼、shop/open_shop 逛摊位、start 开始主活动、leave 离开）"
                     : Game1.CurrentEvent == null ? StuckEventHint
+                    : EventFreeRoam() ? Observer.FormatEventControlMenuLine(Game1.CurrentEvent.playerControlSequenceID, Game1.CurrentEvent.playerControlTargetTile, Game1.CurrentEvent.skippable)
                     : "正在播放剧情事件";
                 return true;
             }
@@ -604,7 +625,21 @@ namespace BlindWhaleFarmer
             return notes.Count == 0 ? "" : "。" + string.Join("；", notes);
         }
 
-        /// <summary>走不到时，看看是不是被锁着的房门挡住了。</summary>
+        /// <summary>纯逻辑：矿洞入口通往矮人洞窟的巨石 (27,8) 挡路时的明确原因与解法。</summary>
+        internal static string MineDwarfBoulderBlockedReason(Point boulderTile, int bestPickaxeUpgradeLevel, bool hasBomb)
+        {
+            string baseMsg = $"矿洞口通往右侧矮人洞窟的巨石 ({boulderTile.X},{boulderTile.Y}) 还没敲开，需要钢镐及以上（铁匠铺升级）或炸弹（樱桃炸弹/炸弹/超级炸弹）才能破坏";
+            if (CanBreakMineDwarfBoulder(bestPickaxeUpgradeLevel))
+                return baseMsg + $"。你背包里有钢镐及以上，可以对 ({boulderTile.X},{boulderTile.Y}) 使用 use_tool tool=pickaxe 敲开";
+            if (hasBomb)
+                return baseMsg + $"。你背包里有炸弹，可以先对巨石旁使用 use_bomb x={boulderTile.X - 1} y={boulderTile.Y} 炸开";
+            string pickNote = bestPickaxeUpgradeLevel < 0 ? "你背包里没有镐子"
+                : bestPickaxeUpgradeLevel == 0 ? "你现在是普通镐子，敲不动"
+                : "你现在是铜镐，还敲不动";
+            return baseMsg + $"（{pickNote}）。请先到铁匠铺升级钢镐，或带上炸弹再来炸开";
+        }
+
+        /// <summary>走不到时，看看是不是被锁着的房门或矿洞矮人巨石挡住了。</summary>
         private string WhyUnreachable(ICollection<Point> goals)
         {
             var viaLocked = Pathfinder.FindPath(Loc, Player.TilePoint, goals, throughLockedDoors: true);
@@ -617,6 +652,19 @@ namespace BlindWhaleFarmer
                 .ToList();
             if (owners is { Count: > 0 })
                 return $"要穿过{string.Join("/", owners)}的房门，得先和{string.Join("或", owners)}有 2 心好感才能进" + OwnersOutNote(viaLocked);
+            // 矿洞入口通往矮人洞窟的巨石 (27,8) 挡路（没有钢镐时 ClearableObstacle 不会自动敲）
+            if (Loc is Mine mine)
+            {
+                var bp = mine.GetBoulderPosition();
+                var boulderTile = new Point((int)bp.X, (int)bp.Y);
+                if (mine.objects.TryGetValue(bp, out var boulderObj) && IsMineDwarfBoulder(mine, boulderObj)
+                    && Pathfinder.FindPath(Loc, Player.TilePoint, goals, Pathfinder.MapNodeBudget(Loc, 20000, 60000), clearable: p => p == boulderTile) != null)
+                {
+                    int bestPick = Player.Items.OfType<Pickaxe>().Select(pk => pk.UpgradeLevel).DefaultIfEmpty(-1).Max();
+                    bool hasBomb = Player.Items.Any(it => it is SObject o && o.QualifiedItemId is "(O)286" or "(O)287" or "(O)288");
+                    return MineDwarfBoulderBlockedReason(boulderTile, bestPick, hasBomb);
+                }
+            }
             var me = Player.TilePoint;
             var (reachable, closest, dist) = Pathfinder.Explore(Loc, me, goals);
             if (reachable <= 1)
@@ -1040,61 +1088,71 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> MoveTo(int x, int y)
         {
-            var o = new Outcome();
-            var target = new Point(x, y);
-            string locName = Loc.NameOrUniqueName;
-            if (!Loc.isTileOnMap(x, y))
+            bool prevEventControlWalk = eventControlWalk;
+            if (EventFreeRoam())
+                eventControlWalk = true;
+            try
             {
-                // 地图大小一起报，免得 AI 拿别的地图的坐标再试
-                string msg = $"({x},{y}) 不在当前地图内（{locName} 的地图大小是 {Pathfinder.MapWidth(Loc)}x{Pathfinder.MapHeight(Loc)}，x 是 0~{Pathfinder.MapWidth(Loc) - 1}，y 是 0~{Pathfinder.MapHeight(Loc) - 1}）";
-                yield return ActionResult.Fail(msg + RepeatedFailureNote(locName, target));
-                yield break;
-            }
-            bool targetPassable = Pathfinder.IsPassable(Loc, x, y);
-            // 骑马时若目标格步行可站、仅因马宽碰撞箱（96px）不可站（如紧贴建筑/出货箱左侧的空地），先下马再走上目标格本身，不退到旁边的格子也不报“不可站立”
-            if (Player.isRidingHorse() && !targetPassable
-                && Pathfinder.ShouldDismountForTarget(true, false, Pathfinder.IsPassable(Loc, x, y, ridingHorse: false)))
-            {
-                foreach (var s in Dismount())
-                    yield return s;
-                targetPassable = Pathfinder.IsPassable(Loc, x, y);
-            }
-            var goals = targetPassable
-                ? new List<Point> { target }
-                : Pathfinder.NearestStandTiles(Loc, target, 2);
-            if (goals.Count == 0 && Player.isRidingHorse())
-            {
-                foreach (var s in Dismount())
-                    yield return s;
-                goals = Pathfinder.IsPassable(Loc, x, y)
+                var o = new Outcome();
+                var target = new Point(x, y);
+                string locName = Loc.NameOrUniqueName;
+                if (!Loc.isTileOnMap(x, y))
+                {
+                    // 地图大小一起报，免得 AI 拿别的地图的坐标再试
+                    string msg = $"({x},{y}) 不在当前地图内（{locName} 的地图大小是 {Pathfinder.MapWidth(Loc)}x{Pathfinder.MapHeight(Loc)}，x 是 0~{Pathfinder.MapWidth(Loc) - 1}，y 是 0~{Pathfinder.MapHeight(Loc) - 1}）";
+                    yield return ActionResult.Fail(msg + RepeatedFailureNote(locName, target));
+                    yield break;
+                }
+                bool targetPassable = Pathfinder.IsPassable(Loc, x, y);
+                // 骑马时若目标格步行可站、仅因马宽碰撞箱（96px）不可站（如紧贴建筑/出货箱左侧的空地），先下马再走上目标格本身，不退到旁边的格子也不报“不可站立”
+                if (Player.isRidingHorse() && !targetPassable
+                    && Pathfinder.ShouldDismountForTarget(true, false, Pathfinder.IsPassable(Loc, x, y, ridingHorse: false)))
+                {
+                    foreach (var s in Dismount())
+                        yield return s;
+                    targetPassable = Pathfinder.IsPassable(Loc, x, y);
+                }
+                var goals = targetPassable
                     ? new List<Point> { target }
                     : Pathfinder.NearestStandTiles(Loc, target, 2);
-            }
-            if (goals.Count == 0)
-            {
-                // 目标和它周围 2 格都站不了：绕到哪都站不上去，只说挡着的是什么；能清的说怎么清，清不掉的直说先做别的
-                yield return ActionResult.Fail(UnstandableTarget(Loc, target) + RepeatedFailureNote(locName, target));
-                yield break;
-            }
-            foreach (var s in GoToAny(goals, o, $"({x},{y})"))
-                yield return s;
-            if (!o.Ok)
-            {
-                string msg = o.Message;
-                // 真是被挡住了（不是被剧情、界面、门打断，也不是已经给出脱困提示的“被困住了”）才诊断：挡的是什么、往哪绕
-                if (msg.Contains("被挡住了"))
+                if (goals.Count == 0 && Player.isRidingHorse())
                 {
-                    var me0 = Player.TilePoint;
-                    var (_, closest, _) = Pathfinder.Explore(Loc, me0, goals);
-                    var goal = goals.OrderBy(g => Util.Manhattan(g, closest)).First();
-                    msg += "。" + BlockDiagnosis(Loc, me0, closest, goal);
+                    foreach (var s in Dismount())
+                        yield return s;
+                    goals = Pathfinder.IsPassable(Loc, x, y)
+                        ? new List<Point> { target }
+                        : Pathfinder.NearestStandTiles(Loc, target, 2);
                 }
-                yield return ActionResult.Fail(msg + RepeatedFailureNote(locName, target));
-                yield break;
+                if (goals.Count == 0)
+                {
+                    // 目标和它周围 2 格都站不了：绕到哪都站不上去，只说挡着的是什么；能清的说怎么清，清不掉的直说先做别的
+                    yield return ActionResult.Fail(UnstandableTarget(Loc, target) + RepeatedFailureNote(locName, target));
+                    yield break;
+                }
+                foreach (var s in GoToAny(goals, o, $"({x},{y})"))
+                    yield return s;
+                if (!o.Ok)
+                {
+                    string msg = o.Message;
+                    // 真是被挡住了（不是被剧情、界面、门打断，也不是已经给出脱困提示的“被困住了”）才诊断：挡的是什么、往哪绕
+                    if (msg.Contains("被挡住了"))
+                    {
+                        var me0 = Player.TilePoint;
+                        var (_, closest, _) = Pathfinder.Explore(Loc, me0, goals);
+                        var goal = goals.OrderBy(g => Util.Manhattan(g, closest)).First();
+                        msg += "。" + BlockDiagnosis(Loc, me0, closest, goal);
+                    }
+                    yield return ActionResult.Fail(msg + RepeatedFailureNote(locName, target));
+                    yield break;
+                }
+                MapInfo.ResetMoveFailures();
+                var me = Player.TilePoint;
+                yield return ActionResult.Success(me == target ? $"已到达 ({x},{y})" : $"目标格不可站立，已走到最近的 ({me.X},{me.Y})");
             }
-            MapInfo.ResetMoveFailures();
-            var me = Player.TilePoint;
-            yield return ActionResult.Success(me == target ? $"已到达 ({x},{y})" : $"目标格不可站立，已走到最近的 ({me.X},{me.Y})");
+            finally
+            {
+                eventControlWalk = prevEventControlWalk;
+            }
         }
 
         /// <summary>
@@ -1395,7 +1453,7 @@ namespace BlindWhaleFarmer
         }
 
         /// <param name="askBeforeDetour">近路被挡时停下来让 AI 选开路还是绕路（travel_to 用）。默认直接绕：回家睡觉、去节日这些顺路的走法没工夫停下来选。</param>
-        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false)
+        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false, Point? targetTile = null)
         {
             horseNote = null;
             string homeNote = null;
@@ -1403,17 +1461,17 @@ namespace BlindWhaleFarmer
             {
                 var destination = name.Trim() == "回家" ? ResolveSleepHome() : ResolveAiHome();
                 homeNote = destination.note;
-                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour))
+                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile))
                     yield return s;
                 if (!o.Ok && destination.configured && Game1.activeClickableMenu == null && !Game1.eventUp)
                 {
                     homeNote = $"走不到设置的家 {destination.house.NameOrUniqueName}（{o.Message}），改回游戏登记的家";
-                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour))
+                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile))
                         yield return s;
                 }
             }
             else
-                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour))
+                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour, targetTile))
                     yield return s;
             // 骑着马到了（或者半路停下）：先下马，不然接下来用工具、开箱子、捡东西都不行
             if (Player.isRidingHorse())
@@ -1435,7 +1493,34 @@ namespace BlindWhaleFarmer
             }
         }
 
-        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour)
+        /// <summary>纯逻辑：判断地点是否属于农场范围（农场地面、农舍/小屋、地窖、农场山洞、以及温室/鸡舍/畜棚/棚屋等农场建筑室内）。</summary>
+        internal static bool IsFarmOrigin(bool isFarm, bool isFarmHouse, bool isCellar, bool isFarmCave, bool parentIsFarm) =>
+            isFarm || isFarmHouse || isCellar || isFarmCave || parentIsFarm;
+
+        private static bool IsOnFarmPremises(GameLocation loc) =>
+            loc != null && IsFarmOrigin(
+                loc is Farm,
+                loc is FarmHouse,
+                loc is Cellar,
+                loc is FarmCave,
+                loc.GetParentLocation() is Farm || loc.ParentBuilding?.GetParentLocation() is Farm);
+
+        /// <summary>纯逻辑：拼接到达回执里的方尖碑/坐船/绕路说明。</summary>
+        internal static string FormatTravelRouteNotes(string usedObelisk, string obeliskSkippedWhy, bool usedBoatToIsland, string blockedWhy)
+        {
+            var sb = new System.Text.StringBuilder();
+            if (!string.IsNullOrEmpty(usedObelisk))
+                sb.Append($"（用了{usedObelisk}）");
+            if (!string.IsNullOrEmpty(obeliskSkippedWhy))
+                sb.Append($"（没用方尖碑：{obeliskSkippedWhy}）");
+            if (usedBoatToIsland)
+                sb.Append("（坐威利的船，花了 1000g 船票）");
+            else if (!string.IsNullOrEmpty(blockedWhy) && string.IsNullOrEmpty(obeliskSkippedWhy))
+                sb.Append("（近路被挡住了，绕路来的）");
+            return sb.ToString();
+        }
+
+        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour, Point? targetTile = null)
         {
             // exactName：name 已经是游戏里的地点名（比如跟着主机进他的 FarmHouse），不要再换成自己的小屋
             string resolveErr = null;
@@ -1476,7 +1561,9 @@ namespace BlindWhaleFarmer
             var triedVolcanoSwitches = new HashSet<string>();
             string blockedWhy = null;
             string usedObelisk = null;
-            bool startFromFarm = Loc is Farm or FarmHouse;
+            string obeliskSkippedWhy = null;
+            bool usedBoatToIsland = false;
+            bool startFromFarm = IsOnFarmPremises(Loc);
             for (int hop = 0; hop < 32; hop++)
             {
                 // 节日开始后地图换成了临时地图，名字是 Temp 而不是节日所在的 Town/Forest/Beach。这时不能再按名字找路：
@@ -1495,7 +1582,8 @@ namespace BlindWhaleFarmer
                     o.Succeed($"已到达沙漠节 {Loc.NameOrUniqueName}，位置 ({t.X},{t.Y})。用 get_guide topic=沙漠节 看玩法");
                     yield break;
                 }
-                if (Loc.NameOrUniqueName.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                if (Loc.NameOrUniqueName.Equals(targetName, StringComparison.OrdinalIgnoreCase)
+                    && (targetTile == null || Exits.IsSameArea(Loc, Player.TilePoint, targetTile.Value)))
                 {
                     // 到达时触发了剧情（比如第一次进矿洞马龙来打招呼）：人被剧情藏到地图外，坐标是 (-99,-99) 之类，别让 AI 以为到了就接着干活
                     if (Game1.eventUp && Game1.CurrentEvent is { isFestival: false })
@@ -1505,8 +1593,7 @@ namespace BlindWhaleFarmer
                     }
                     var t = Player.TilePoint;
                     o.Succeed($"已到达 {targetName}，位置 ({t.X},{t.Y})"
-                        + (usedObelisk != null ? $"（用了{usedObelisk}）" : "")
-                        + (blockedWhy != null ? "（近路被挡住了，绕路来的）" : "") + doorWaitNote
+                        + FormatTravelRouteNotes(usedObelisk, obeliskSkippedWhy, usedBoatToIsland, blockedWhy) + doorWaitNote
                         + (WormNote(Loc) is { } worms ? "。" + worms : "") + packNote
                         + (Loc.Name == "FarmCave" && FarmCaveHint() == null ? "。注意：现在山洞里没东西可收（水果没掉、蘑菇还没长好），别在这儿耗时间，直接回去干别的；以后状态里出现山洞提示再来" : ""));
                     yield break;
@@ -1546,9 +1633,9 @@ namespace BlindWhaleFarmer
                     o.Fail($"今天是{fest}，{fest.Location} 正在布置节日，{Util.TimeString(fest.Start)} 以前进不去。先做别的，到点再去（参加节日用 festival enter）");
                     yield break;
                 }
-                bool useObelisks = startFromFarm && (Loc is Farm or FarmHouse);
-                var route = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks);
-                if ((route == null || route.Count == 0) && avoidFest != null && Exits.PlanRoute(Loc, routeTarget, blockedExits, allowObelisks: useObelisks) is { Count: > 0 })
+                bool useObelisks = startFromFarm && IsOnFarmPremises(Loc);
+                var route = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: targetTile);
+                if ((route == null || route.Count == 0) && avoidFest != null && Exits.PlanRoute(Loc, routeTarget, blockedExits, allowObelisks: useObelisks, targetTile: targetTile) is { Count: > 0 })
                 {
                     o.Fail(festSetup
                         ? $"今天是{fest}，{fest.Location} 正在布置节日，{Util.TimeString(fest.Start)} 以前进不去，去 {targetName} 又只能经过那里。先做不经过 {fest.Location} 的事，{Util.TimeString(fest.Start)} 以后再去"
@@ -1570,6 +1657,9 @@ namespace BlindWhaleFarmer
                             Player.hasDarkTalisman,
                             Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mt && Pathfinder.IsMountainRailroadBlocked(mt)) is string witchReason)
                         o.Fail(witchReason);
+                    else if (Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mtMine
+                        && Exits.MineBlockedReason(targetName, Pathfinder.IsMountainLandslide(mtMine)) is string mineReason)
+                        o.Fail(mineReason);
                     else
                         o.Fail(blockedWhy != null
                             ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
@@ -1617,9 +1707,7 @@ namespace BlindWhaleFarmer
                     yield return s;
                 // 这个出口是唯一的路（比如森林去秘密森林）：被新长出来的石头、树枝、杂草挡住时没法绕，就边走边清
                 bool onlyRoute = Exits.PlanRoute(Loc, routeTarget,
-                    new HashSet<string>(blockedExits) { Exits.ExitKey(exitFrom, route[0]) }, avoidFest) is not { Count: > 0 };
-                if (route[0].Kind == ExitKind.Obelisk)
-                    usedObelisk = Exits.ObeliskZhName(route[0].Building?.buildingType.Value);
+                    new HashSet<string>(blockedExits) { Exits.ExitKey(exitFrom, route[0]) }, avoidFest, allowObelisks: useObelisks, targetTile: targetTile) is not { Count: > 0 };
                 foreach (var s in TakeExit(route[0], o, onlyRoute))
                     yield return s;
                 // 火山里被矮人机关门挡住（比如从火山口的捷径下来，第 0 层的门要踩旁边的开关才开）：踩亮走得到的开关，再走一次
@@ -1652,9 +1740,11 @@ namespace BlindWhaleFarmer
                 {
                     blockedExits.Add(Exits.ExitKey(exitFrom, route[0]));
                     blockedWhy = o.Message;
+                    if (route[0].Kind == ExitKind.Obelisk)
+                        obeliskSkippedWhy = $"{Exits.ObeliskZhName(route[0].Building?.buildingType.Value)}走不通（{o.Message}）";
                     if (askBeforeDetour)
                     {
-                        var other = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest);
+                        var other = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: targetTile);
                         o.Fail(blockedWhy + "。你来选：① 开路：用 clear_area 清掉挡路的东西（砍树砸石要花体力和时间，但这条路以后都能走）"
                             + (other is { Count: > 0 }
                                 ? $"；② 绕路：travel_to 加 detour=true，这次经过 {string.Join("→", other.Select(e => e.Target))}（不花体力但路远，下次还得绕）。看看今天的体力和时间，这条路常走就开路"
@@ -1666,6 +1756,10 @@ namespace BlindWhaleFarmer
                 }
                 if (!o.Ok)
                     yield break;
+                if (route[0].Kind == ExitKind.Obelisk)
+                    usedObelisk = Exits.ObeliskZhName(route[0].Building?.buildingType.Value);
+                if (Exits.IsBoat(route[0]) && route[0].Target.Equals("IslandSouth", StringComparison.OrdinalIgnoreCase))
+                    usedBoatToIsland = true;
                 if (Loc != null && !IsExpectedWarpDestination(route[0].Target, targetName, Loc.NameOrUniqueName, Game1.CurrentEvent is { isFestival: true }))
                 {
                     o.Fail($"从 {exitFrom} 走去 {route[0].Target} 的出口 ({route[0].Tile.X},{route[0].Tile.Y}) 实际进入了 {Loc.NameOrUniqueName}（并非目标 {targetName}），已停在原地避免反复进出");
@@ -2002,15 +2096,36 @@ namespace BlindWhaleFarmer
                 }
                 case ExitKind.Obelisk:
                 {
-                    foreach (var s in GoAdjacent(e.Tile, o, new Point(e.Tile.X, e.Tile.Y + 1)))
+                    var obTiles = new List<Point>();
+                    if (e.Building != null)
+                    {
+                        int bx = e.Building.tileX.Value, by = e.Building.tileY.Value;
+                        int bw = Math.Max(1, e.Building.tilesWide.Value), bh = Math.Max(1, e.Building.tilesHigh.Value);
+                        for (int dx = 0; dx < bw; dx++)
+                            for (int dy = bh - 1; dy >= 0; dy--)
+                                obTiles.Add(new Point(bx + dx, by + dy));
+                    }
+                    if (obTiles.Count == 0)
+                        obTiles.Add(e.Tile);
+                    var obSet = obTiles.ToHashSet();
+                    var obStands = obTiles.SelectMany(t => Pathfinder.AdjacentStandTiles(Loc, t))
+                        .Where(p => !obSet.Contains(p)).Distinct().ToList();
+                    string obName = Exits.ObeliskZhName(e.Building?.buildingType.Value);
+                    if (obStands.Count == 0)
+                    {
+                        o.Fail($"找不到通往{obName}的路（方尖碑四周都没有可站立的空位）");
+                        yield break;
+                    }
+                    foreach (var s in GoToAny(obStands, o, obName))
                         yield return s;
                     if (!o.Ok)
                         yield break;
                     foreach (var s in Dismount())
                         yield return s;
-                    Face(e.Tile);
-                    if (e.Building == null || !e.Building.doAction(new Vector2(e.Tile.X, e.Tile.Y), Player))
-                        Loc.checkAction(new xLocation(e.Tile.X, e.Tile.Y), Game1.viewport, Player);
+                    var hitTile = obTiles.OrderBy(p => Util.Manhattan(p, Player.TilePoint)).First();
+                    Face(hitTile);
+                    if (e.Building == null || !e.Building.doAction(new Vector2(hitTile.X, hitTile.Y), Player))
+                        Loc.checkAction(new xLocation(hitTile.X, hitTile.Y), Game1.viewport, Player);
                     break;
                 }
             }
@@ -2164,6 +2279,24 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        /// <summary>纯逻辑：use_tool 挥完工具后是否需要等待并回收周围掉落物（含空地用锄头挖出秘密纸条宝藏/粘土/冬根等场景）。</summary>
+        internal static bool ShouldCollectUseToolDebris(string before, string after, bool isHoe, bool hasNearbyDebris, bool secretNoteTriggered) =>
+            (before != null && after != before)
+            || (isHoe && (hasNearbyDebris || secretNoteTriggered));
+
+        /// <summary>纯逻辑：格式化秘密纸条宝藏/金色核桃挖掘结果提示（无内容返回 null）。</summary>
+        internal static string FormatDigTreasureNote(string secretNoteName, string secretNoteReward, int walnutsGained)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(secretNoteName))
+                parts.Add(string.IsNullOrEmpty(secretNoteReward)
+                    ? $"已挖出{secretNoteName}宝藏"
+                    : $"已挖出{secretNoteName}宝藏（{secretNoteReward}）");
+            if (walnutsGained > 0)
+                parts.Add($"获得金色核桃 x{walnutsGained}");
+            return parts.Count > 0 ? string.Join("，", parts) : null;
+        }
+
         public IEnumerable<object> UseTool(string toolSpec, int x, int y, int times)
         {
             int idx = Util.FindToolIndex(toolSpec);
@@ -2216,6 +2349,13 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             string before = TileName(target);
+            bool isHoe = Player.Items[idx] is Hoe;
+            var secretSpot = isHoe && !string.IsNullOrEmpty(Loc?.Name)
+                ? Observer.SecretNoteDigSpots.FirstOrDefault(s =>
+                    s.LocationName.Equals(Loc.Name, StringComparison.OrdinalIgnoreCase) && s.Tile == target)
+                : null;
+            bool spotDoneBefore = secretSpot != null && Player.hasOrWillReceiveMail(secretSpot.DoneMail);
+            int walnutsBefore = Game1.netWorldState?.Value?.GoldenWalnutsFound ?? 0;
             times = Math.Clamp(times, 1, 30);
             int used = 0;
             for (int i = 0; i < times; i++)
@@ -2236,17 +2376,23 @@ namespace BlindWhaleFarmer
             string msg = $"对 ({x},{y}) 使用 {Player.Items[idx]?.DisplayName} {used} 次，目标从“{before ?? "空地"}”变为“{after}”，剩余体力 {(int)Player.Stamina}";
             if (before == null && after == "空地" && Player.Items[idx] is Axe or Pickaxe)
                 msg += "。这格是空的，没东西可砍/敲：先 get_state 看树、树桩、石头的准确坐标（树桩砍完就没了，不用再砍）";
-            // 砍倒树/敲碎石头后把掉落物捡起来（树要倒地后才掉木头，多等一会儿）
-            if (before != null && after != before && o.Ok && !Blocked(out _))
+            // 砍倒树/敲碎石头/空地用锄头挖出秘密纸条宝藏或粘土冬根后，等待掉落物落地并捡起来，确保返回前进入背包被 InventoryDiff 报出
+            bool secretNoteTriggered = secretSpot != null && !spotDoneBefore && Player.hasOrWillReceiveMail(secretSpot.DoneMail);
+            bool hasNearbyDebris = isHoe && Loc.debris.Any(d => IsPickupDebris(d) && new Rectangle(x - 4, y - 4, 9, 9).Contains(DebrisTile(d)));
+            if (ShouldCollectUseToolDebris(before, after, isHoe, hasNearbyDebris, secretNoteTriggered) && o.Ok && !Blocked(out _))
             {
                 var pickup = new List<string>();
                 // 树倒下时木头落在离树根最远 6 格外的地方（往哪边倒随机），所以树要把范围放大
-                int r = before.Contains("树") ? 9 : 4;
-                foreach (var s in CollectDebris(new Rectangle(x - r, y - r, r * 2 + 1, r * 2 + 1), pickup, before.Contains("树") ? 150 : 45))
+                int r = before != null && before.Contains("树") ? 9 : 4;
+                int settle = before != null && before.Contains("树") ? 150 : 45;
+                foreach (var s in CollectDebris(new Rectangle(x - r, y - r, r * 2 + 1, r * 2 + 1), pickup, settle))
                     yield return s;
                 if (pickup.Count > 0)
                     msg += "；" + string.Join("；", pickup);
             }
+            int walnutsGained = (Game1.netWorldState?.Value?.GoldenWalnutsFound ?? 0) - walnutsBefore;
+            if (FormatDigTreasureNote(secretNoteTriggered ? secretSpot.NoteName : null, secretNoteTriggered ? secretSpot.Reward : null, walnutsGained) is string digNote)
+                msg += "；" + digNote;
             if (Player.Items[idx] is WateringCan && !Loc.CanRefillWateringCanOnTile(x, y)
                 && !(Loc.terrainFeatures.TryGetValue(new Vector2(x, y), out var tf) && tf is HoeDirt))
                 msg += "（这格既不是水面也不是耕地，水壶没起作用；灌水要对着水面格，浇水用 water_crops）";
@@ -2268,8 +2414,141 @@ namespace BlindWhaleFarmer
                 ? $"（当天对话说完后再空手 interact npc={npc.Name} 一次可亲吻，今天首次 +10 好感）"
                 : null;
 
+        /// <summary>非节日剧情自由操控阶段（如海莉海边找手镯 haleyBeach / haleyBeach2）的专属互动：走近目标格并走原版 Event.receiveActionPress。</summary>
+        private IEnumerable<object> InteractInEventControl(int? x, int? y, string npcName, bool all, string machineSpec)
+        {
+            var ev = Game1.CurrentEvent;
+            string hint = Observer.FormatEventControlMenuLine(ev.playerControlSequenceID, ev.playerControlTargetTile, ev.skippable);
+            if (all || machineSpec != null)
+            {
+                yield return ActionResult.Fail("当前在剧情自由互动中，不能批量操作机器。" + hint);
+                yield break;
+            }
+
+            Point target;
+            if (!string.IsNullOrWhiteSpace(npcName))
+            {
+                var actor = PickBestNpcMatch(ev.actors, npcName) ?? PickBestNpcMatch(Loc.characters, npcName);
+                if (actor == null)
+                {
+                    yield return ActionResult.Fail($"当前在剧情互动中，找不到角色“{npcName}”。" + hint);
+                    yield break;
+                }
+                target = actor.TilePoint;
+                if (ev.playerControlSequenceID == "haleyBeach2"
+                    && actor.Name == "Haley"
+                    && ev.playerControlTargetTile != Point.Zero
+                    && Util.Manhattan(target, ev.playerControlTargetTile) <= 2)
+                {
+                    target = ev.playerControlTargetTile;
+                }
+            }
+            else if (x.HasValue && y.HasValue)
+            {
+                target = new Point(x.Value, y.Value);
+            }
+            else
+            {
+                yield return ActionResult.Fail("剧情互动中请提供 x,y 坐标或 npc 名字。" + hint);
+                yield break;
+            }
+
+            if (!Loc.isTileOnMap(target.X, target.Y))
+            {
+                yield return ActionResult.Fail($"({target.X},{target.Y}) 不在当前地图内。" + hint);
+                yield break;
+            }
+
+            bool prevEventControlWalk = eventControlWalk;
+            eventControlWalk = true;
+            try
+            {
+                if (Player.TilePoint != target && !NextTo(target))
+                {
+                    var o = new Outcome();
+                    foreach (var s in GoAdjacent(target, o))
+                        yield return s;
+                    if (!o.Ok && !Blocked(out _) && !NextTo(target))
+                    {
+                        var diag = new List<Point>();
+                        foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
+                            if (Pathfinder.IsPassable(Loc, target.X + dx, target.Y + dy))
+                                diag.Add(new Point(target.X + dx, target.Y + dy));
+                        if (diag.Count > 0)
+                        {
+                            var o2 = new Outcome();
+                            foreach (var s in GoToAny(diag, o2, $"({target.X},{target.Y}) 斜角"))
+                                yield return s;
+                            if (o2.Ok)
+                                o = o2;
+                        }
+                    }
+                    if (!o.Ok && !Blocked(out _) && !NextTo(target) && Pathfinder.IsPassable(Loc, target.X, target.Y))
+                    {
+                        var o3 = new Outcome();
+                        foreach (var s in GoToAny(new[] { target }, o3, $"({target.X},{target.Y})"))
+                            yield return s;
+                        if (o3.Ok)
+                            o = o3;
+                    }
+                    if (!o.Ok)
+                    {
+                        yield return ActionResult.Fail(o.Message);
+                        yield break;
+                    }
+                }
+                Face(target);
+
+                var curEv = Game1.CurrentEvent;
+                if (!Game1.eventUp || curEv == null || curEv.isFestival || !curEv.playerControlSequence)
+                {
+                    yield return ActionResult.Success("剧情状态已变化。当前界面：" + observer.DescribeMenu());
+                    yield break;
+                }
+
+                // 和原版 Game1.pressActionButton (eventUp && !isFestival()) 一致：直接走 Event.receiveActionPress
+                string seqBefore = curEv.playerControlSequenceID;
+                int cmdBefore = curEv.CurrentCommand;
+                curEv.receiveActionPress(target.X, target.Y);
+                foreach (var s in WaitTicks(20))
+                    yield return s;
+
+                if (Game1.eventUp && Game1.CurrentEvent == curEv && curEv.playerControlSequence && curEv.playerControlSequenceID != seqBefore)
+                {
+                    if (seqBefore == "haleyBeach" && curEv.playerControlSequenceID == "haleyBeach2")
+                    {
+                        var nextTile = curEv.playerControlTargetTile;
+                        yield return ActionResult.Success($"在 ({target.X},{target.Y}) 找到了海莉的手镯！现在去找海莉（({nextTile.X},{nextTile.Y})），用 interact(x={nextTile.X}, y={nextTile.Y}) 或 interact(npc=\"海莉\") 把手镯还给她。");
+                        yield break;
+                    }
+                    yield return ActionResult.Success("剧情互动已推进。当前界面：" + observer.DescribeMenu());
+                    yield break;
+                }
+
+                if (!Game1.eventUp || Game1.CurrentEvent != curEv || !curEv.playerControlSequence || curEv.CurrentCommand != cmdBefore)
+                {
+                    for (int t = 0; t < 180 && Game1.eventUp && Game1.activeClickableMenu == null; t++)
+                        yield return null;
+                    yield return ActionResult.Success("已完成剧情互动，剧情继续推进。当前界面：" + observer.DescribeMenu());
+                    yield break;
+                }
+
+                yield return ActionResult.Fail($"对 ({target.X},{target.Y}) 互动没有触发剧情推进。" + Observer.FormatEventControlMenuLine(curEv.playerControlSequenceID, curEv.playerControlTargetTile, curEv.skippable));
+            }
+            finally
+            {
+                eventControlWalk = prevEventControlWalk;
+            }
+        }
+
         public IEnumerable<object> Interact(int? x, int? y, string npcName, string itemSpec, int times = 1, bool all = false, string machineSpec = null)
         {
+            if (EventFreeRoam())
+            {
+                foreach (var s in InteractInEventControl(x, y, npcName, all, machineSpec))
+                    yield return s;
+                yield break;
+            }
             if (all || machineSpec != null)
             {
                 if (!all || x.HasValue || y.HasValue || !string.IsNullOrWhiteSpace(npcName) || string.IsNullOrWhiteSpace(itemSpec) || times != 1)
@@ -2343,9 +2622,11 @@ namespace BlindWhaleFarmer
             if (!string.IsNullOrWhiteSpace(npcName))
             {
                 npc = PickBestNpcMatch(Loc.characters, npcName);
+                if (npc != null && !Exits.IsSameArea(Loc, Player.TilePoint, npc.TilePoint))
+                    npc = null;
                 if (npc == null)
                 {
-                    // 不在这张地图：和 give_gift 一样先找到他在哪，再走过去
+                    // 不在这张地图（或同图但不在同一静态连通区，如矿洞的采石场矿洞口 vs 矮人所在主矿洞口）：先找到他在哪，再走过去
                     var villager = FindVillager(npcName);
                     var where = villager?.currentLocation;
                     if (villager == null || where == null)
@@ -2364,10 +2645,10 @@ namespace BlindWhaleFarmer
                         where = villager.currentLocation;
                         if (where == null)
                             break;
-                        if (Loc != where)
+                        if (Loc != where || !Exits.IsSameArea(Loc, Player.TilePoint, villager.TilePoint))
                         {
                             var go = new Outcome();
-                            foreach (var s in TravelInner(where.NameOrUniqueName, go))
+                            foreach (var s in TravelInner(where.NameOrUniqueName, go, targetTile: villager.TilePoint))
                                 yield return s;
                             if (!go.Ok)
                             {
@@ -7069,8 +7350,9 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> Dialogue(int? choice)
         {
-            // 剧情放到一半常有几秒没有对话框（比如婚礼，又不能跳过），等一下下一句，别让 AI 空转
-            for (int i = 0; i < 8 * 60 && Game1.activeClickableMenu == null && Game1.eventUp && Game1.CurrentEvent is { isFestival: false }; i++)
+            // 剧情放到一半常有几秒没有对话框（比如婚礼，又不能跳过），等一下下一句，别让 AI 空转；
+            // 但如果已经进入剧情自由操控阶段（如海莉海边找手镯），立刻停等并提示去移动/互动
+            for (int i = 0; i < 8 * 60 && Game1.activeClickableMenu == null && Game1.eventUp && Game1.CurrentEvent is { isFestival: false } && !EventFreeRoam(); i++)
                 yield return null;
             if (Game1.activeClickableMenu is ReadyCheckDialog ready)
             {
@@ -7079,6 +7361,12 @@ namespace BlindWhaleFarmer
             }
             if (Game1.activeClickableMenu is not DialogueBox db)
             {
+                if (EventFreeRoam())
+                {
+                    var ev = Game1.CurrentEvent;
+                    yield return ActionResult.Fail(Observer.FormatEventControlMenuLine(ev.playerControlSequenceID, ev.playerControlTargetTile, ev.skippable));
+                    yield break;
+                }
                 yield return ActionResult.Fail(Game1.eventUp && Game1.CurrentEvent is { isFestival: false } ? "剧情还在放，现在没有对话框，过一会儿再推进" : "现在没有对话框");
                 yield break;
             }
@@ -7503,7 +7791,7 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             if (entry == SleepEntryDecision.Normal
-                && ShouldRestInsteadOfSleep(Context.IsMultiplayer, force, Game1.timeOfDay, Player.Stamina, Player.MaxStamina, AnyOtherOnlineFarmerInBed()))
+                && ShouldRestInsteadOfSleep(HasOtherOnlinePlayers(), force, Game1.timeOfDay, Player.Stamina, Player.MaxStamina, AnyOtherOnlineFarmerInBed()))
             {
                 int target = DefaultSleepRestTarget(Player.MaxStamina);
                 ActionResult restRes = null;
@@ -7575,7 +7863,7 @@ namespace BlindWhaleFarmer
             // 联机时还要等其他玩家上床，等到快到工具的时间上限为止。
             bool waitNightTransition = entry == SleepEntryDecision.WaitNightTransition;
             bool wokeUp = false;
-            int maxSeconds = Context.IsMultiplayer ? 400 : 180;
+            int maxSeconds = HasOtherOnlinePlayers() ? 400 : 180;
             for (int i = 0; i < maxSeconds * 60; i++)
             {
                 if (Game1.activeClickableMenu is NamingMenu)

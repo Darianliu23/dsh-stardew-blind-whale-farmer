@@ -512,13 +512,14 @@ namespace BlindWhaleFarmer
                 new JsonObject
                 {
                     ["name"] = "load_save",
-                    ["description"] = "游戏停在标题画面时读取存档（单人）。不传 save 优先读 AI 自己的存档（无记录时读最近玩的）；传 save 按名字匹配。先用 list_saves 可查看全部存档。读档要十几秒，之后用 get_state 确认进了游戏。",
+                    ["description"] = "在标题画面读档。不传 save 优先读 AI 存档；传 host=true 以联机主机开档（不传按 HostCoopByDefault）。读档要十几秒，之后用 get_state 确认。",
                     ["inputSchema"] = new JsonObject
                     {
                         ["type"] = "object",
                         ["properties"] = new JsonObject
                         {
-                            ["save"] = new JsonObject { ["type"] = "string", ["description"] = "存档名（农夫名字，或存档文件夹名的一部分），不传优先读 AI 的存档" }
+                            ["save"] = new JsonObject { ["type"] = "string", ["description"] = "存档名（农夫名或文件夹名），不传优先读 AI 存档" },
+                            ["host"] = new JsonObject { ["type"] = "boolean", ["description"] = "true=联机主机开档，false=单人；不传按 HostCoopByDefault" }
                         }
                     }
                 }
@@ -570,7 +571,7 @@ namespace BlindWhaleFarmer
                     {
                         "toggle_ai" => ToggleAi(args?["on"]),
                         "list_saves" => ListSaves(),
-                        _ => LoadSave(args?["save"]?.ToString())
+                        _ => LoadSave(args?["save"]?.ToString(), args?["host"])
                     }).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -818,8 +819,38 @@ namespace BlindWhaleFarmer
             return $"成功：{head}共有 {saves.Count} 个存档：{list}。不传 save 调用 load_save 会优先读取 AI 的存档；要读指定存档请传 save 参数";
         }
 
-        /// <summary>load_save：在标题画面读档，和在“读取游戏”里点存档一样（LoadGameMenu 的 SaveFileSlot.Activate）。在主线程上调用。</summary>
-        private string LoadSave(string want)
+        /// <summary>纯逻辑：统计存档 XML 文本里的联机小屋数量（&lt;buildingType&gt;Cabin&lt;/buildingType&gt;）。</summary>
+        internal static int CountCabinsInSaveXml(string xml)
+        {
+            if (string.IsNullOrEmpty(xml))
+                return 0;
+            const string needle = "<buildingType>Cabin</buildingType>";
+            int count = 0, idx = 0;
+            while ((idx = xml.IndexOf(needle, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                count++;
+                idx += needle.Length;
+            }
+            return count;
+        }
+
+        private static int CountCabinsInSaveSlot(string slot)
+        {
+            try
+            {
+                string saveFile = Path.Combine(Constants.SavesPath, slot, slot);
+                if (!File.Exists(saveFile))
+                    return -1;
+                return CountCabinsInSaveXml(File.ReadAllText(saveFile));
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>load_save：在标题画面读档，支持单人（multiplayerMode=0）或联机主机（CoopMenu.HostFileSlot：multiplayerMode=2）。在主线程上调用。</summary>
+        private string LoadSave(string want, JsonNode hostArg = null)
         {
             if (Context.IsWorldReady)
                 return $"成功：已经在存档里了（{Game1.player.Name} 的{Game1.player.farmName.Value}农场，存档 {Constants.SaveFolderName}），不用读档";
@@ -828,16 +859,32 @@ namespace BlindWhaleFarmer
             // 标题菜单在 ticksUntilLanguageLoad 从 0 变为 -1 时才应用启动语言。
             if (TitleMenu.ticksUntilLanguageLoad >= 0)
                 return "失败：游戏还在启动（正在加载语言设置），等 2 秒再读档，不然进去会是英文界面";
+            bool host = mod.Config.HostCoopByDefault;
+            if (hostArg != null)
+            {
+                if (Tools.ParseBool(hostArg) is not bool parsedHost)
+                    return $"失败：load_save 的参数 host 要 true/false，你给的是 {Tools.ShowValue(hostArg)}";
+                host = parsedHost;
+            }
             var saves = ScanSaves();
             var reg = mod.ReadAiSaves();
             var (picked, reason, isAiSave, error) = SelectSaveSlot(saves, want, reg.LastAiSave, reg.AiSaves);
             if (error != null || picked is not SaveEntry pick)
                 return error ?? "失败：没有找到可读取的存档";
+            string cabinNote = "";
+            if (host)
+            {
+                int cabins = CountCabinsInSaveSlot(pick.Slot);
+                if (cabins == 0)
+                    cabinNote = "。注意：这个存档里还没有联机小屋，其他玩家暂时进不来，进游戏后先找罗宾建一间小屋（build building=Cabin）";
+            }
+            Game1.multiplayerMode = (byte)(host ? 2 : 0);
             SaveGame.Load(pick.Slot);
             Game1.exitActiveMenu();
             if (!string.IsNullOrWhiteSpace(want) || isAiSave)
                 mod.RecordAiSave(pick.Slot);
-            return $"成功：正在读取存档 {pick.Slot}（{reason}，上次游玩 {pick.Played:MM-dd HH:mm}），要十几秒。等 15 秒后用 get_state 确认进了游戏";
+            string modeLabel = host ? "以联机主机方式读取存档" : "读取存档";
+            return $"成功：正在{modeLabel} {pick.Slot}（{reason}，上次游玩 {pick.Played:MM-dd HH:mm}），要十几秒。等 15 秒后用 get_state 确认进了游戏{cabinNote}";
         }
 
         private static string Shorten(string s, int n)
@@ -969,6 +1016,7 @@ namespace BlindWhaleFarmer
                     ["sessionDays"] = c.SessionDays,
                     ["sessionMinutes"] = c.SessionMinutes,
                     ["freezeTime"] = c.McpFreezeTime,
+                    ["hostCoopByDefault"] = c.HostCoopByDefault,
                     ["idleSeconds"] = c.McpIdleSeconds,
                     ["allowChat"] = c.AllowChat,
                     ["allowSpendSharedMoney"] = c.AllowSpendSharedMoney,

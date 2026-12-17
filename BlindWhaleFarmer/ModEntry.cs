@@ -136,6 +136,7 @@ namespace BlindWhaleFarmer
                 Observer.ResetScreenHistory();
                 Observer.ResetSeen();
                 GameActions.ResetSocialState();
+            GameActions.InitOnlinePlayersSnapshot();
                 GameActions.ResetMailTracking();
                 GameActions.ResetSleepTracking();
                 GameActions.ResetGearTracking();
@@ -262,6 +263,7 @@ namespace BlindWhaleFarmer
             Observer.ResetScreenHistory();
             Observer.ResetSeen();
             GameActions.ResetSocialState();
+            GameActions.InitOnlinePlayersSnapshot();
             GameActions.ResetMailTracking();
             GameActions.ResetSleepTracking();
             GameActions.OnGearSaveLoaded();
@@ -304,6 +306,8 @@ namespace BlindWhaleFarmer
                 Config.SessionMinutes = Math.Max(0, m.GetValue<int>());
             if (s["freezeTime"] is { } f)
                 Config.McpFreezeTime = f.GetValue<bool>();
+            if (s["hostCoopByDefault"] is { } hcd)
+                Config.HostCoopByDefault = hcd.GetValue<bool>();
             if (s["idleSeconds"] is { } idle)
                 Config.McpIdleSeconds = Math.Clamp(idle.GetValue<int>(), 10, 3600);
             if (s["forageRadius"] is { } fr)
@@ -597,7 +601,10 @@ namespace BlindWhaleFarmer
             }
 
             if (ready)
+            {
+                GameActions.PollOnlinePlayers();
                 Observer.SampleScreen();
+            }
             if (MainThread.IsIdleRunning && (!ready || PlayerInControl || Agent.IsThinking || mcpPlaying || GameActions.ChatWantsAttention() || !GameActions.IsSafeForSocialBehavior(Game1.currentLocation, allowWarping: true)))
                 MainThread.CancelIdle(haltPlayer: ready);
             MainThread.Tick(ready);
@@ -606,7 +613,7 @@ namespace BlindWhaleFarmer
                 lastActivityUtc = Mcp.LastActivityUtc;
             if (ready && e.IsMultipleOf(60) && GameActions.ShouldStartIdleFollow(
                 Config.IdleFollowEnabled,
-                Context.IsMultiplayer,
+                GameActions.HasOtherOnlinePlayers(),
                 PlayerInControl,
                 Agent.Running || (Mcp != null && Mcp.EverActive),
                 MainThread.IsBusy,
@@ -648,17 +655,28 @@ namespace BlindWhaleFarmer
             if (Config.AutoConfirmNightMenus)
                 Actions.AutoConfirmNightMenus();
 
-            // 模型思考时冻结时钟：内置 AI 在等回复，或者 MCP 客户端在两次调用之间思考
+            // 模型思考时冻结时钟：内置 AI 在等回复，或者 MCP 客户端在两次调用之间思考；
+            // AI 当联机主机且没有其他玩家在线时，原版 Game1.IsMultiplayer == false，isTimePaused 同样生效；有人加入时自动解除。
             bool thinking = Agent.Running ? Config.FreezeTimeWhileThinking && Agent.IsThinking
                                           : Config.McpFreezeTime && mcpPlaying;
+            bool canFreeze = CanFreezeTimeWhenThinking(Context.IsMultiplayer, Game1.IsMasterGame, GameActions.HasOtherOnlinePlayers());
             // 美人鱼表演、深海潜艇的动画按游戏时钟走（shouldTimePass），冻住了表演永远不开、潜艇不下潜
             bool showRunning = Game1.currentLocation is StardewValley.Locations.MermaidHouse or StardewValley.Locations.Submarine;
-            SetTimeFrozen(thinking && !MainThread.IsBusy && !showRunning);
+            SetTimeFrozen(canFreeze && thinking && !MainThread.IsBusy && !showRunning);
         }
 
+        /// <summary>纯逻辑：思考时是否允许冻结时钟（单人，或 AI 当联机主机且当前无其他玩家在线；对照 Game1.cs:1799,9291）。</summary>
+        internal static bool CanFreezeTimeWhenThinking(bool isMultiplayer, bool isMasterGame, bool hasOtherOnlinePlayers) =>
+            !isMultiplayer || (isMasterGame && !hasOtherOnlinePlayers);
+
+        /// <summary>纯逻辑：AI 闲置停止时是否允许暂停游戏（单人用 Game1.paused，AI 当主机且无其他玩家在线时用 netWorldState.IsPaused）。</summary>
+        internal static bool CanIdlePause(bool isMultiplayer, bool isMasterGame, bool hasOtherOnlinePlayers) =>
+            !isMultiplayer || (isMasterGame && !hasOtherOnlinePlayers);
+
         /// <summary>
-        /// MCP 客户端停下（超过 McpIdleSeconds 没有调用：模型出错结束了回合、断开、或者想太久）时，用 Game1.paused 把整个游戏停住。
-        /// 只冻结时钟不够：游戏窗口在前台时怪物照样打人，在矿洞里被打晕会丢东西。AI 再次调用或玩家按任意键时继续。
+        /// MCP 客户端停下（超过 McpIdleSeconds 没有调用：模型出错结束了回合、断开、或者想太久）时暂停游戏。
+        /// 单人用 Game1.paused；AI 当联机主机且无其他玩家在线时用 netWorldState.IsPaused（同原版 /pause，保持联机监听以便玩家随时加入）。
+        /// AI 再次调用、有其他玩家加入、或玩家按任意键时自动继续。
         /// </summary>
         private void UpdateIdlePause(bool ready, bool mcpPlaying)
         {
@@ -672,9 +690,12 @@ namespace BlindWhaleFarmer
             bool agentStopped = agentPausePending;
             bool stopped = (mcpWasPlaying && !mcpPlaying && !Agent.Running) || agentStopped;
             mcpWasPlaying = mcpPlaying;
-            if (pausedByUs && (!ready || mcpPlaying || Agent.Running))
+            bool hasOthers = ready && GameActions.HasOtherOnlinePlayers();
+            if (pausedByUs && (!ready || mcpPlaying || Agent.Running || hasOthers))
                 SetIdlePaused(false);
-            else if (stopped && ready && Config.PauseWhenAiStops && !PlayerInControl && !Context.IsMultiplayer && !Game1.paused && !MainThread.IsBusy)
+            else if (stopped && ready && Config.PauseWhenAiStops && !PlayerInControl
+                && CanIdlePause(Context.IsMultiplayer, Game1.IsMasterGame, hasOthers)
+                && !Game1.paused && !Game1.HostPaused && !MainThread.IsBusy)
             {
                 SetIdlePaused(true, agentStopped ? "内置 AI 停下了" : $"MCP 客户端 {Config.McpIdleSeconds} 秒没有动作");
                 agentPausePending = false;
@@ -709,7 +730,15 @@ namespace BlindWhaleFarmer
 
         private void SetIdlePaused(bool paused, string why = null)
         {
-            Game1.paused = paused;
+            if (Context.IsMultiplayer)
+            {
+                if (Game1.IsMasterGame && Game1.netWorldState?.Value != null)
+                    Game1.netWorldState.Value.IsPaused = paused;
+            }
+            else
+            {
+                Game1.paused = paused;
+            }
             pausedByUs = paused;
             Hud.SetStatus(paused ? "AI 停下了，游戏已暂停。按任意键接手，或让 AI 继续" : "");
             if (paused)
@@ -718,15 +747,13 @@ namespace BlindWhaleFarmer
 
         /// <summary>
         /// 用游戏自己的 Game1.isTimePaused 暂停时钟（shouldTimePass 会返回 false，时钟计数不再累加）。
-        /// 以前是每帧把 gameTimeInterval 改回冻结时的值，但游戏同一帧里会先加上这帧耗时再判断满不满 7 秒：
-        /// 冻结值接近 7 秒、或者某帧卡顿时，会每帧都跳 10 分钟，几十秒就从中午跳到凌晨 2 点。
+        /// 单人模式以及 AI 当联机主机且无其他玩家在线时有效；有其他玩家在线时自动解除。
         /// </summary>
         private void SetTimeFrozen(bool frozen)
         {
             if (frozen == timeFrozenByUs)
                 return;
-            // 多人模式下时间由 netWorldState 控制，这个开关不起作用，也不去动它
-            if (frozen && (Context.IsMultiplayer || Game1.isTimePaused))
+            if (frozen && (!CanFreezeTimeWhenThinking(Context.IsMultiplayer, Game1.IsMasterGame, GameActions.HasOtherOnlinePlayers()) || Game1.isTimePaused))
                 return;
             Game1.isTimePaused = frozen;
             timeFrozenByUs = frozen;
