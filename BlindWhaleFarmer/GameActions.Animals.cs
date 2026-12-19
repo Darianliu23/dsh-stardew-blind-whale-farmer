@@ -52,8 +52,15 @@ namespace BlindWhaleFarmer
         /// 照顾动物：喂干草、捡蛋/羊毛等地上的产物、清空自动采集器、摸摸每只动物、用挤奶桶/剪刀收产物。
         /// 会自动走进每个鸡舍/畜棚，最后回到农场上处理在外面的动物。
         /// </summary>
-        public IEnumerable<object> CareAnimals(string door)
+        /// pet：true（默认）全摸；false 不摸，其他照做——清自动采集器、捡地上的产物、挤奶剪毛、喂干草；
+        /// auto 只摸今天在外面吃不上草的（冬天、下雨、门关着、农场没草、过了 16:30 不出门）。
+        public IEnumerable<object> CareAnimals(string door, string pet = null)
         {
+            if (ParsePetMode(pet) is not PetMode petMode)
+            {
+                yield return ActionResult.Fail($"pet 写的是“{pet}”，要写 true（全摸）、false（不摸）或 auto（只摸今天在外面吃不上草的）");
+                yield break;
+            }
             if (Blocked(out string why))
             {
                 yield return ActionResult.Fail(why);
@@ -73,7 +80,8 @@ namespace BlindWhaleFarmer
             }
 
             var report = new List<string>();
-            var stats = new CareStats();
+            var stats = new CareStats { Mode = petMode };
+            bool? doorTarget = door is "open" or "打开" ? true : door is "close" or "关闭" ? false : null;
             var o = new Outcome();
 
             // 按距离：如果已经在某个动物屋里，先处理它
@@ -91,7 +99,7 @@ namespace BlindWhaleFarmer
                         continue;
                     }
                 }
-                foreach (var s in CareInLocation(house, stats))
+                foreach (var s in CareInLocation(house, stats, petMode, doorTarget))
                     yield return s;
 
                 // 喂干草：和手动从饲料槽旁取干草放进食槽效果一样，用的是筒仓里的干草
@@ -121,7 +129,7 @@ namespace BlindWhaleFarmer
                 {
                     if (outsideAnimals)
                     {
-                        foreach (var s in CareInLocation(Loc, stats))
+                        foreach (var s in CareInLocation(Loc, stats, petMode, doorTarget))
                             yield return s;
                     }
                     if (doorChange)
@@ -369,13 +377,14 @@ namespace BlindWhaleFarmer
 
         private sealed class CareStats
         {
-            public int Petted, Harvested, Picked, Hay, Doors, TooLate;
+            public int Petted, Harvested, Picked, Hay, Doors, TooLate, Grazing;
             public bool NoHay;
+            public PetMode Mode;
             public readonly List<string> Problems = new();
 
             public string Describe(string door)
             {
-                var parts = new List<string> { $"摸了 {Petted} 只", $"挤奶/剪毛 {Harvested} 次", $"捡起产物 {Picked} 个", $"放干草 {Hay} 份" };
+                var parts = new List<string> { Mode == PetMode.Never ? "按要求没摸动物" : $"摸了 {Petted} 只" + (Grazing > 0 ? $"（{Grazing} 只今天能在外面吃草，吃草也涨好感，没摸）" : ""), $"挤奶/剪毛 {Harvested} 次", $"捡起产物 {Picked} 个", $"放干草 {Hay} 份" };
                 if (Doors > 0)
                     parts.Add($"{(door is "open" or "打开" ? "打开" : "关上")}了 {Doors} 扇动物门");
                 if (TooLate > 0)
@@ -385,6 +394,62 @@ namespace BlindWhaleFarmer
                 parts.AddRange(Problems.Distinct().Take(4));
                 return string.Join("，", parts);
             }
+        }
+
+        internal enum PetMode { Always, Never, Auto }
+
+        internal static PetMode? ParsePetMode(string s) => (s ?? "").Trim().ToLowerInvariant() switch
+        {
+            "" or "true" or "yes" or "1" or "on" or "always" or "是" => PetMode.Always,
+            "false" or "no" or "0" or "off" or "never" or "否" => PetMode.Never,
+            "auto" or "自动" => PetMode.Auto,
+            _ => null,
+        };
+
+        /// <summary>
+        /// 今天能不能在外面吃上草（原版 FarmAnimal.Eat：不下雨时吃一口草好感 +8、蓝草 +16，比一天不摸扣的 5～10 多）。
+        /// 出门的条件照 FarmAnimal 里的判断：动物门开着、16:30 前、不下雨、不是冬天；已经在外面的只看下不下雨。
+        /// </summary>
+        internal static bool GrazesToday(bool outdoors, bool doorOpen, int timeOfDay, bool raining, bool winter, bool hasGrass)
+        {
+            if (raining || !hasGrass)
+                return false;
+            return outdoors || (doorOpen && !winter && timeOfDay < 1630);
+        }
+
+        private static bool AnimalGrazesToday(FarmAnimal animal, bool? doorTarget)
+        {
+            var outside = animal.home?.GetParentLocation() ?? Util.TryGetFarm();
+            if (outside == null)
+                return false;
+            bool outdoors = animal.currentLocation?.IsOutdoors == true;
+            bool doorOpen = doorTarget ?? animal.home?.animalDoorOpen.Value ?? false;
+            bool hasGrass = outside.terrainFeatures.Values.Any(t => t is Grass);
+            return GrazesToday(outdoors, doorOpen, Game1.timeOfDay, outside.IsRainingHere(), outside.IsWinterHere(), hasGrass);
+        }
+
+        /// <summary>
+        /// 从自动采集器里拿东西进背包：只拿背包装得下的，装不下的留在采集器里，不挤掉背包里的东西、也不丢在地上。
+        /// 和原版 Object.grabItemFromAutoGrabber 一样拿空了把“有东西”的样子关掉。返回（拿到几件，还剩几件）。
+        /// </summary>
+        internal static (int took, int left) TakeFromAutoGrabber(SObject grabber, Chest chest)
+        {
+            int took = 0;
+            foreach (var item in chest.Items.Where(i => i != null).ToList())
+            {
+                if (!Player.couldInventoryAcceptThisItem(item))
+                    continue;
+                int before = item.Stack;
+                chest.Items.Remove(item);
+                var rest = Player.addItemToInventory(item);
+                took += before - (rest?.Stack ?? 0);
+                if (rest != null)
+                    chest.Items.Add(rest);
+            }
+            chest.clearNulls();
+            if (chest.isEmpty())
+                grabber.showNextIndex.Value = false;
+            return (took, chest.Items.Where(i => i != null).Sum(i => i.Stack));
         }
 
         private static int CountHay(AnimalHouse house) =>
@@ -427,7 +492,7 @@ namespace BlindWhaleFarmer
             }
         }
 
-        private IEnumerable<object> CareInLocation(GameLocation loc, CareStats stats)
+        private IEnumerable<object> CareInLocation(GameLocation loc, CareStats stats, PetMode petMode = PetMode.Always, bool? doorTarget = null)
         {
             var o = new Outcome();
 
@@ -441,18 +506,31 @@ namespace BlindWhaleFarmer
                 .ToList();
             foreach (var tile in Util.NearestOrder(Player.TilePoint, pickups))
             {
-                if (!loc.objects.ContainsKey(new Vector2(tile.X, tile.Y)))
+                if (!loc.objects.TryGetValue(new Vector2(tile.X, tile.Y), out var here))
                     continue;
-                if (Player.freeSpotsInInventory() == 0)
+                bool isGrabber = here.QualifiedItemId == "(BC)165" && here.heldObject.Value is Chest;
+                // 采集器里的能叠进背包已有的格子，背包满了也去拿；地上的产物要空格
+                if (Player.freeSpotsInInventory() == 0 && !isGrabber)
                 {
                     stats.Problems.Add("背包满了，有东西没捡");
-                    break;
+                    continue;
                 }
                 FreezeAnimals(loc);
                 foreach (var s in GoAdjacent(tile, o))
                     yield return s;
                 if (!o.Ok)
                     continue;
+                // 自动采集器：直接从里面拿，背包装不下的留在采集器里。
+                // 以前走 GrabAll，背包满时会把背包里最不值钱的一格挤到地上换位置，采集器里有几样就挤出几样
+                // （殘瀷の天使：她去采集器拿牛奶，身上的东西全爆出来）
+                if (isGrabber && here.heldObject.Value is Chest grabberChest)
+                {
+                    var (took, left) = TakeFromAutoGrabber(here, grabberChest);
+                    stats.Picked += took;
+                    if (left > 0)
+                        stats.Problems.Add($"背包满了，自动采集器里还留着 {left} 件没拿（放在里面不会坏，空出背包再来拿）");
+                    continue;
+                }
                 bool wasThere = loc.objects.ContainsKey(new Vector2(tile.X, tile.Y));
                 loc.checkAction(new xLocation(tile.X, tile.Y), Game1.viewport, Player);
                 foreach (var s in WaitTicks(6))
@@ -472,7 +550,12 @@ namespace BlindWhaleFarmer
             // 2) 每只动物：先收产物（挤奶/剪毛），再摸
             foreach (var animal in loc.animals.Values.OrderBy(a => Util.Manhattan(a.TilePoint, Player.TilePoint)).ToList())
             {
-                bool needPet = !animal.wasPet.Value;
+                bool needPet = petMode != PetMode.Never && !animal.wasPet.Value;
+                if (needPet && petMode == PetMode.Auto && AnimalGrazesToday(animal, doorTarget))
+                {
+                    needPet = false;
+                    stats.Grazing++;
+                }
                 int toolIdx = -1;
                 if (animal.isAdult() && animal.currentProduce.Value != null && animal.GetHarvestType() == FarmAnimalHarvestType.HarvestWithTool)
                 {

@@ -5,6 +5,7 @@ using Microsoft.Xna.Framework;
 using StardewValley;
 using StardewValley.Locations;
 using StardewValley.Objects;
+using StardewValley.TerrainFeatures;
 using StardewValley.Tools;
 using xLocation = xTile.Dimensions.Location;
 
@@ -47,11 +48,32 @@ namespace BlindWhaleFarmer
         /// 这格挡路的东西能不能清掉。杂草、木桶（游戏里 isHeavyHitter 的工具都能打：武器、镰刀、镐子、斧头、锄头）、
         /// 能敲的石头（镐子）、矿洞入口通往矮人洞窟的巨石（钢镐及以上）、地上能捡的采集物（洞穴萝卜、蘑菇、水晶之类，捡起来就不挡了）。
         /// </summary>
+        /// <summary>
+        /// 绿雨那天在草地上长出来的 2x2 大草丛（ResourceClump 44/46，IsGreenRainBush）：任何工具都砍得动
+        /// （ResourceClump.performToolAction 默认分支，血量 4），第二天自己消失（performDayAfterGreenRainUpdate）。
+        /// </summary>
+        private static ResourceClump GreenRainBushAt(GameLocation loc, Point p) =>
+            loc.resourceClumps.FirstOrDefault(c => c is not GiantCrop && c.IsGreenRainBush() && c.occupiesTile(p.X, p.Y));
+
+        /// <summary>砍绿雨大草丛用的工具：镰刀优先（不费体力），再是武器、斧头、镐子、锄头。都没有返回 -1。</summary>
+        private static int GreenRainBushTool()
+        {
+            int t = Util.FindTool<MeleeWeapon>(w => w.isScythe());
+            if (t < 0) t = Util.FindTool<MeleeWeapon>();
+            if (t < 0) t = Util.FindTool<Axe>();
+            if (t < 0) t = Util.FindTool<Pickaxe>();
+            if (t < 0) t = Util.FindTool<Hoe>();
+            return t;
+        }
+
         private static bool ClearableObstacle(Point p)
         {
             // 火山里的岩浆：用水壶浇一下就冷却成能走的石头（VolcanoDungeon.performToolAction），水壶要有水
             if (IsHotLava(Loc, p))
                 return VolcanoCanWithWater() >= 0;
+            // 绿雨长的大草丛：以前不认，AI 以为路被“作物”堵死了绕去别处（群友 2026-12-18 反馈去猪车被挡）
+            if (GreenRainBushAt(Loc, p) != null)
+                return GreenRainBushTool() >= 0;
             if (!Loc.objects.TryGetValue(new Vector2(p.X, p.Y), out var obj) || obj.isPassable())
                 return false;
             // 矿洞入口通往矮人的巨石（Mine.cs:15，(BC)78）：钢镐及以上（Pickaxe.cs:186 UpgradeLevel >= 2）可直接敲开
@@ -86,6 +108,32 @@ namespace BlindWhaleFarmer
                     yield return s;
                 if (o.Ok && IsHotLava(Loc, p))
                     o.Fail($"({p.X},{p.Y}) 的岩浆浇了没冷却");
+                yield break;
+            }
+            if (!Loc.objects.ContainsKey(key) && GreenRainBushAt(Loc, p) is { } bush)
+            {
+                int bushTool = GreenRainBushTool();
+                if (bushTool < 0)
+                {
+                    o.Fail("挡路的绿雨大草丛要用工具砍（镰刀、武器、斧头、镐子、锄头都行），背包里一样都没有");
+                    yield break;
+                }
+                for (int k = 0; k < maxHits && Loc.resourceClumps.Contains(bush); k++)
+                {
+                    if (stopOnThreat && (NearestThreat(2) != null || Player.health < Player.maxHealth * 0.4f))
+                    {
+                        o.Fail("砍绿雨大草丛时有怪靠近", interruptedByThreat: true);
+                        yield break;
+                    }
+                    foreach (var s in UseToolOnce(bushTool, p, o))
+                        yield return s;
+                    if (!o.Ok)
+                        yield break;
+                }
+                if (Loc.resourceClumps.Contains(bush) && maxHits >= 12)
+                    o.Fail($"({p.X},{p.Y}) 的绿雨大草丛砍了 {maxHits} 下还没清掉");
+                else
+                    o.Succeed();
                 yield break;
             }
             if (!Loc.objects.TryGetValue(key, out var obj))

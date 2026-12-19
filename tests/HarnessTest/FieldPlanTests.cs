@@ -13,6 +13,9 @@ partial class Program
         var fn = schema.Single(s => (string)s["function"]["name"] == "prepare_field")["function"];
         Check(new[] { "mode", "plan_id", "near", "count", "x1", "y1", "x2", "y2", "seed", "fertilizer", "sprinkler", "scarecrow", "path" }
             .All(k => fn["parameters"]["properties"][k] != null), "整田工具声明区域、设备、施肥、留路和续跑参数");
+        Check(fn["parameters"]["properties"]["mode"]["enum"] is JsonArray modes
+            && modes.Select(m => (string)m).ToHashSet().SetEquals(new[] { "preview", "execute", "resume", "cancel" }),
+            "开田 mode 可以按编号取消待办");
 
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
         object Call(string name, params object[] args) => actions.GetMethod(name, flags).Invoke(null, args);
@@ -118,8 +121,14 @@ partial class Program
         Check(((IList)Prop(book, "Plans")).Count == 0 && ((IList)Prop(added, "Plans")).Count == 1
             && (int)Prop(added, "NextId") == 2, "新增待办保留旧快照并推进编号");
         var jobs = (IList)Prop(divided, "Jobs");
-        foreach (string task in new[] { "clear", "hoe", "sprinkler", "crow", "seed" })
-            jobs.Add(Activator.CreateInstance(jobType, new object[] { new Point(4, 5), task, null }));
+        // 任务要落在图里的格子上（种植格、喷头位、稻草人位），图外的任务对账时会被过滤。
+        var spot = Tiles(divided, "Plants")[0];
+        var site = new Point(4, 5);
+        var guard = new Point(4, 6);
+        Tiles(divided, "Sprinklers").Add(site);
+        Tiles(divided, "Crows").Add(guard);
+        foreach (var (tile, task) in new[] { (spot, "clear"), (spot, "hoe"), (site, "sprinkler"), (guard, "crow"), (spot, "seed") })
+            jobs.Add(Activator.CreateInstance(jobType, new object[] { tile, task, null }));
         var finished = new HashSet<string> { "clear", "hoe", "sprinkler" };
         Func<object, bool> done = j => finished.Contains((string)Prop(j, "Task"));
         Func<Point, bool> bare = p => false;
@@ -129,7 +138,8 @@ partial class Program
         Check(((IList)Call("RemainingFieldWork", divided, done, bare)).Count == 2, "多次对账不重复扣减");
         Func<Point, bool> dried = p => true;
         Func<object, bool> unfinished = j => false;
-        var rebuilt = ((IList)Call("RemainingFieldWork", divided, unfinished, dried)).Cast<object>().ToList();
+        Func<object, bool> headPlaced = j => (string)Prop(j, "Task") == "sprinkler";
+        var rebuilt = ((IList)Call("RemainingFieldWork", divided, headPlaced, dried)).Cast<object>().ToList();
         Check((string)Prop(rebuilt.First(), "Task") == "hoe" && rebuilt.Count == 3, "种子待办遇到退耕先补锄，按阶段顺序继续");
         divided.GetType().GetProperty("BeforeWork").SetValue(divided, jobs);
         divided.GetType().GetProperty("WorkDay").SetValue(divided, 12);
@@ -252,13 +262,17 @@ partial class Program
         var fertPlan = Layout(new List<Point>(), 0, false, 4);
         var fertJobs = (IList)Prop(fertPlan, "Jobs");
         var pt = new Point(2, 2);
+        var fertHead = new Point(3, 3);
+        Tiles(fertPlan, "Plants").Add(pt);
+        Tiles(fertPlan, "Sprinklers").Add(fertHead);
         foreach (string t in new[] { "seed", "sprinkler", "fertilize", "hoe", "clear" })
-            fertJobs.Add(Activator.CreateInstance(jobType, new object[] { pt, t, null }));
+            fertJobs.Add(Activator.CreateInstance(jobType, new object[] { t == "sprinkler" ? fertHead : pt, t, null }));
         var ordered = ((IList)Call("RemainingFieldWork", fertPlan, unfinished, bare)).Cast<object>()
             .Select(j => (string)Prop(j, "Task")).ToList();
         Check(ordered.SequenceEqual(new[] { "clear", "hoe", "fertilize", "sprinkler", "seed" }),
             "开田任务顺序为 clear -> hoe -> fertilize -> sprinkler -> seed：" + string.Join("->", ordered));
         var bareFertPlan = Layout(new List<Point>(), 0, false, 4);
+        Tiles(bareFertPlan, "Plants").Add(pt);
         ((IList)Prop(bareFertPlan, "Jobs")).Add(Activator.CreateInstance(jobType, new object[] { pt, "fertilize", null }));
         var bareRebuilt = ((IList)Call("RemainingFieldWork", bareFertPlan, unfinished, dried)).Cast<object>()
             .Select(j => (string)Prop(j, "Task")).ToList();
@@ -273,5 +287,205 @@ partial class Program
             && (string)Prop(legacyPlans[0], "Seed") == "472"
             && ((IList)Prop(legacyPlans[0], "Jobs")).Count == 1,
             "旧版 FieldBook JSON 无 Fertilizer 字段可正常反序列化");
+
+        TestFieldPrune(actions, jobType, bookType, Call, Prop, Square);
+    }
+
+    // 过期计划：续跑先按现场剔掉对不上的部分；取消只划掉待办。
+    static void TestFieldPrune(Type actions, Type jobType, Type bookType, Func<string, object[], object> call,
+        Func<object, string, object> prop, Func<int, List<Point>> square)
+    {
+        var planType = actions.GetNestedType("FieldPlan", BindingFlags.NonPublic);
+        var tallyType = actions.GetNestedType("FieldPruneTally", BindingFlags.NonPublic);
+        void Set(object o, string name, object value) => o.GetType().GetProperty(name).SetValue(o, value);
+        List<Point> Tiles(object o, string name) => (List<Point>)prop(o, name);
+        object Job(Point p, string task, string expected = null) => Activator.CreateInstance(jobType, new object[] { p, task, expected });
+        IList JobList(IEnumerable<object> items)
+        {
+            var list = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(jobType));
+            foreach (var item in items)
+                list.Add(item);
+            return list;
+        }
+        int Count(object tally, string name) => (int)prop(tally, name);
+        // 两只 8 格喷头 A(1,1)、B(4,1)，各浇 3x3 去掉中心，共 16 个种植格，每格锄地+播种。
+        var ring = square(1).Where(d => d != Point.Zero).ToList();
+        var a = new Point(1, 1);
+        var b = new Point(4, 1);
+        List<Point> Cover(Point s) => ring.Select(d => s + d).ToList();
+        object Plan(string seed = "472", bool soilDone = false)
+        {
+            var plan = Activator.CreateInstance(planType);
+            Set(plan, "Id", 7);
+            Set(plan, "Location", "Farm");
+            Set(plan, "Seed", seed);
+            Set(plan, "Sprinkler", "quality");
+            Set(plan, "Template", ring);
+            Set(plan, "Plants", Cover(a).Concat(Cover(b)).ToList());
+            Set(plan, "Sprinklers", new List<Point> { a, b });
+            var all = new List<object>();
+            if (!soilDone)
+                all.AddRange(Tiles(plan, "Plants").Select(p => Job(p, "hoe")));
+            all.AddRange(new[] { a, b }.Select(p => Job(p, "sprinkler")));
+            if (!soilDone)
+                all.AddRange(Tiles(plan, "Plants").Select(p => Job(p, "seed")));
+            Set(plan, "Jobs", JobList(all));
+            return plan;
+        }
+        // occupant 和 FieldOccupant 一样：null 空着或只是杂物，"crop" 别人的作物，"thing" 挡路的东西。
+        (IList left, object tally) Prune(object plan, Func<Point, string> occupant, IEnumerable<Point> water, List<(Point, int)> crows = null)
+        {
+            var tally = Activator.CreateInstance(tallyType);
+            var left = (IList)call("PruneField", new object[] { plan, prop(plan, "Jobs"), occupant, water.ToHashSet(),
+                crows ?? new List<(Point, int)>(), (Func<Point, bool>)(p => false), tally });
+            return (left, tally);
+        }
+        Func<Point, string> Free = p => null;
+        Func<Point, string> Only(Func<Point, bool> where, string kind) => p => where(p) ? kind : null;
+        bool Quiet(object tally) => new[] { "Claimed", "Sprinklers", "Crows", "Lost" }.All(n => Count(tally, n) == 0);
+        IEnumerable<(Point tile, string task, string expected)> Rows(IList jobs) =>
+            jobs.Cast<object>().Select(j => ((Point)prop(j, "Tile"), (string)prop(j, "Task"), (string)prop(j, "Expected")));
+
+        var fresh = Plan();
+        var (freshLeft, freshTally) = Prune(fresh, Free, Enumerable.Empty<Point>());
+        Check(freshLeft.Count == 34 && Quiet(freshTally) && Tiles(fresh, "Plants").Count == 16 && Tiles(fresh, "Sprinklers").Count == 2,
+            "现场没变的计划续跑时一格不剔");
+
+        var overlap = Plan();
+        var (overlapLeft, overlapTally) = Prune(overlap, Free, new[] { new Point(2, 0), new Point(2, 1), new Point(2, 2) });
+        Check(overlapLeft.Count == 34 && Quiet(overlapTally), "现场喷头只浇到一部分时照放计划的喷头，不再卡住");
+
+        var covered = Plan();
+        var (coveredLeft, coveredTally) = Prune(covered, Free, Cover(b).Append(new Point(7, 1)));
+        Check(coveredLeft.Count == 33 && Count(coveredTally, "Sprinklers") == 1 && Count(coveredTally, "Lost") == 0
+            && Tiles(covered, "Sprinklers").SequenceEqual(new[] { a }) && Tiles(covered, "Plants").Count == 16,
+            "现场喷头已经浇到整片的喷头位不再放，种植格照常种");
+
+        var blocked = Plan();
+        var (blockedLeft, blockedTally) = Prune(blocked, Only(p => p == a, "thing"), Enumerable.Empty<Point>());
+        Check(blockedLeft.Count == 17 && Count(blockedTally, "Sprinklers") == 1 && Count(blockedTally, "Lost") == 8
+            && Tiles(blocked, "Plants").All(p => Cover(b).Contains(p)) && !Tiles(blocked, "Sprinklers").Contains(a),
+            "喷头位被占：去掉这个位置，只靠它浇水的 8 格不再开");
+        Set(blocked, "Jobs", (IList)prop(Plan(), "Jobs"));
+        var reloaded = (IList)call("RemainingFieldWork", new object[] { blocked, (Func<object, bool>)(j => false), (Func<Point, bool>)(p => false) });
+        Check(reloaded.Count == 17, "当天重读恢复的旧清单按剔除后的图过滤，不会去放作废的喷头");
+
+        var claimed = Plan();
+        var corner = new Point(0, 0);
+        var (claimedLeft, claimedTally) = Prune(claimed, Only(p => p == corner, "crop"), Enumerable.Empty<Point>());
+        Check(claimedLeft.Count == 32 && Count(claimedTally, "Claimed") == 1 && !Tiles(claimed, "Plants").Contains(corner)
+            && Tiles(claimed, "Sprinklers").Count == 2, "玩家在待办格上种了别的作物：这格不再动，喷头照放");
+
+        var greenhouse = Plan();
+        var full = Tiles(greenhouse, "Plants").ToHashSet();
+        var (ghLeft, ghTally) = Prune(greenhouse, Only(full.Contains, "crop"), full);
+        Check(ghLeft.Count == 0 && Count(ghTally, "Claimed") == 16 && Count(ghTally, "Sprinklers") == 2,
+            "整片都被玩家种满、自己放了喷头：计划什么都不剩，自动结束");
+
+        // 种好的格后来被放了喷头、箱子：从图里去掉，不再在开工检查时卡住；别人改种的作物照样留着算浇水。
+        var worked = Plan(soilDone: true);
+        var replanted = new Point(2, 0);
+        var (workedLeft, workedTally) = Prune(worked, p => p == corner ? "thing" : p == replanted ? "crop" : null, Enumerable.Empty<Point>());
+        Check(workedLeft.Count == 2 && Count(workedTally, "Claimed") == 1 && !Tiles(worked, "Plants").Contains(corner)
+            && Tiles(worked, "Plants").Contains(replanted) && Tiles(worked, "Sprinklers").Count == 2,
+            "做完的格被放了东西才去掉，改种作物的格照样留着、喷头照放");
+
+        // 走道被放了挡路的东西：这格不再当走道，它的清障也不做了。
+        var lane = Plan();
+        var lanes = new List<Point> { new(0, 3), new(1, 3), new(2, 3) };
+        Set(lane, "Paths", lanes);
+        var laneJobs = (IList)prop(lane, "Jobs");
+        laneJobs.Insert(0, Job(new Point(1, 3), "clear", "w(O)674"));
+        laneJobs.Insert(1, Job(new Point(2, 3), "clear", "o(O)343"));
+        var (laneLeft, laneTally) = Prune(lane, Only(p => p == lanes[0] || p == lanes[1], "thing"), Enumerable.Empty<Point>());
+        Check(laneLeft.Count == 35 && Tiles(lane, "Paths").SequenceEqual(new[] { lanes[2] }) && Quiet(laneTally)
+            && Rows(laneLeft).Count(r => r.task == "clear") == 1, "走道被放了东西：这格不再当走道，只清剩下的走道");
+
+        var tilled = Plan(seed: null, soilDone: true);
+        var (tilledLeft, tilledTally) = Prune(tilled, Free, Tiles(tilled, "Plants"));
+        Check(tilledLeft.Count == 0 && Count(tilledTally, "Sprinklers") == 2 && Count(tilledTally, "Claimed") == 0,
+            "只整地的计划地已种满、现场喷头都浇到：剩下的喷头位作废，计划结束");
+        string note = (string)call("FormatFieldPrune", new[] { tilledTally });
+        Check(note != null && note.Contains("去掉 2 个喷头位") && !note.Contains("稻草人"), "剔除说明写清去掉了什么：" + note);
+        var mixed = Activator.CreateInstance(tallyType);
+        Set(mixed, "Claimed", 3);
+        Set(mixed, "Sprinklers", 2);
+        Set(mixed, "Crows", 1);
+        Set(mixed, "Lost", 4);
+        string mixedNote = (string)call("FormatFieldPrune", new[] { mixed });
+        Check(mixedNote.Contains("3 格已被别的作物、树或物件占着，不再动") && mixedNote.Contains("去掉 2 个喷头位、1 个稻草人位")
+            && mixedNote.Contains("4 格浇不到水或没有稻草人保护"), "剔除说明分开列出被占的格、作废设备位和不再开的格：" + mixedNote);
+        Check(call("FormatFieldPrune", new[] { Activator.CreateInstance(tallyType) }) == null, "没剔东西不多说");
+
+        // 稻草人：一行 5 格靠计划的稻草人 C(2,1) 保护。
+        object CrowPlan()
+        {
+            var plan = Activator.CreateInstance(planType);
+            Set(plan, "Seed", "472");
+            Set(plan, "Sprinkler", "none");
+            Set(plan, "CrowRadius", 3);
+            Set(plan, "Plants", Enumerable.Range(0, 5).Select(x => new Point(x, 0)).ToList());
+            Set(plan, "Crows", new List<Point> { new(2, 1) });
+            Set(plan, "Jobs", JobList(Tiles(plan, "Plants").Select(p => Job(p, "hoe"))
+                .Append(Job(new Point(2, 1), "crow")).Concat(Tiles(plan, "Plants").Select(p => Job(p, "seed")))));
+            return plan;
+        }
+        var guarded = CrowPlan();
+        var (guardedLeft, guardedTally) = Prune(guarded, Free, Enumerable.Empty<Point>(), new List<(Point, int)> { (new Point(2, -1), 9) });
+        Check(guardedLeft.Count == 10 && Count(guardedTally, "Crows") == 1 && Tiles(guarded, "Crows").Count == 0,
+            "现场稻草人已经护住整片：计划的稻草人位不再放");
+        var crowTaken = CrowPlan();
+        var (crowLeft, crowTally) = Prune(crowTaken, Only(p => p == new Point(2, 1), "thing"), Enumerable.Empty<Point>());
+        Check(crowLeft.Count == 0 && Count(crowTally, "Crows") == 1 && Count(crowTally, "Lost") == 5,
+            "稻草人位被占、没有别的稻草人：这些格不再开，计划结束");
+
+        // 新长的杂物：走道和还欠活的格照建田时的规矩补清障，清完的种植格重新锄；做完的格不管。
+        IList Debris(object plan, IList pending, Func<Point, string> surface) =>
+            (IList)call("FieldDebrisJobs", new object[] { plan, pending, surface });
+        var weedy = Plan();
+        Set(weedy, "Paths", new List<Point> { new(0, 3), new(1, 3) });
+        var weedyJobs = (IList)prop(weedy, "Jobs");
+        var weeded = Rows(Debris(weedy, weedyJobs, p => p == new Point(0, 3) ? "w(O)674" : p == corner ? "o(O)343" : "bare")).ToList();
+        Check(weeded.Count == 36 && weeded.Take(2).All(r => r.task == "clear")
+            && weeded.Contains((new Point(0, 3), "clear", "w(O)674")) && weeded.Contains((corner, "clear", "o(O)343"))
+            && weeded.Count(r => r.tile == corner && r.task == "hoe") == 1, "走道和待办格上新长的杂草石头补进清障，排在最前，不重复锄");
+        var unchanged = Debris(weedy, weedyJobs, p => "bare");
+        Check(ReferenceEquals(unchanged, weedyJobs), "现场没有新杂物时清单原样不动");
+
+        var reverted = Plan();
+        Set(reverted, "Paths", new List<Point> { new(1, 3) });
+        var revertedJobs = JobList(Rows((IList)prop(reverted, "Jobs")).Where(r => r.task != "hoe").Select(r => Job(r.tile, r.task))
+            .Prepend(Job(new Point(1, 3), "clear", "w(O)674")));
+        var refreshed = Rows(Debris(reverted, revertedJobs, p => p == corner ? "w(O)674" : p == new Point(1, 3) ? "o(O)343" : "soil")).ToList();
+        Check(refreshed.Count(r => r.tile == new Point(1, 3) && r.task == "clear") == 1 && refreshed.Contains((new Point(1, 3), "clear", "o(O)343"))
+            && refreshed.Contains((corner, "clear", "w(O)674")) && refreshed.Contains((corner, "hoe", null))
+            && refreshed.FindIndex(r => r.tile == corner && r.task == "hoe") < refreshed.FindIndex(r => r.task == "sprinkler")
+            && refreshed.FindIndex(r => r.task == "sprinkler") < refreshed.FindIndex(r => r.task == "seed"),
+            "杂物换了样按现在的样子重记清障；耕地退回长了杂草的待播格先清再锄，顺序不乱");
+
+        var settled = Plan(soilDone: true);
+        Check(Debris(settled, (IList)prop(settled, "Jobs"), p => p == corner ? "w(O)674" : "bare").Count == 2,
+            "已经做完的格长了杂草不算计划的活");
+        var none = JobList(Enumerable.Empty<object>());
+        Check(Debris(weedy, none, p => "w(O)674").Count == 0, "没有剩下的活时不为杂物重新开工");
+
+        // 取消：只划掉待办，编号不回收，当天重读也不回来。
+        object book = Activator.CreateInstance(bookType);
+        Set(book, "NextId", 9);
+        var p7 = Plan();
+        Set(p7, "WorkDay", 30);
+        Set(p7, "BeforeWork", prop(p7, "Jobs"));
+        var p8 = Plan();
+        Set(p8, "Id", 8);
+        var plans = (IList)prop(book, "Plans");
+        plans.Add(p7);
+        plans.Add(p8);
+        var dropped = call("DropField", new[] { book, (object)7 });
+        var left = (IList)prop(dropped, "Plans");
+        Check(left.Count == 1 && (int)prop(left[0], "Id") == 8 && (int)prop(dropped, "NextId") == 9
+            && ((IList)prop(dropped, "FinishedToday")).Count == 0 && ((IList)prop(book, "Plans")).Count == 2,
+            "取消待办只去掉这一份，编号不回收，不进当天完工表");
+        var again = (IList)prop(call("RestoredFields", new[] { dropped, (object)30 }), "Plans");
+        Check(again.Count == 1 && (int)prop(again[0], "Id") == 8, "取消后当天不存档重读，计划也不会回来");
     }
 }

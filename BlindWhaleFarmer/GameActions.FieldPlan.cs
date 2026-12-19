@@ -254,6 +254,15 @@ namespace BlindWhaleFarmer
                 FinishedToday = book.FinishedToday.Concat(book.Plans.Where(p => p.Id == id)).ToList()
             };
 
+        // 取消只划掉待办，不进当天完工表：当天不存档重读也不会回来。地上已经做好的不动。
+        internal static FieldBook DropField(FieldBook book, int id) =>
+            new()
+            {
+                NextId = book.NextId,
+                Plans = book.Plans.Where(p => p.Id != id).ToList(),
+                FinishedToday = book.FinishedToday.ToList()
+            };
+
         internal FieldBook FieldTodos { get; set; }
         internal Action<FieldBook> WriteFieldBook { get; set; }
 
@@ -287,7 +296,7 @@ namespace BlindWhaleFarmer
         private static string Summary(FieldPlan plan) =>
             $"plan {plan.Id}（{plan.Location}）还差" + string.Join("、", plan.Jobs.GroupBy(j => JobName(plan, j.Task) + (j.Task == "sprinkler" && plan.BoostedSites.Contains(j.Tile) ? "（带增压喷头）" : ""))
                 .Select(g => $"{g.Key}×{g.Count()}"))
-            + $"（prepare_field mode=resume plan_id={plan.Id}）";
+            + $"（prepare_field mode=resume plan_id={plan.Id}；不要了用 mode=cancel）";
 
         internal string FieldSummary() => FieldTodos?.Plans.Count > 0
             ? "开田待办：" + string.Join("；", FieldTodos.Plans.Take(3).Select(Summary))
@@ -703,14 +712,14 @@ namespace BlindWhaleFarmer
             return job.Task switch
             {
                 "verify" => true,
-                "hoe" => obj == null && soil != null && (soil.crop == null || MatchingCrop(soil.crop, plan.Seed)),
+                "hoe" => obj == null && soil != null && (soil.crop == null || PlanCrop(soil.crop, plan)),
                 "fertilize" => obj == null && soil != null && (soil.HasFertilizer()
-                    || MatchingCrop(soil.crop, plan.Seed) && plan.Fertilizer != null && !soil.CanApplyFertilizer("(O)" + plan.Fertilizer)),
+                    || PlanCrop(soil.crop, plan) && plan.Fertilizer != null && !soil.CanApplyFertilizer("(O)" + plan.Fertilizer)),
                 "seed" => obj == null && MatchingCrop(soil?.crop, plan.Seed),
                 "sprinkler" => obj?.QualifiedItemId == FieldSprinklerIds[plan.Sprinkler]
                     && FieldTemplate(obj).ToHashSet().IsSupersetOf(plan.TemplateAt(job.Tile)),
                 "crow" => obj?.IsScarecrow() == true && obj.GetRadiusForScarecrow() >= plan.CrowRadius,
-                _ => FieldSurface(loc, job.Tile) is "bare" or "soil" || MatchingCrop(soil?.crop, plan.Seed)
+                _ => FieldSurface(loc, job.Tile) is "bare" or "soil" || PlanCrop(soil?.crop, plan)
                     || plan.Sprinklers.Contains(job.Tile) && FieldDone(loc, plan, new FieldJob(job.Tile, "sprinkler"))
                     || plan.Crows.Contains(job.Tile) && FieldDone(loc, plan, new FieldJob(job.Tile, "crow"))
             };
@@ -718,6 +727,10 @@ namespace BlindWhaleFarmer
 
         private static bool MatchingCrop(Crop crop, string seed) => crop != null && !crop.dead.Value && seed != null
             && (crop.netSeedIndex.Value == seed || crop.whichForageCrop.Value == seed);
+
+        // 这格的作物算不算计划里的：指定了种子就要同一种；只整地的计划，谁种的活作物都算（锄地的目的已经达到）。
+        private static bool PlanCrop(Crop crop, FieldPlan plan) =>
+            plan.Seed == null ? crop != null && !crop.dead.Value : MatchingCrop(crop, plan.Seed);
 
         private static string WorkLimit(GameLocation loc)
         {
@@ -746,29 +759,8 @@ namespace BlindWhaleFarmer
 
         private static string FieldConflict(GameLocation loc, FieldPlan plan)
         {
-            // 每批和续跑都重算原地设备；曾借用的喷头/稻草人被搬走，或有人新放了重叠的设备，都暂停。
-            var water = new HashSet<Point>();
-            foreach (var pair in loc.objects.Pairs.Where(k => k.Value.IsSprinkler() && !plan.Sprinklers.Contains(k.Key.ToPoint())))
-                water.UnionWith(pair.Value.GetSprinklerTiles().Append(pair.Key).Select(v => v.ToPoint()));
-            foreach (var p in plan.Sprinklers)
-            {
-                var cover = loc.objects.TryGetValue(p.ToVector2(), out var installed) && installed.IsSprinkler()
-                    ? installed.GetSprinklerTiles().Select(v => v.ToPoint()).ToList() : Footprint(p, plan.TemplateAt(p)).ToList();
-                if (water.Contains(p) || cover.Any(water.Contains))
-                    return $"({p.X},{p.Y}) 的洒水范围与现场喷头重叠";
-                water.Add(p);
-                water.UnionWith(cover);
-            }
-            if (plan.Sprinkler != "none" && plan.Plants.Any(p => !water.Contains(p) || NoSprinklers(loc, p.ToVector2())))
-                return "现场洒水范围变化，有种植格失去覆盖";
-            if (plan.CrowRadius > 0)
-            {
-                var crows = loc.objects.Pairs.Where(k => k.Value.IsScarecrow())
-                    .Select(k => (tile: k.Key.ToPoint(), radius: k.Value.GetRadiusForScarecrow()))
-                    .Concat(plan.Crows.Select(p => (tile: p, radius: plan.CrowRadius))).ToList();
-                if (plan.Plants.Any(p => !crows.Any(c => CrowProtects(c.tile, c.radius, p))))
-                    return "现场稻草人已移动，有种植格失去保护";
-            }
+            // 走道和还要干活的格子上出现计划外的东西就暂停，不动别人的东西。施工中每批开工前
+            // PruneField 已去掉被长期占用的格和设备位、FieldDebrisJobs 已给新长的杂物补了清障，这里剩下的多是临时站着的人和动物。
             var clearing = plan.Jobs.Where(j => j.Task == "clear").ToDictionary(j => j.Tile, j => j.Expected);
             foreach (var p in plan.Paths.Concat(plan.Plants).Concat(plan.Sprinklers).Concat(plan.Crows))
             {
@@ -789,10 +781,127 @@ namespace BlindWhaleFarmer
                         && (plan.Raised || Pathfinder.IsPassable(loc, p.X, p.Y)))
                         continue;
                 }
-                return $"({p.X},{p.Y}) 有新障碍或作物，保留现场";
+                return NeedsClear(FieldSurface(loc, p))
+                    ? $"({p.X},{p.Y}) 出现了计划外的杂物，清掉后再续跑"
+                    : $"({p.X},{p.Y}) 被人、动物、作物或物件挡住，保留现场";
             }
             return null;
         }
+
+        // 格子被计划不会去动的东西长期占着：别人的活作物算 "crop"（设备位上任何活作物都算）；
+        // 计划外的物件、树和树苗、地板、建筑、大石头、棚架作物这些挡路的算 "thing"。
+        // 站着的人和动物、计划本来就要清的杂物（含后来新长的杂草石头、枯死的作物）返回 null。
+        private static string FieldOccupant(GameLocation loc, FieldPlan plan, Point p)
+        {
+            string surface = FieldSurface(loc, p);
+            if (NeedsClear(surface))
+                return null;
+            var v = p.ToVector2();
+            loc.terrainFeatures.TryGetValue(v, out var tf);
+            if (tf is HoeDirt { crop: Crop crop } && !loc.objects.ContainsKey(v))
+                return plan.Plants.Contains(p) && PlanCrop(crop, plan) ? null : crop.raisedSeeds.Value ? "thing" : "crop";
+            return surface == "blocked" && (loc.objects.ContainsKey(v) || tf != null || !FieldGround(loc, p)) ? "thing" : null;
+        }
+
+        internal sealed class FieldPruneTally
+        {
+            public int Claimed { get; set; }
+            public int Sprinklers { get; set; }
+            public int Crows { get; set; }
+            public int Lost { get; set; }
+        }
+
+        // 计划拖过几天，现场可能已被玩家另作他用。续跑时先把对不上的部分从计划里去掉，不动别人的东西：
+        // 1) 还欠锄地/施肥/播种的格子被别人占了，这格不再动；做完的格只在被挡路的东西占了时去掉（别人改种的作物照样算在浇水范围里）；
+        // 2) 还没放的喷头/稻草人位置被占，或它照顾的格子都已有现场设备照顾，这个设备位不要了（只重叠一部分的照放）；
+        // 3) 剩下还欠活的格子浇不到水或没有稻草人保护，不再开；
+        // 4) 走道上被放了挡路的东西，这格不再当走道；
+        // 5) 种植格一个不剩，整份计划结束。
+        // occupant：见 FieldOccupant；water：现场所有喷头浇到的格（含喷头自己）；crows：现场所有稻草人；dry：地图不让喷头浇的格。
+        internal static List<FieldJob> PruneField(FieldPlan plan, List<FieldJob> pending, Func<Point, string> occupant,
+            HashSet<Point> water, List<(Point tile, int radius)> crows, Func<Point, bool> dry, FieldPruneTally tally)
+        {
+            static bool Soil(FieldJob j) => j.Task is "hoe" or "fertilize" or "seed";
+            var owed = pending.Where(Soil).Select(j => j.Tile).ToHashSet();
+            var claimed = plan.Plants.Where(p => occupant(p) is string o && (owed.Contains(p) || o == "thing")).ToHashSet();
+            var plants = plan.Plants.Where(p => !claimed.Contains(p)).ToHashSet();
+            var waiting = pending.Where(j => j.Task is "sprinkler" or "crow").Select(j => j.Tile).ToHashSet();
+            bool Guarded(Point p) => crows.Any(c => CrowProtects(c.tile, c.radius, p));
+            var dropped = plan.Sprinklers.Where(s => waiting.Contains(s) && (occupant(s) != null
+                    || !Footprint(s, plan.TemplateAt(s)).Any(p => plants.Contains(p) && !water.Contains(p) && !dry(p))))
+                .Concat(plan.Crows.Where(c => waiting.Contains(c) && (occupant(c) != null
+                    || !plants.Any(p => CrowProtects(c, plan.CrowRadius, p) && !Guarded(p)))))
+                .ToHashSet();
+            var walled = plan.Paths.Where(p => occupant(p) == "thing").ToHashSet();
+            var wet = water.ToHashSet();
+            foreach (var s in plan.Sprinklers.Where(s => waiting.Contains(s) && !dropped.Contains(s)))
+                wet.UnionWith(Footprint(s, plan.TemplateAt(s)));
+            var guards = crows.Concat(plan.Crows.Where(c => waiting.Contains(c) && !dropped.Contains(c))
+                .Select(c => (tile: c, radius: plan.CrowRadius))).ToList();
+            var lost = pending.Where(j => Soil(j) && plants.Contains(j.Tile)).Select(j => j.Tile)
+                .Where(p => plan.Sprinkler != "none" && (!wet.Contains(p) || dry(p))
+                    || plan.CrowRadius > 0 && !guards.Any(g => CrowProtects(g.tile, g.radius, p)))
+                .ToHashSet();
+            plants.ExceptWith(lost);
+            tally.Claimed += claimed.Count;
+            tally.Sprinklers += plan.Sprinklers.Count(dropped.Contains);
+            tally.Crows += plan.Crows.Count(dropped.Contains);
+            tally.Lost += lost.Count;
+            plan.Plants = plan.Plants.Where(plants.Contains).ToList();
+            plan.Sprinklers = plan.Sprinklers.Where(p => !dropped.Contains(p)).ToList();
+            plan.BoostedSites = plan.BoostedSites.Where(p => !dropped.Contains(p)).ToList();
+            plan.Crows = plan.Crows.Where(p => !dropped.Contains(p)).ToList();
+            plan.Paths = plan.Paths.Where(p => !walled.Contains(p)).ToList();
+            if (plan.Plants.Count == 0)
+                return new List<FieldJob>();
+            return pending.Where(j => !claimed.Contains(j.Tile) && !dropped.Contains(j.Tile) && !lost.Contains(j.Tile)
+                && !walled.Contains(j.Tile)).ToList();
+        }
+
+        // 计划拖了几天，自己的走道和还欠活的格子上新长了杂草、石头、树枝、草，或原来的杂物换了样：
+        // 照建田时的规矩补清障（清障按现在的样子记），清完的种植格要重新锄。
+        internal static List<FieldJob> FieldDebrisJobs(FieldPlan plan, List<FieldJob> pending, Func<Point, string> surface)
+        {
+            if (pending.Count == 0)
+                return pending;
+            var jobs = pending.ToList();
+            foreach (var p in plan.Paths.Concat(pending.Select(j => j.Tile)).Distinct().ToList())
+            {
+                string s = surface(p);
+                if (!NeedsClear(s) || jobs.Contains(new FieldJob(p, "clear", s)))
+                    continue;
+                jobs.RemoveAll(j => j.Tile == p && j.Task == "clear");
+                jobs.Add(new FieldJob(p, "clear", s));
+                if (jobs.Any(j => j.Tile == p && j.Task is "fertilize" or "seed") && !jobs.Any(j => j.Tile == p && j.Task == "hoe"))
+                    jobs.Add(new FieldJob(p, "hoe"));
+            }
+            return jobs.SequenceEqual(pending) ? pending : OrderFieldJobs(plan, jobs);
+        }
+
+        private static List<FieldJob> OrderFieldJobs(FieldPlan plan, IEnumerable<FieldJob> jobs) =>
+            jobs.OrderBy(j => j.Task switch { "clear" => 0, "hoe" => 1, "fertilize" => 2, "seed" => 4, _ => 3 })
+                .ThenBy(j => j.Task == "hoe" ? Distance2(j.Tile, plan.Area.Center) : 0).ToList();
+
+        internal static string FormatFieldPrune(FieldPruneTally t)
+        {
+            var parts = new List<string>();
+            if (t.Claimed > 0)
+                parts.Add($"{t.Claimed} 格已被别的作物、树或物件占着，不再动");
+            if (t.Sprinklers + t.Crows > 0)
+                parts.Add("去掉 " + string.Join("、", new[] { (n: t.Sprinklers, what: "喷头位"), (n: t.Crows, what: "稻草人位") }
+                    .Where(x => x.n > 0).Select(x => $"{x.n} 个{x.what}")) + "（位置被占，或现场设备已经照顾到）");
+            if (t.Lost > 0)
+                parts.Add($"{t.Lost} 格浇不到水或没有稻草人保护，不再开");
+            return parts.Count == 0 ? null : "现场和计划对不上的已跳过：" + string.Join("；", parts) + "。";
+        }
+
+        private static HashSet<Point> FieldWater(GameLocation loc) =>
+            loc.objects.Pairs.Where(k => k.Value.IsSprinkler())
+                .SelectMany(k => k.Value.GetSprinklerTiles().Append(k.Key)).Select(v => v.ToPoint()).ToHashSet();
+
+        private static List<(Point tile, int radius)> FieldCrows(GameLocation loc) =>
+            loc.objects.Pairs.Where(k => k.Value.IsScarecrow())
+                .Select(k => (k.Key.ToPoint(), k.Value.GetRadiusForScarecrow())).ToList();
 
         private static int FieldTool(FieldJob job)
         {
@@ -861,7 +970,7 @@ namespace BlindWhaleFarmer
                 string surface = FieldSurface(loc, p);
                 bool fertSurfaceOk = job.Task == "fertilize" && (surface == "soil"
                     || surface == "crop" && loc.terrainFeatures.TryGetValue(p.ToVector2(), out var cf) && cf is HoeDirt chd
-                        && MatchingCrop(chd.crop, plan.Seed) && plan.Fertilizer != null && chd.CanApplyFertilizer("(O)" + plan.Fertilizer));
+                        && PlanCrop(chd.crop, plan) && plan.Fertilizer != null && chd.CanApplyFertilizer("(O)" + plan.Fertilizer));
                 if (job.Task == "clear" ? surface != job.Expected : job.Task == "hoe" ? surface != "bare"
                     : job.Task == "fertilize" ? !fertSurfaceOk
                     : job.Task == "seed" ? surface != "soil" : surface is not ("soil" or "bare"))
@@ -952,7 +1061,17 @@ namespace BlindWhaleFarmer
         internal static List<FieldJob> RemainingFieldWork(FieldPlan plan, Func<FieldJob, bool> done, Func<Point, bool> bare)
         {
             // 空耕地隔天可能消失。只有还欠播种或施肥的格才补锄，已经收割的地不重开。
-            var jobs = plan.Jobs.ToList();
+            // 图里已经去掉的格子（归玩家、作废的设备位）不再留任务；当天重读恢复的旧清单也按现在的图过滤。
+            var plants = plan.Plants.ToHashSet();
+            var used = plants.Concat(plan.Paths).Concat(plan.Sprinklers).Concat(plan.Crows).ToHashSet();
+            var jobs = plan.Jobs.Where(j => j.Task switch
+            {
+                "hoe" or "fertilize" or "seed" => plants.Contains(j.Tile),
+                "sprinkler" => plan.Sprinklers.Contains(j.Tile),
+                "crow" => plan.Crows.Contains(j.Tile),
+                "clear" => used.Contains(j.Tile),
+                _ => true
+            }).ToList();
             foreach (var j in jobs.Where(j => j.Task is "seed" or "fertilize").ToList())
                 if (bare(j.Tile) && !jobs.Any(h => h.Task == "hoe" && h.Tile == j.Tile))
                     jobs.Add(new FieldJob(j.Tile, "hoe"));
@@ -960,12 +1079,12 @@ namespace BlindWhaleFarmer
                 .Concat(plan.Crows.Select(p => new FieldJob(p, "crow"))))
                 if (!jobs.Contains(j))
                     jobs.Add(j);
-            return jobs.Where(j => !done(j))
-                .OrderBy(j => j.Task switch { "clear" => 0, "hoe" => 1, "fertilize" => 2, "seed" => 4, _ => 3 })
-                .ThenBy(j => j.Task == "hoe" ? Distance2(j.Tile, plan.Area.Center) : 0).ToList();
+            return OrderFieldJobs(plan, jobs.Where(j => !done(j)));
         }
 
-        private void ReconcileField(GameLocation loc, FieldPlan plan)
+        // tally 不为空时（续跑、施工中）先按现场剔掉对不上的部分，再给新长的杂物补清障；读档对账只划掉已完成的。
+        // 没有剩下的活就结束；临时挡路的人和动物由 FieldConflict 在开工前报告。
+        private void ReconcileField(GameLocation loc, FieldPlan plan, FieldPruneTally tally = null)
         {
             if (plan.WorkDay != Game1.Date.TotalDays)
             {
@@ -973,16 +1092,31 @@ namespace BlindWhaleFarmer
                 plan.BeforeWork = plan.Jobs.ToList();
             }
             var pending = RemainingFieldWork(plan, j => FieldDone(loc, plan, j), p => FieldSurface(loc, p) == "bare");
-            if (pending.Count == 0 && FieldConflict(loc, plan) != null)
-                pending.Add(new FieldJob(plan.Entry, "verify"));
-            if (pending.Count == 0)
-                SaveFieldBook(FinishField(FieldTodos, plan.Id));
-            else if (!plan.Jobs.SequenceEqual(pending))
+            var shape = (plan.Plants, plan.Sprinklers, plan.BoostedSites, plan.Crows, plan.Paths);
+            if (tally != null)
             {
-                var previous = plan.Jobs;
-                plan.Jobs = pending;
-                try { SaveFieldBook(FieldTodos); }
-                catch { plan.Jobs = previous; throw; }
+                pending = PruneField(plan, pending, p => FieldOccupant(loc, plan, p), FieldWater(loc), FieldCrows(loc),
+                    p => NoSprinklers(loc, p.ToVector2()), tally);
+                pending = FieldDebrisJobs(plan, pending, p => FieldSurface(loc, p));
+            }
+            bool reshaped = plan.Plants.Count != shape.Plants.Count || plan.Sprinklers.Count != shape.Sprinklers.Count
+                || plan.Crows.Count != shape.Crows.Count || plan.Paths.Count != shape.Paths.Count;
+            var previous = plan.Jobs;
+            try
+            {
+                if (pending.Count == 0)
+                    SaveFieldBook(FinishField(FieldTodos, plan.Id));
+                else if (reshaped || !plan.Jobs.SequenceEqual(pending))
+                {
+                    plan.Jobs = pending;
+                    SaveFieldBook(FieldTodos);
+                }
+            }
+            catch
+            {
+                plan.Jobs = previous;
+                (plan.Plants, plan.Sprinklers, plan.BoostedSites, plan.Crows, plan.Paths) = shape;
+                throw;
             }
         }
 
@@ -1013,19 +1147,24 @@ namespace BlindWhaleFarmer
                 int missingFert = FieldTodos.Plans.Contains(plan) ? plan.Jobs.Count(j => j.Task == "fertilize") : 0;
                 return FormatFieldFertilizeReport(fertName, plan.Fertilizer, fertilizedNow, skippedAlreadyFertilized, missingFert);
             }
+            var tally = new FieldPruneTally();
             while (true)
             {
                 if (Loc != loc || !Context.IsWorldReady)
                 {
                     string fr = FertReport();
-                    yield return ActionResult.Fail("已离开计划地点。" + (fr != null ? fr + "。" : "") + Summary(plan));
+                    yield return ActionResult.Fail("已离开计划地点。" + FormatFieldPrune(tally) + (fr != null ? fr + "。" : "") + Summary(plan));
                     yield break;
                 }
-                ReconcileField(loc, plan);
+                ReconcileField(loc, plan, tally);
                 if (!FieldTodos.Plans.Contains(plan))
                 {
                     string fr = FertReport();
-                    yield return ActionResult.Success($"开田 plan {plan.Id} 已完成，待办已划掉。" + (fr != null ? fr + "。\n" : "") + DrawField(plan));
+                    string changes = FormatFieldPrune(tally);
+                    yield return ActionResult.Success(changes == null
+                        ? $"开田 plan {plan.Id} 已完成，待办已划掉。" + (fr != null ? fr + "。\n" : "") + DrawField(plan)
+                        : $"开田 plan {plan.Id} 已结束，待办已划掉。" + changes + (fr != null ? fr + "。" : "")
+                            + (completed > 0 ? "\n" + DrawField(plan) : ""));
                     yield break;
                 }
                 string stop = WorkLimit(loc) ?? FieldConflict(loc, plan);
@@ -1073,7 +1212,7 @@ namespace BlindWhaleFarmer
                         ReconcileField(loc, plan);
                     string fr = FertReport();
                     yield return ActionResult.Fail($"本次做了 {completed} 项，停在{JobName(plan, at.Task)} ({at.Tile.X},{at.Tile.Y})：{stop}。"
-                        + (fr != null ? fr + "。" : "") + Summary(plan));
+                        + FormatFieldPrune(tally) + (fr != null ? fr + "。" : "") + Summary(plan));
                     yield break;
                 }
                 yield return null;
@@ -1124,10 +1263,23 @@ namespace BlindWhaleFarmer
                     yield return tick;
                 yield break;
             }
+            if (mode == "cancel")
+            {
+                var doomed = FieldTodos.Plans.FirstOrDefault(p => p.Id == id);
+                if (doomed == null)
+                {
+                    string ids = FieldTodos.Plans.Count == 0 ? "现在没有开田待办" : "现有编号 " + string.Join("、", FieldTodos.Plans.Select(p => p.Id));
+                    yield return ActionResult.Fail((id == null ? "取消要给 plan_id" : $"没有这个开田待办 plan_id={id}") + "；" + ids);
+                    yield break;
+                }
+                SaveFieldBook(DropField(FieldTodos, doomed.Id));
+                yield return ActionResult.Success($"已取消开田 plan {doomed.Id}（{doomed.Location}），不再提醒；地上已经做好的保持原样。");
+                yield break;
+            }
             if (mode is not ("execute" or "preview") || id.HasValue || !FieldSprinklerIds.ContainsKey(sprinkler)
                 || path is not ("auto" or "rows") || count is < 1 or > 80)
             {
-                yield return ActionResult.Fail("请检查 mode、sprinkler、path 和 count（1～80）；plan_id 只用于 resume");
+                yield return ActionResult.Fail("请检查 mode、sprinkler、path 和 count（1～80）；plan_id 只用于 resume 和 cancel");
                 yield break;
             }
             int target = count ?? (x1.HasValue ? 80 : 20);

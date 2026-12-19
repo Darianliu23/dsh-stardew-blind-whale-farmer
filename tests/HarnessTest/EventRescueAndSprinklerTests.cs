@@ -124,6 +124,15 @@ partial class Program
         Check(!Skip(false, false, false, false, false, false, false, false, true), "普通站立卡死时不跳过脱困");
 
         var tPathfinder = tActions.Assembly.GetType("BlindWhaleFarmer.Pathfinder");
+        // 碎影：第 6 年刚读档、没进过山，从农场去矿洞被说滑坡没清（读档时山的字段按第 0 天建好）
+        var slide = tPathfinder?.GetMethod("LandslideStillThere", Any);
+        var rail = tPathfinder?.GetMethod("RailroadBlockStillThere", Any);
+        bool Slide(bool f, uint d) => (bool)slide.Invoke(null, new object[] { f, d });
+        bool Rail(bool f, uint d) => (bool)rail.Invoke(null, new object[] { f, d });
+        Check(Slide(true, 4) && !Slide(true, 5) && !Slide(true, 1800) && !Slide(false, 1),
+            "山体滑坡：字段是旧的也按天数核，第 5 天起一定清开");
+        Check(Rail(true, 30) && !Rail(true, 31) && !Rail(true, 1800) && !Rail(false, 3),
+            "铁路路障：第 31 天起一定清开");
         var turtleBlocked = tPathfinder?.GetMethod("IsBlockedByIslandSouthTurtles", Any);
         Check(turtleBlocked != null, "Pathfinder 暴露 IsBlockedByIslandSouthTurtles");
         bool TurtleHit(int tx, int ty, bool exitsBlocked, bool westernMoved) =>

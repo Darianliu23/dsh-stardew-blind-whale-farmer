@@ -878,6 +878,9 @@ namespace BlindWhaleFarmer
             {
                 // 和游戏里左键挥武器的流程一致
                 Player.completelyStopAnimatingOrDoingAction();
+                // 游戏在松开按键时（Tool.endUsing）给工具换一个挥动编号；这里不走松开那一步，要自己换，
+                // 不然绿雨大草丛这类按 lastToolHitTicker 去重的东西（ResourceClump.performToolAction）只认第一下
+                weapon.swingTicker++;
                 Player.CanMove = false;
                 Player.UsingTool = true;
                 Player.canReleaseTool = true;
@@ -2053,6 +2056,14 @@ namespace BlindWhaleFarmer
                             yield return s;
                         if (!o.Ok)
                             yield break;
+                        // 去沙漠：帕姆要站到驾驶位才发车，日程上的“10:00 去巴士站”是她出门的时间，到站还要二十来分钟
+                        if (e.Target == "Desert" && Loc is StardewValley.Locations.BusStop)
+                        {
+                            foreach (var s in WaitForBusDriver(o))
+                                yield return s;
+                            if (!o.Ok)
+                                yield break;
+                        }
                         foreach (var s in Dismount())
                             yield return s;
                         Face(e.Tile);
@@ -2172,7 +2183,7 @@ namespace BlindWhaleFarmer
                     o.Fail(Exits.IsBoat(e)
                         ? $"坐不了去 {e.Target} 的船：{text}（去姜岛的船票 1000g；船要先用 repair_boat 修好）"
                         : e.Kind == ExitKind.Bus
-                        ? $"坐不了去 {e.Target} 的巴士：{text}（去沙漠要 500g 车票，帕姆在巴士站台时才发车，大约 10:00-17:00）"
+                        ? $"坐不了去 {e.Target} 的巴士：{text}（去沙漠要 500g 车票，帕姆站到驾驶位才发车，大约 10:30-17:00）"
                         : $"进不去 {e.Target}：{text}");
                     yield break;
                 }
@@ -4732,7 +4743,7 @@ namespace BlindWhaleFarmer
                 if (l.Name.Equals("Greenhouse", StringComparison.OrdinalIgnoreCase) && !Game1.MasterPlayer.mailReceived.Contains("ccPantry"))
                     return;
                 if (l.Name.Equals("IslandWest", StringComparison.OrdinalIgnoreCase)
-                    && (!Exits.BoatRepaired || Game1.getLocationFromName("IslandSouth") is not IslandSouth south || !south.westernTurtleMoved.Value))
+                    && (!Exits.BoatRepaired || Game1.getLocationFromName("IslandSouth") is not IslandSouth south || !Exits.IslandWestTurtleMoved(south)))
                     return;
                 int thirsty = 0, ripe = 0;
                 foreach (var tf in l.terrainFeatures.Values)
@@ -5692,9 +5703,16 @@ namespace BlindWhaleFarmer
                     && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
                 .OrderBy(c => Util.Manhattan(new Point((int)c.Tile.X, (int)c.Tile.Y), Player.TilePoint))
                 .ToList();
+            // 绿雨长的 2x2 大草丛：任何工具都砍得动，跟杂草一样清（以前当成要升级工具的大型障碍物留着）
+            int bushTool = GreenRainBushTool();
+            var bushesInArea = loc.resourceClumps
+                .Where(c => c is not GiantCrop && c.IsGreenRainBush()
+                    && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
+                .OrderBy(c => Util.Manhattan(new Point((int)c.Tile.X, (int)c.Tile.Y), Player.TilePoint))
+                .ToList();
             string missingNote = FormatMissingClutterTools(missingByTool);
             string preservedNote = FormatClearAreaPreservedNote(skippedTrees, skippedFruitTrees, includeTrees);
-            if (jobs.Count == 0 && (stumpsInArea.Count == 0 || axeLevel < 1))
+            if (jobs.Count == 0 && (stumpsInArea.Count == 0 || axeLevel < 1) && (bushesInArea.Count == 0 || bushTool < 0))
             {
                 // 只说区域里真有的：大型障碍物（大树桩、大原木、大石头）存放在 resourceClumps 里，ClassifyFeature 不会返回 'R'
                 var left = RectTiles(cx1, cy1, cx2, cy2, 20000).Where(p => onlyTiles == null || onlyTiles.Contains(p)).Select(p => Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).Item1).ToList();
@@ -5706,12 +5724,14 @@ namespace BlindWhaleFarmer
                 if (FormatRemainingStumpsNote(stumpsInArea.Count, axeLevel, staminaLow: false) is string stumpNote0)
                     notes.Add(stumpNote0);
                 var otherClumps = loc.resourceClumps
-                    .Where(c => c is not GiantCrop && c.parentSheetIndex.Value != 600 && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
+                    .Where(c => c is not GiantCrop && c.parentSheetIndex.Value != 600 && !c.IsGreenRainBush() && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))))
                     .Select(c => new Point((int)c.Tile.X, (int)c.Tile.Y))
                     .OrderBy(p => Util.Manhattan(p, Player.TilePoint))
                     .ToList();
                 if (otherClumps.Count > 0)
                     notes.Add($"有 {otherClumps.Count} 处大型障碍物 R（大原木/大石头等，需升级斧头或镐子用 use_tool 逐个清理）：{Util.Coords(otherClumps, 8)}");
+                if (bushesInArea.Count > 0)
+                    notes.Add($"有 {bushesInArea.Count} 处绿雨大草丛，背包里没有能砍的工具（镰刀、武器、斧头、镐子、锄头都行）");
                 if (preservedNote != null)
                     notes.Add(preservedNote);
                 if (wholeMap && left.Contains('"'))
@@ -5719,7 +5739,7 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Success("区域内没有可以清理的东西" + (notes.Count > 0 ? "（" + string.Join("；", notes) + "）" : ""));
                 yield break;
             }
-            int totalJobs = jobs.Count + (axeLevel >= 1 ? stumpsInArea.Count : 0);
+            int totalJobs = jobs.Count + (axeLevel >= 1 ? stumpsInArea.Count : 0) + (bushTool >= 0 ? bushesInArea.Count : 0);
             var me0 = Player.TilePoint;
             jobs = jobs.OrderBy(j => Util.Manhattan(j.p, me0)).Take(60).ToList();
             var order = Util.NearestOrder(Player.TilePoint, jobs.Select(j => j.p));
@@ -5849,12 +5869,68 @@ namespace BlindWhaleFarmer
                     }
                 }
             }
+            int stumpsPlanned = axeLevel >= 1 ? Math.Min(stumpQuota, stumpsInArea.Count) : 0;
+            int bushQuota = Math.Max(0, 60 - order.Count - stumpsPlanned);
+            int bushesCleared = 0;
+            bool bushStaminaLow = false;
+            if (bushTool >= 0 && bushQuota > 0 && bushesInArea.Count > 0 && err == null && !Blocked(out _))
+            {
+                bool freeTool = Player.Items[bushTool] is MeleeWeapon;
+                foreach (var bush in bushesInArea.Take(bushQuota))
+                {
+                    if (!loc.resourceClumps.Contains(bush))
+                        continue;
+                    if (!freeTool && Player.Stamina < 4)
+                    {
+                        bushStaminaLow = true;
+                        break;
+                    }
+                    var tiles = ClumpTiles(bush);
+                    foreach (var s in GoAdjacentToAny(tiles, o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        if (Blocked(out _)) { err = o.Message; break; }
+                        unreachable++;
+                        o.Succeed();
+                        continue;
+                    }
+                    var hitTile = tiles.OrderBy(p => Util.Manhattan(p, Player.TilePoint)).First();
+                    for (int hit = 0; hit < 12 && loc.resourceClumps.Contains(bush); hit++)
+                    {
+                        if (!freeTool && Player.Stamina < 4)
+                        {
+                            bushStaminaLow = true;
+                            break;
+                        }
+                        foreach (var s in UseToolOnce(bushTool, hitTile, o))
+                            yield return s;
+                        if (!o.Ok)
+                            break;
+                    }
+                    if (!o.Ok)
+                    {
+                        err = o.Message;
+                        break;
+                    }
+                    if (!loc.resourceClumps.Contains(bush))
+                    {
+                        cleared++;
+                        bushesCleared++;
+                        clearedPoints.Add(hitTile);
+                    }
+                }
+            }
             int remainingStumps = loc.resourceClumps.Count(c => c is not GiantCrop && c.parentSheetIndex.Value == 600
                 && ClumpTiles(c).Any(p => p.X >= cx1 && p.X <= cx2 && p.Y >= cy1 && p.Y <= cy2 && (onlyTiles == null || onlyTiles.Contains(p))));
-            int plannedTotal = order.Count + (axeLevel >= 1 ? Math.Min(stumpQuota, stumpsInArea.Count) : 0);
+            int plannedTotal = order.Count + stumpsPlanned + (bushTool >= 0 ? Math.Min(bushQuota, bushesInArea.Count) : 0);
             string msg = $"清理了 {cleared}/{plannedTotal} 处，剩余体力 {(int)Player.Stamina}";
             if (stumpsCleared > 0)
                 msg += $"（含大树桩 {stumpsCleared} 处）";
+            if (bushesCleared > 0)
+                msg += $"（含绿雨大草丛 {bushesCleared} 处）";
+            if (bushStaminaLow)
+                msg += "；体力不够，绿雨大草丛没砍完（换镰刀砍不费体力）";
             if (deadCleared > 0)
                 msg += $"（其中清理枯死作物 {deadCleared} 格，留下的空耕地可直接 plant_seeds）";
             if (totalJobs > 60)
@@ -6644,26 +6720,53 @@ namespace BlindWhaleFarmer
                 var me = Player.TilePoint;
                 tries = GroupCounters(spot.Counters).OrderBy(g => Util.Manhattan(g, me)).ToList();
             }
-            string lastWhy = null;
-            foreach (var counterTry in tries)
+            string lastWhy = null, ownerNote = "";
+            for (int round = 0; round < 2; round++)
             {
-                var go = new Outcome();
-                foreach (var s in OpenAtCounter(counterTry, shopId, go))
-                    yield return s;
-                if (go.Ok)
+                foreach (var counterTry in tries)
                 {
-                    string prefix = claimedUpgradeNote != null ? claimedUpgradeNote + "；" : "";
-                    yield return ActionResult.Success(prefix + "已打开商店：\n" + observer.DescribeMenu());
-                    yield break;
+                    var go = new Outcome();
+                    foreach (var s in OpenAtCounter(counterTry, shopId, go))
+                        yield return s;
+                    if (go.Ok)
+                    {
+                        string prefix = claimedUpgradeNote != null ? claimedUpgradeNote + "；" : "";
+                        yield return ActionResult.Success(prefix + ownerNote + "已打开商店：\n" + observer.DescribeMenu());
+                        yield break;
+                    }
+                    if (claimedUpgradeNote != null)
+                    {
+                        yield return ActionResult.Success(claimedUpgradeNote);
+                        yield break;
+                    }
+                    lastWhy = go.Message;
+                    foreach (var s in CloseDialogues())
+                        yield return s;
                 }
-                if (claimedUpgradeNote != null)
+                // 店主还在来柜台的路上（碎影：酒吧 12:00 开门，格斯 12:30 才到吧台）：等他到了再按一次；
+                // 不在路上但今天晚些会来，就把几点来写进失败原因
+                if (round > 0 || Game1.CurrentEvent != null || ShopOwnerNpc(shopId) is not NPC owner)
+                    break;
+                string hereName = Loc.NameOrUniqueName, ownerName = owner.displayName ?? owner.Name;
+                bool OwnerSettled() => owner.currentLocation == Loc && !owner.isMoving() && owner.controller == null;
+                var ownerSchedule = ReadNpcSchedule(owner);
+                int now = Game1.timeOfDay;
+                if (HeadingToward(ownerSchedule, now, hereName, OwnerSettled()) is int departed)
                 {
-                    yield return ActionResult.Success(claimedUpgradeNote);
-                    yield break;
+                    var wo = new Outcome();
+                    foreach (var s in WaitForNpc(OwnerSettled, AddGameMinutes(Math.Max(now, departed), 60), $"{ownerName}走到柜台", wo))
+                        yield return s;
+                    if (!wo.Ok)
+                    {
+                        lastWhy += $"；{wo.Message}";
+                        break;
+                    }
+                    ownerNote = $"（{ownerName}按日程 {Util.TimeString(departed)} 才出发来店里，等了 {Utility.CalculateMinutesBetweenTimes(now, Game1.timeOfDay)} 分钟他到柜台）";
+                    continue;
                 }
-                lastWhy = go.Message;
-                foreach (var s in CloseDialogues())
-                    yield return s;
+                if (owner.currentLocation != Loc && NextTripTo(ownerSchedule, now, hereName) is int later)
+                    lastWhy += $"；{ownerName}按今天的日程 {Util.TimeString(later)} 才出发来这里，走到柜台还要一阵，{Util.TimeString(AddGameMinutes(later, 30))} 左右再来";
+                break;
             }
             yield return ActionResult.Fail(tries.Count > 1 ? $"{shopId} 的 {tries.Count} 处柜台都试了，没开：{lastWhy}" : lastWhy);
             }
@@ -6991,6 +7094,17 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        internal static string RecipePurchaseNote(bool cooking, string recipeName, bool learned)
+        {
+            if (!learned)
+                return "（这是配方，买下应该当场学会，但没在已学会的配方里找到：用 " + (cooking ? "cook" : "craft") + " recipe=配方名 试一下就知道学没学会）";
+            string zh = recipeName;
+            try { zh = new CraftingRecipe(recipeName, cooking).DisplayName; } catch { /* 测试里没有游戏数据 */ }
+            return cooking
+                ? $"（这是菜谱：买下就自动学会了，不会进背包。现在可以在厨房用 cook recipe={zh} 做）"
+                : $"（这是制作配方：买下就自动学会了，不会进背包。现在可以用 craft recipe={zh} 做）";
+        }
+
         public IEnumerable<object> Buy(string spec, int count, bool force = false)
         {
             if (Game1.activeClickableMenu is not ShopMenu shop)
@@ -7091,6 +7205,10 @@ namespace BlindWhaleFarmer
             yield return null;
             int moneyAfter = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
             int spent = moneyBefore - moneyAfter;
+            // 配方买下当场学会、不进背包（ShopMenu.tryToPurchaseItem → Item.LearnRecipe）；以前回执没说，AI 翻背包找不到以为没买成（碎影）
+            if (salable is Item { IsRecipe: true } recipeItem)
+                craftNote = RecipePurchaseNote(recipeItem.Category == SObject.CookingCategory, recipeItem.BaseName,
+                    (recipeItem.Category == SObject.CookingCategory ? Player.cookingRecipes : Player.craftingRecipes).ContainsKey(recipeItem.BaseName)) + craftNote;
             yield return spent > 0 || info.Price == 0
                 ? ActionResult.Success($"买了 {count} 个 {name}，花费 {spent}{unit}，剩余 {moneyAfter}{unit}{craftNote}")
                 : ActionResult.Fail($"没买成 {name}（{curName}或交换物不够，或者不能购买）");
@@ -7946,6 +8064,10 @@ namespace BlindWhaleFarmer
                     o.Fail(blocked);
                     yield break;
                 }
+                // 岛上小屋：第一次有人进门主机才摆床，农工的家具也是进门才同步，刚进屋可能还看不到床，等一会儿
+                if (house is StardewValley.Locations.IslandFarmHouse)
+                    for (int i = 0; i < 180 && !house.furniture.OfType<BedFurniture>().Any(b => b.bedType != BedFurniture.BedType.Child); i++)
+                        yield return null;
                 var bed = (house as FarmHouse)?.GetPlayerBedSpot() ?? Player.TilePoint;
                 var path = touchBed ? FindAiBedPath(house, Player.TilePoint) : Pathfinder.FindPath(house, Player.TilePoint, new[] { bed });
                 if (path != null)
@@ -7959,7 +8081,9 @@ namespace BlindWhaleFarmer
                 {
                     if (touchBed)
                     {
-                        o.Fail(path == null ? "从屋里当前位置走不到床" : o.Message);
+                        o.Fail(path != null ? o.Message
+                            : house.furniture.OfType<BedFurniture>().Any(b => b.bedType != BedFurniture.BedType.Child) ? "从屋里当前位置走不到床"
+                            : $"{house.NameOrUniqueName} 里没有成人床（儿童床不能睡），先 travel_to 回家 再 sleep");
                         yield break;
                     }
                     SnapToTile(bed);

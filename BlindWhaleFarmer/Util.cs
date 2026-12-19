@@ -188,14 +188,21 @@ namespace BlindWhaleFarmer
 
         /// <summary>去掉状态里显示的品质后缀（“土豆 银星”→“土豆”），模型常把整段名字原样抄回来。</summary>
         /// <summary>名字末尾写的品质：铱星 4、金星 2、银星 1，没写返回 -1。</summary>
+        /// 也认带括号的写法和末尾的数量：拾取/收获结果写的是“上古水果果酒（铱星）x97”，状态里是“土豆 x5 银星”，
+        /// 模型常整段抄回来（碎影反馈：带“(铱星)”出货说背包里没有，去掉才放进去）。
         public static int QualityFromSpec(string spec)
         {
-            spec = (spec ?? "").Trim();
-            return spec.EndsWith("铱星") ? 4 : spec.EndsWith("金星") || spec.EndsWith("金星+") ? 2 : spec.EndsWith("银星") || spec.EndsWith("银星+") ? 1 : -1;
+            var m = QualitySuffix.Match(TrimCountSuffix((spec ?? "").Trim()));
+            return !m.Success ? -1 : m.Groups[1].Value switch { "铱星" => 4, "金星" => 2, _ => 1 };
         }
 
+        private static readonly System.Text.RegularExpressions.Regex QualitySuffix =
+            new(@"\s*[（(【\[]?\s*(银星|金星|铱星)(品质)?\+?\s*[)）】\]]?\s*$");
+        private static readonly System.Text.RegularExpressions.Regex CountSuffix = new(@"\s*[xX×]\s*\d+\s*$");
+        private static string TrimCountSuffix(string s) => CountSuffix.Replace(s, "");
+
         public static string StripQuality(string name) =>
-            System.Text.RegularExpressions.Regex.Replace(name.Trim(), @"\s*(银星|金星|铱星)\+?$", "");
+            TrimCountSuffix(QualitySuffix.Replace(TrimCountSuffix(name.Trim()), "")).Trim();
 
         /// <summary>按序号或名称在背包里找物品，返回背包下标，找不到返回 -1。同名不同品质时优先品质和名字都对上的。</summary>
         /// <summary>
@@ -259,10 +266,10 @@ namespace BlindWhaleFarmer
                 return -1;
             spec = spec.Trim();
             var items = Game1.player.Items;
-            int quality = spec.EndsWith("铱星") ? 4 : spec.EndsWith("金星") || spec.EndsWith("金星+") ? 2 : spec.EndsWith("银星") || spec.EndsWith("银星+") ? 1 : -1;
+            int quality = QualityFromSpec(spec);
             string bare = StripQuality(spec);
             bool wantRc = TryParseRarecrowSpec(bare, out int wantRcNum);
-            if (quality >= 0 && bare != spec)
+            if (quality >= 0 && bare != spec && bare.Length > 0)
             {
                 for (int i = 0; i < items.Count; i++)
                     if (items[i] is { } q && q.Quality == quality && (filter == null || filter(q))
@@ -272,6 +279,8 @@ namespace BlindWhaleFarmer
                         return i;
                 spec = bare;
             }
+            else if (bare.Length > 0)
+                spec = bare; // 只抄了数量（“土豆 x5”）
             if (int.TryParse(spec, out int idx))
             {
                 if (idx >= 0 && idx < items.Count && items[idx] != null && (filter == null || filter(items[idx])))

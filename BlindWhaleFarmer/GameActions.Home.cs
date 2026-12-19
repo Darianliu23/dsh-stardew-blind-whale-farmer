@@ -34,14 +34,16 @@ namespace BlindWhaleFarmer
 
         private static (IslandFarmHouse house, Point bed)? ResolveIslandHome()
         {
-            if (Game1.getLocationFromName("IslandWest") is not IslandWest west || !west.farmhouseRestored.Value)
+            if (Game1.getLocationFromName("IslandWest") is not IslandWest west || !Exits.IslandHouseRestored(west))
                 return null;
             if (Game1.getLocationFromName("IslandFarmHouse") is not IslandFarmHouse house)
                 return null;
-            // 岛上小屋修好后，主机第一次进门才放床；之前（未 visited）只有主机进去才会立刻摆上 (22,3) 的床（睡点 (23,4)）。
+            // 岛上小屋修好后，第一次有人进门（visited）主机才在 (22,3) 摆床（睡点 (23,4)）。
+            // 联机农工不在小屋里时，手里的家具是旧数据（常常一张床都没有），进门后才会同步：这时先当有床，进屋再找。
             var beds = house.furniture.OfType<BedFurniture>().Where(b => b.bedType != BedFurniture.BedType.Child).ToList();
-            bool hasBed = beds.Count > 0 || (!house.visited.Value && Game1.IsMasterGame);
-            if (!ShouldPreferIslandHome(IsIslandContext(Loc), west.farmhouseRestored.Value, hasBed))
+            bool bedsAfterEntry = IslandBedsKnownOnlyInside(house);
+            bool hasBed = beds.Count > 0 || bedsAfterEntry;
+            if (!ShouldPreferIslandHome(IsIslandContext(Loc), true, hasBed))
                 return null;
             var from = Loc is MineShaft mine
                 ? Game1.getLocationFromName(mine.getMineArea() == 121 ? "SkullCave" : "Mine")
@@ -57,8 +59,14 @@ namespace BlindWhaleFarmer
             if (entry is Point start && house.Map != null && house.isTileOnMap(start.X, start.Y)
                 && FindAiBedPath(house, start) is { } path)
                 return (house, path[^1]);
-            return null;
+            return bedsAfterEntry ? (house, new Point(23, 4)) : null;
         }
+
+        /// <summary>岛上小屋的床要进门后才看得准：主机还没进过（进门才摆床），或者自己是农工、人不在屋里（家具没同步）。</summary>
+        private static bool IslandBedsKnownOnlyInside(GameLocation house) =>
+            house is IslandFarmHouse ih && Loc != house && IslandBedsAppearOnEntry(Game1.IsMasterGame, ih.visited.Value);
+
+        internal static bool IslandBedsAppearOnEntry(bool isMaster, bool visited) => !isMaster || !visited;
 
         private static (GameLocation house, Point bed, bool configured, string note) ResolveAiHome()
         {
@@ -246,6 +254,10 @@ namespace BlindWhaleFarmer
                 return FallbackOrError(explicitTarget, $"走不到 {targetLabel}（找不到进屋路线）");
 
             var adultBeds = targetHouse.furniture.OfType<BedFurniture>().Where(b => b.bedType != BedFurniture.BedType.Child).ToList();
+            bool bedsAfterEntry = IslandBedsKnownOnlyInside(targetHouse);
+            if (bedsAfterEntry && (adultBeds.Count == 0 || FindAiBedPath(targetHouse, start) == null))
+                return (targetHouse, new Point(23, 4), true, explicitTarget,
+                    explicitTarget ? $"准备去 {targetLabel} 睡觉（屋里的床进门后再找）" : $"按 CoSleepDefault 设置去 {targetLabel} 睡觉", null);
             if (adultBeds.Count == 0)
             {
                 string tip = $"{targetLabel}里没有可以睡的成人床（儿童床不能睡）。请屋主在屋里摆一张单人床或双人床（双人床可两人同睡），或者先改睡自己的家";

@@ -126,6 +126,10 @@ namespace BlindWhaleFarmer
 
         // ───────────────────────── 蟹笼 ─────────────────────────
 
+        /// <summary>蟹笼回执末尾的鱼饵说明：还有蟹笼没饵、背包里又没鱼饵时说清楚放不了的原因和去哪弄。背包一开始就没饵时以前什么都不说。纯函数便于单测。</summary>
+        internal static string CrabPotBaitNote(int empty, bool hasBait, int baited) =>
+            empty > 0 && !hasBait ? (baited > 0 ? "鱼饵用完了" : "背包里没有鱼饵") + "，鱼店有卖，或者用配方制作" : null;
+
         /// <summary>收当前地点所有蟹笼的收获，没鱼饵的补上鱼饵。</summary>
         public IEnumerable<object> CheckCrabPots(string location)
         {
@@ -198,10 +202,7 @@ namespace BlindWhaleFarmer
                 {
                     baitIdx = Player.Items.ToList().FindIndex(i => i is SObject b && b.Category == SObject.baitCategory);
                     if (baitIdx < 0)
-                    {
-                        note = "鱼饵用完了（鱼店有卖，或者用配方制作）";
                         continue;
-                    }
                     var bait = Player.Items[baitIdx];
                     Player.CurrentToolIndex = baitIdx;
                     // 与手拿鱼饵点蟹笼的逻辑一致：放入后由调用方扣掉一个
@@ -216,6 +217,8 @@ namespace BlindWhaleFarmer
             }
 
             int empty = loc.objects.Values.OfType<CrabPot>().Count(p => p.NeedsBait(Player) && p.bait.Value == null);
+            string baitNote = CrabPotBaitNote(empty, Player.Items.Any(i => i is SObject b && b.Category == SObject.baitCategory), baited);
+            note = note == null ? baitNote : baitNote == null ? note : note + "；" + baitNote;
             string msg = $"收了 {collected} 个蟹笼{(got.Count > 0 ? "：" + string.Join("、", got) : "")}，放了 {baited} 份鱼饵；这里共 {pots.Count} 个蟹笼，{empty} 个还没鱼饵";
             if (note != null)
                 msg += "（" + note + "）";
@@ -1250,6 +1253,109 @@ namespace BlindWhaleFarmer
             o.Succeed();
         }
 
+        /// <summary>矿洞里装煤的矿车/煤袋：Buildings 层 mine 图块 194，点了变成 195（MineShaft.checkAction）。</summary>
+        internal const int CoalCartTile = 194;
+
+        /// <summary>合成的楼梯（采矿 2 级配方，99 块石头）：在矿洞里放下去，游戏会在附近开出一个往下的梯子。</summary>
+        internal const string StaircaseItemId = "(BC)71";
+
+        private static int StaircasesInBag() => Player.Items.Where(i => i?.QualifiedItemId == StaircaseItemId).Sum(i => i.Stack);
+
+        /// <summary>
+        /// 这一层要不要放楼梯直接下。stairsParam：玩家/AI 传的 stairs（null=自动，0=不用，N=这次最多 N 个，见到没楼梯就用）。
+        /// 自动时：骷髅洞穴里没现成楼梯就用（带楼梯进骷髅洞穴就是为了下得深）；普通矿洞只在 goal=descent、怪物占领层（要清完怪才出楼梯）、
+        /// 在这层耗了一个小时以上、或者已经没有能敲的石头时才用，平时留着。
+        /// </summary>
+        /// <summary>explore_mine 不传 bombs 时这次最多用几颗炸弹炸石头：普通矿洞 5 颗，骷髅洞穴 20 颗。</summary>
+        internal static int DefaultMineBombBudget(bool skullCavern) => skullCavern ? 20 : 5;
+
+        internal static bool ShouldUseStaircase(int? stairsParam, int used, int have, bool skull, bool descentGoal,
+            bool infested, int minutesOnLevel, bool outOfStones)
+        {
+            if (have <= 0 || stairsParam == 0)
+                return false;
+            if (stairsParam is int cap)
+                return used < cap;
+            return skull || descentGoal || infested || minutesOnLevel >= 60 || outOfStones;
+        }
+
+        /// <summary>
+        /// 在身边放一个楼梯道具，等梯子出现，走过去下楼。o.Ok=已经到了下一层；失败时 o.Message 说原因，人还在这一层。
+        /// 走游戏自己的放置逻辑（Utility.tryToPlaceItem → Object.placementAction 里 (BC)71 那段：recursiveTryToCreateLadderDown，成功才扣一个）。
+        /// </summary>
+        private IEnumerable<object> UseStaircaseItem(MineShaft mine, Outcome o)
+        {
+            int idx = Player.Items.ToList().FindIndex(i => i?.QualifiedItemId == StaircaseItemId);
+            if (idx < 0)
+            {
+                o.Fail("背包里没有楼梯");
+                yield break;
+            }
+            if (!mine.shouldCreateLadderOnThisLevel())
+            {
+                o.Fail("这一层放不了楼梯（游戏不让在这层开往下的梯子）");
+                yield break;
+            }
+            var me = Player.TilePoint;
+            var spots = Pathfinder.Dirs.Select(d => new Point(me.X + d.X, me.Y + d.Y))
+                .Where(p => mine.isTileOnMap(p.X, p.Y) && Pathfinder.IsPassable(mine, p.X, p.Y) && !mine.objects.ContainsKey(new Vector2(p.X, p.Y)))
+                .ToList();
+            spots.Add(me); // 身边全被占了也试试脚下那格：游戏会从这里往外找能开梯子的地方
+            var ladderBefore = NearestMineTile(mine, 173);
+            int before = StaircasesInBag();
+            bool placed = false;
+            foreach (var spot in spots)
+            {
+                if (Player.Items[idx]?.QualifiedItemId != StaircaseItemId)
+                    break;
+                Player.CurrentToolIndex = idx;
+                Face(spot);
+                Utility.tryToPlaceItem(mine, (SObject)Player.Items[idx], spot.X * 64 + 32, spot.Y * 64 + 32);
+                if (StaircasesInBag() < before)
+                {
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed)
+            {
+                o.Fail("楼梯没放下去（身边没有能开梯子的空地，换个空旷点的地方再试）");
+                yield break;
+            }
+            // 梯子是网络事件开出来的，下一两帧才出现
+            Point? ladder = null;
+            for (int t = 0; t < 120 && Loc == mine; t++)
+            {
+                ladder = NearestMineTile(mine, 173);
+                if (ladder.HasValue && ladder != ladderBefore)
+                    break;
+                yield return null;
+            }
+            if (Loc != mine)
+            {
+                o.Succeed();
+                yield break;
+            }
+            if (!ladder.HasValue)
+            {
+                o.Fail("楼梯放下去了，但没看到梯子出现");
+                yield break;
+            }
+            foreach (var s in GoAdjacent(ladder.Value, o))
+                yield return s;
+            if (!o.Ok)
+                yield break;
+            mine.checkAction(new xLocation(ladder.Value.X, ladder.Value.Y), Game1.viewport, Player);
+            for (int t = 0; t < 300 && Loc == mine; t++)
+                yield return null;
+            foreach (var s in WaitTicks(30))
+                yield return s;
+            if (Loc == mine)
+                o.Fail($"楼梯放好了（梯子在 ({ladder.Value.X},{ladder.Value.Y})），但没下去");
+            else
+                o.Succeed();
+        }
+
         /// <summary>判断是否是可以自动关掉的矿洞/火山纯提示/奖励对话框（非剧情、非NPC对话、非选择题）。</summary>
         internal static bool ShouldAutoDismissMineNotice(bool hasEvent, bool hasSpeaker, bool isDialogueBox, bool isQuestion)
             => !hasEvent && !hasSpeaker && isDialogueBox && !isQuestion;
@@ -1287,7 +1393,7 @@ namespace BlindWhaleFarmer
             }
         }
 
-        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null, string nodes = null)
+        public IEnumerable<object> ExploreMine(int levels, int? startLevel, string whichMine = null, int? maxBombs = null, string goal = null, string nodes = null, int? stairs = null)
         {
             if (ParseMineGoal(goal) is not MineGoal miningGoal)
             {
@@ -1487,8 +1593,16 @@ namespace BlindWhaleFarmer
             var grabbed = new List<string>();
             int containers = 0;
             var skippedExtras = new HashSet<Point>();
-            // 炸石头：这次最多用几颗（不传 = 最多 5 颗，0 = 不用），放过没成的格子不再试
-            int bombBudget = Math.Clamp(maxBombs ?? 5, 0, 50), blastBombs = 0, blastStones = 0, blastOres = 0;
+            // 炸石头：这次最多用几颗（不传 = 普通矿洞最多 5 颗、骷髅洞穴最多 20 颗，0 = 不用），放过没成的格子不再试。
+            // 骷髅洞穴石头硬、楼层大，带炸弹去就是为了炸开找楼梯，5 颗两三层就用完了
+            int bombBudget = Math.Clamp(maxBombs ?? DefaultMineBombBudget(startLvl > 120), 0, 50), blastBombs = 0, blastStones = 0, blastOres = 0;
+            // 楼梯道具：这次用了几个、哪些层放失败了（不再试）
+            int stairsUsed = 0;
+            var stairsFailed = new HashSet<int>();
+            string stairsNote = null;
+            // 装煤的矿车：点了几辆、哪些点过/走不到
+            int coalCarts = 0;
+            var skippedCarts = new HashSet<(int level, Point pt)>();
             var skippedBlasts = new HashSet<Point>();
             var blastNotes = new List<string>();
             var huntedUnreachable = new HashSet<int>();
@@ -1656,6 +1770,50 @@ namespace BlindWhaleFarmer
                 bool surrounded = !Pathfinder.Dirs.Any(d => Pathfinder.IsPassable(mine, me.X + d.X, me.Y + d.Y));
                 bool opening = blockedShaft || surrounded || (ladder.HasValue && ladderRoute == null);
                 bool Available(Point pt) => !skippedStones.Contains((mine.mineLevel, pt));
+
+                // 没有能走到的楼梯：背包里有楼梯道具、这一层该用（见 ShouldUseStaircase）就放一个直接下。
+                // 怪物占领层要清完怪才出楼梯，放楼梯不受这个限制
+                if ((ladder == null || ladderRoute == null) && !stairsFailed.Contains(mine.mineLevel) && NearestThreat(3) == null
+                    && ShouldUseStaircase(stairs, stairsUsed, StaircasesInBag(), mine.mineLevel > 120, miningGoal == MineGoal.Descent,
+                        mine.mustKillAllMonstersToAdvance(), nowMin - levelSince, outOfStones: false))
+                {
+                    int levelBefore = mine.mineLevel;
+                    foreach (var s in UseStaircaseItem(mine, o))
+                        yield return s;
+                    if (o.Ok && Loc is MineShaft below && below.mineLevel > levelBefore)
+                    {
+                        stairsUsed++;
+                        descended += below.mineLevel - levelBefore;
+                        continue;
+                    }
+                    stairsFailed.Add(levelBefore);
+                    stairsNote = o.Message;
+                    o.Succeed();
+                    if (Loc != mine)
+                        continue;
+                }
+
+                // 装煤的矿车/煤袋（12、18、28……层，图块 194）：点一下掉 6 块煤，点过就变成空车（195）。赶楼层时只点近处的
+                if (!opening && NearestThreat(3) == null && !Player.isInventoryFull()
+                    && NearestMineTile(mine, CoalCartTile) is Point cart && !skippedCarts.Contains((mine.mineLevel, cart))
+                    && (miningGoal != MineGoal.Descent || Util.Manhattan(cart, me) <= 30))
+                {
+                    foreach (var s in GoAdjacent(cart, o))
+                        yield return s;
+                    if (o.Ok && Loc == mine)
+                    {
+                        Face(cart);
+                        mine.checkAction(new xLocation(cart.X, cart.Y), Game1.viewport, Player);
+                        var drops = new List<string>();
+                        foreach (var s in CollectDebris(new Rectangle(cart.X - 3, cart.Y - 3, 7, 7), drops, 60))
+                            yield return s;
+                        if (mine.getTileIndexAt(cart.X, cart.Y, "Buildings", "mine") != CoalCartTile)
+                            coalCarts++;
+                    }
+                    skippedCarts.Add((mine.mineLevel, cart)); // 点过或走不到：这一层不再试
+                    o.Succeed();
+                    continue;
+                }
 
                 // 通路没被堵住才顺手捡地上的东西、劈木箱；赶楼层时直接找楼梯。
                 if (!opening && miningGoal != MineGoal.Descent && NearestThreat(3) == null
@@ -1867,6 +2025,25 @@ namespace BlindWhaleFarmer
                     if (NearestMineTile(mine, 173).HasValue)
                         continue;
                 }
+                // 石头敲完、怪也打完了还没楼梯：有楼梯道具就用一个（普通矿洞平时留着的，这时也用）
+                if (Loc == mine && !stairsFailed.Contains(mine.mineLevel)
+                    && ShouldUseStaircase(stairs, stairsUsed, StaircasesInBag(), mine.mineLevel > 120, miningGoal == MineGoal.Descent,
+                        mine.mustKillAllMonstersToAdvance(), nowMin - levelSince, outOfStones: true))
+                {
+                    int levelBefore = mine.mineLevel;
+                    foreach (var s in UseStaircaseItem(mine, o))
+                        yield return s;
+                    if (o.Ok && Loc is MineShaft below && below.mineLevel > levelBefore)
+                    {
+                        stairsUsed++;
+                        descended += below.mineLevel - levelBefore;
+                        continue;
+                    }
+                    stairsFailed.Add(levelBefore);
+                    stairsNote = o.Message;
+                    o.Succeed();
+                    continue;
+                }
                 stop = NearestMineTile(mine, 174).HasValue
                     ? "这一层只有竖井，没有楼梯，也没有能走到的石头了。现在生命 " + Player.health + "，不到 " + ShaftSafeHealth + "，没敢跳（每降一层掉 3 点血，一次最多掉 45 点）：先 eat 回血再 explore_mine，或者 travel_to 出去"
                     : "这一层找不到楼梯，也没有能走到的石头了（可以试试 use_tool 敲别处，或者 travel_to 出去）";
@@ -1895,6 +2072,14 @@ namespace BlindWhaleFarmer
                 msg += $"；用了 {blastBombs} 颗炸弹炸石头，炸掉 {blastStones} 块（其中矿石/宝石节点 {blastOres} 个），掉的东西都捡了";
             if (blastNotes.Count > 0)
                 msg += "；" + string.Join("；", blastNotes.Distinct());
+            if (coalCarts > 0)
+                msg += $"；点了 {coalCarts} 辆装煤的矿车（每辆 6 块煤，已捡）";
+            if (stairsUsed > 0)
+                msg += $"；放了 {stairsUsed} 个楼梯直接下楼，背包里还剩 {StaircasesInBag()} 个";
+            if (stairsNote != null)
+                msg += "；" + stairsNote;
+            if (stairs == null && stairsUsed == 0 && StaircasesInBag() > 0 && startLvl <= 120 && now > 0 && now <= 120 && descended < levels)
+                msg += $"；背包里有 {StaircasesInBag()} 个楼梯，普通矿洞平时留着（卡住、怪物占领层、goal=descent 时才用），想一路放楼梯下就传 stairs=个数";
             if (boulders > 0)
                 msg += $"；敲碎了 {boulders} 块挡路的矿石巨石";
             if (grabbed.Count > 0)

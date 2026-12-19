@@ -490,6 +490,15 @@ partial class Program
         Check(Plan(0, (3, 0, 5)).Sum(t => t.take) == 1 && Plan(-3, (3, 0, 5)).Sum(t => t.take) == 1, "count 写 0 或负数：至少卖 1 个，和以前一样");
         var uq = tUtil.GetMethod("QualityFromSpec", Any);
         Check((int)uq.Invoke(null, new object[] { "沙丁鱼 金星" }) == 2 && (int)uq.Invoke(null, new object[] { "沙丁鱼" }) == -1 && (int)uq.Invoke(null, new object[] { "比目鱼铱星" }) == 4, "写了品质：金星 2、铱星 4，没写 -1");
+        // 碎影：收酒结果写“上古水果果酒（铱星）x97”，AI 带“ (铱星)”去出货被说背包里没有
+        var us = tUtil.GetMethod("StripQuality", Any);
+        int Q(string s) => (int)uq.Invoke(null, new object[] { s });
+        string S(string s) => (string)us.Invoke(null, new object[] { s });
+        Check(Q("上古水果果酒 (铱星)") == 4 && Q("上古水果果酒（铱星）x97") == 4 && Q("土豆 x5 银星") == 1 && Q("防风草【金星】") == 2 && Q("土豆 x5") == -1,
+            "品质也认括号写法和末尾数量");
+        Check(S("上古水果果酒 (铱星)") == "上古水果果酒" && S("上古水果果酒（铱星）x97") == "上古水果果酒" && S("土豆 x5 银星") == "土豆"
+            && S("土豆 x5") == "土豆" && S("沙丁鱼 金星") == "沙丁鱼" && S("5") == "5" && S("铜锭") == "铜锭",
+            "去品质后缀时括号和数量一起去掉，序号和普通名字不动");
         var sellProps = schema.First(t => t["function"]["name"].GetValue<string>() == "sell")["function"]["parameters"]["properties"];
         Check(sellProps["all"]?["type"]?.GetValue<string>() == "boolean" && sellProps["count"] != null, "sell 有 count 和 all(boolean) 两个参数");
         string rSellAll = Run0("sell", "{\"item\":\"沙丁鱼\",\"all\":true}");
@@ -583,6 +592,31 @@ partial class Program
         bool PreferIsland(bool inIsland, bool restored, bool hasBed) => (bool)preferIsland.Invoke(null, new object[] { inIsland, restored, hasBed });
         Check(PreferIsland(true, true, true), "在姜岛、小屋修好且有床：睡岛上小屋");
         Check(!PreferIsland(false, true, true) && !PreferIsland(true, false, true) && !PreferIsland(true, true, false), "不在姜岛、小屋没修好或没床：回原本的家");
+        // 殘瀷の天使（联机农工）：岛上小屋明明有床，AI 说没床、跑回自己家睡——农工不在那张地图时家具和解锁字段都是旧数据
+        // 碎影：买配方回执没说已经学会、不进背包，AI 以为没买成
+        var recipeNote = tActions.GetMethod("RecipePurchaseNote", Any);
+        string RN(bool cooking, bool learned) => (string)recipeNote.Invoke(null, new object[] { cooking, "Test Recipe", learned });
+        Check(RN(true, true).Contains("自动学会") && RN(true, true).Contains("cook recipe=") && RN(false, true).Contains("craft recipe=")
+            && RN(false, true).Contains("不会进背包") && RN(false, false).Contains("没在已学会的配方里找到"),
+            "买配方回执写明已自动学会、不进背包，菜谱提示 cook、制作配方提示 craft");
+        // 碎影：“神秘的齐”没有攻略（隧道保险箱→铁路箱子→镇长冰箱→沙龙骨架→农舍旁木头堆）
+        var qiHow = tActions.GetMethod("QiTreasureHowTo", Any);
+        Check(qiHow.Invoke(null, new object[] { "1" }) == null && qiHow.Invoke(null, new object[] { "134" }) == null,
+            "神秘的齐：只认任务 2-5");
+        string qiSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.QuestHints.cs"));
+        Check(qiSrc.Contains("\"RailroadBox\"") && qiSrc.Contains("\"MayorFridge\"") && qiSrc.Contains("\"SandDragon\"")
+            && qiSrc.Contains("GetMainFarmHouse()") && qiSrc.Contains("\"LumberPile\""),
+            "神秘的齐每步按游戏里的动作格找坐标，木头堆从农舍建筑的动作格找");
+        var bedsOnEntry = tActions.GetMethod("IslandBedsAppearOnEntry", Any);
+        bool OnEntry(bool master, bool visited) => (bool)bedsOnEntry.Invoke(null, new object[] { master, visited });
+        Check(OnEntry(false, true) && OnEntry(false, false) && OnEntry(true, false) && !OnEntry(true, true),
+            "姜岛小屋：农工或主机没进过时，床要进门再找；主机进过就按屋里的床算");
+        string homeSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Home.cs"));
+        string exitsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Exits.cs"));
+        Check(homeSrc.Contains("!Exits.IslandHouseRestored(west)") && exitsSrc.Contains("!IslandWestTurtleMoved(isouth)")
+            && exitsSrc.Contains("hasOrWillReceiveMail(\"Island_Turtle\")") && exitsSrc.Contains("hasOrWillReceiveMail(\"Island_UpgradeHouse\")")
+            && exitsSrc.Contains("west.ApplyFarmHouseRestore()"),
+            "姜岛乌龟、小屋修没修好同时看全员解锁信，农工手里的旧地图补上小屋的门");
 
         // 铁匠铺取升级工具：只站在柜台南侧 Y > counter.Y，且 upgrade_tool 不传 tool 通过参数校验
         string rUpgradeNoTool = Run0("upgrade_tool", "{}");
@@ -1146,6 +1180,16 @@ partial class Program
             var bridgeRect = new Rectangle(10 * 64, 5 * 64, 4 * 64, 2 * 64);
             Check((bool)mBridge.Invoke(null, new object[] { new Rectangle(11 * 64 + 8, 5 * 64, 48, 32), new[] { bridgeRect } }), "吊桥范围内判定为可通行");
             Check(!(bool)mBridge.Invoke(null, new object[] { new Rectangle(11 * 64 + 8, 8 * 64, 48, 32), new[] { bridgeRect } }), "吊桥范围外不误判可通行");
+
+            // 2026-12-18：杂草、绿雨大草丛挡路要说能清（以前杂草落到“其它/只能绕”，绿雨草丛落到“作物别踩”）
+            var mClearable = tMap.GetMethod("IsClearable", Any);
+            var mAdvice = tMap.GetMethod("BlockerAdvice", Any);
+            Check((bool)mClearable.Invoke(null, new object[] { "杂草" }), "杂草算能清的挡路东西");
+            Check(!(bool)mClearable.Invoke(null, new object[] { "作物" }), "作物仍然不算能清");
+            string weedAdvice = (string)mAdvice.Invoke(null, new object[] { "杂草" });
+            Check(weedAdvice.Contains("清掉") && !weedAdvice.Contains("只能绕"), "杂草的建议是清掉，不是绕");
+            string mapSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "MapInfo.cs"));
+            Check(mapSrc.Contains("obj.IsWeeds()") && mapSrc.Contains("is 44 or 46 ? \"杂草\""), "BlockerKind 把杂草和绿雨大草丛归到杂草");
         }
     }
 

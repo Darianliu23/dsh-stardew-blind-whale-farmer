@@ -116,8 +116,8 @@ namespace BlindWhaleFarmer
                 j => () => a.PrepareField(OptStr(j,"mode") ?? "preview",OptInt(j,"plan_id"),
                     j["near"] == null ? null : NearPoint(j["near"]),OptInt(j,"x1"),OptInt(j,"y1"),OptInt(j,"x2"),OptInt(j,"y2"),
                     OptInt(j,"count"),OptStr(j,"seed"),OptStr(j,"sprinkler") ?? "none",OptBool(j,"scarecrow") ?? false,OptStr(j,"path") ?? "auto",OptStr(j,"fertilizer")),
-                P("mode","string","preview 只看图，execute 施工，resume 按编号续跑",false,new[] { "preview","execute","resume" },"preview"),
-                P("plan_id","integer","resume 用的编号",false), P("near","string","中心 x,y 或 me，和矩形二选一",false),
+                P("mode","string","preview 只看图，execute 施工，resume 按编号续跑，cancel 按编号取消待办",false,new[] { "preview","execute","resume","cancel" },"preview"),
+                P("plan_id","integer","resume、cancel 用的编号",false), P("near","string","中心 x,y 或 me，和矩形二选一",false),
                 P("x1","integer","矩形一角 x",false), P("y1","integer","矩形一角 y",false),
                 P("x2","integer","另一角 x",false), P("y2","integer","另一角 y",false),
                 P("count","integer","目标种植格 1～80；只给数量则挨已有田选区，农场工人按小屋边界",false),
@@ -236,7 +236,7 @@ namespace BlindWhaleFarmer
                 P("target", "string", "可选：给动物喂金色动物饼干时指定动物名字（不传则自动选一只没吃过的动物）", false));
 
             Add("open_shop", "在商店所在地点打开商店界面（店主要在场、在营业时间）。不传 shop_id 就自动判断：SeedShop→杂货店，Blacksmith→铁匠，ScienceHouse→木匠，FishShop→鱼店，Saloon→酒吧，"
-                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。", 20,
+                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。店主按日程正在来柜台的路上（比如格斯开门后半小时才到吧台）会原地等他到了再开，最多等约一小时游戏时间。", 120,
                 j => () => a.OpenShop(OptStr(j, "shop_id")),
                 P("shop_id", "string", "商店ID，可省略", false));
 
@@ -296,9 +296,10 @@ namespace BlindWhaleFarmer
                 P("x", "integer", "站立的 x（可省略，自动找）", false), P("y", "integer", "站立的 y", false),
                 P("direction", "string", "朝向 up/down/left/right（可省略）", false));
 
-            Add("care_animals", "照顾所有动物：自动走进每个鸡舍/畜棚，捡蛋和羊毛等地上的产物、清空自动采集器、给食槽放干草（用筒仓里的干草）、摸每只动物、用挤奶桶/剪刀收奶和毛，最后处理农场上在外面的动物。每天做一次（早上最好）。door=open 会打开动物门让它们出去吃草（晴天、非冬季），door=close 关门（下雨/晚上）。干草不够时，有筒仓且农场有草就先 cut_hay，不够再去 Marnie 那里买。", 600,
-                j => () => a.CareAnimals(OptStr(j, "door")),
-                P("door", "string", "open/close，可省略（不动门）", false));
+            Add("care_animals", "照顾所有动物：自动走进每个鸡舍/畜棚，捡蛋和羊毛等地上的产物、清空自动采集器、给食槽放干草（用筒仓里的干草）、摸每只动物、用挤奶桶/剪刀收奶和毛，最后处理农场上在外面的动物。每天做一次（早上最好）。door=open 会打开动物门让它们出去吃草（晴天、非冬季），door=close 关门（下雨/晚上）。pet=auto 只摸今天在外面吃不上草的（冬天、下雨、门关着、农场没草时才摸；在外面吃草本身就涨好感），pet=false 都不摸、其他照做。玩家说不用天天摸时用 auto。干草不够时，有筒仓且农场有草就先 cut_hay，不够再去 Marnie 那里买。", 600,
+                j => () => a.CareAnimals(OptStr(j, "door"), OptStr(j, "pet")),
+                P("door", "string", "open/close，可省略（不动门）", false),
+                P("pet", "string", "true（默认，全摸）/auto（只摸今天在外面吃不上草的）/false（不摸）", false));
 
             Add("cut_hay", "到主农场逐格用镰刀割草并按筒仓实际净增报干草。默认补到筒仓满，每批最多挥刀 60 格，先割近处。可用 x1,y1,x2,y2 圈一块，不给就找主农场的草。留动物门三格内的牧草、约四分之一的草和单独一格的草。没筒仓就不割。", 400,
                 j => () => a.CutHay(OptInt(j, "target"), OptInt(j, "max_tiles"), OptInt(j, "x1"), OptInt(j, "y1"), OptInt(j, "x2"), OptInt(j, "y2")),
@@ -349,12 +350,13 @@ namespace BlindWhaleFarmer
                 P("radius", "integer", "多远以内的怪（格），默认 12", false),
                 P("min_health_percent", "integer", "生命低于百分之多少就吃东西，默认 40", false));
 
-            Add("explore_mine", "自动下矿洞：打附近的怪、用镐敲石头找楼梯、下楼，下够 levels 层或体力/生命/时间不够时停下。在矿洞外会先去矿洞入口；start_level 可用电梯直达（5 的倍数且到过）。出发前带上武器、镐子和回血食物。where=skull 去沙漠的骷髅洞穴（要有骷髅钥匙，会自己坐巴士过去；没有电梯，每次从第 1 层开始；遇到竖井、血量充足就跳，一次连降几层）。背包里有炸弹时，碰到一片值得炸的石头（罩住 2 个以上矿石/宝石，或 8 块以上石头；体力不到三成时 3 块就炸）会自己炸，炸完把掉的东西捡回来；骷髅洞穴里留 2 颗对付木乃伊。goal 调整挖矿/打怪偏好，有打怪任务时也会主动清本层目标怪。", 900,
-                j => () => a.ExploreMine(OptInt(j, "levels") ?? 3, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal"), OptStr(j, "nodes")),
+            Add("explore_mine", "自动下矿洞：打附近的怪、用镐敲石头找楼梯、下楼，下够 levels 层或体力/生命/时间不够时停下。在矿洞外会先去矿洞入口；start_level 可用电梯直达（5 的倍数且到过）。出发前带上武器、镐子和回血食物。where=skull 去沙漠的骷髅洞穴（要有骷髅钥匙，会自己坐巴士过去；没有电梯，每次从第 1 层开始；遇到竖井、血量充足就跳，一次连降几层）。背包里有炸弹时，碰到一片值得炸的石头（罩住 2 个以上矿石/宝石，或 8 块以上石头；体力不到三成时 3 块就炸）会自己炸，炸完把掉的东西捡回来；骷髅洞穴里留 2 颗对付木乃伊。背包里有楼梯（合成的楼梯道具）时：骷髅洞穴里没现成楼梯就放一个直接下；普通矿洞平时留着，卡住、怪物占领层、goal=descent 时才用。goal 调整挖矿/打怪偏好，有打怪任务时也会主动清本层目标怪。", 900,
+                j => () => a.ExploreMine(OptInt(j, "levels") ?? 3, OptInt(j, "start_level"), OptStr(j, "where"), OptInt(j, "bombs"), OptStr(j, "goal"), OptStr(j, "nodes"), OptInt(j, "stairs")),
                 P("levels", "integer", "这次往下走几层（1~20），默认 3", false),
                 P("start_level", "integer", "从哪层开始（电梯层，5 的倍数且到过；不传就坐电梯到你到过的最深电梯层，没解锁电梯则从第 1 层；想从头挖传 1；骷髅洞穴没有电梯，总是从第 1 层开始）", false),
                 P("where", "string", "mine=普通矿洞（默认），skull=骷髅洞穴（也认 skullcavern、skull cavern、desert、沙漠、骷髅洞），volcano=姜岛火山（往上走 0~9 层到火山口：自己敲石头、用水壶浇冷挡路的岩浆、踩机关开关开门；levels 最多 10；第 0 层入口和第 5 层能给水壶灌水）。人已经在沙漠/骷髅洞穴入口时默认 skull，在火山里或岛北时默认 volcano", false),
-                P("bombs", "integer", "这次最多用几颗炸弹炸石头（默认 5，0=不用炸弹；炸木乃伊不算在内）", false),
+                P("bombs", "integer", "这次最多用几颗炸弹炸石头（默认普通矿洞 5、骷髅洞穴 20，0=不用炸弹；炸木乃伊不算在内）", false),
+                P("stairs", "integer", "这次最多放几个楼梯道具直接下楼（不传=自动：骷髅洞穴没现成楼梯就用，普通矿洞卡住时才用；0=不用；传个数=每层没楼梯就用，直到用够）", false),
                 P("goal", "string", "balanced=均衡（默认）；descent=优先下楼；ore=优先清金属矿；coal=优先清煤矿；gems=优先清宝石晶球；monsters=主动打怪", false),
                 P("nodes", "string", "按矿种筛选（如 铁,金 / 煤 / 宝石 / 晶球），可省略", false));
 
@@ -739,8 +741,8 @@ namespace BlindWhaleFarmer
             bool interruptOnDamage = !CombatTools.Contains(name) && !InterfaceTools.Contains(name);
             // 本来就在剧情里用的（对话、跳过、关界面）、本来就要进剧情的（节日、睡觉时的夜间事件和婚礼）以外，途中冒出剧情就停下
             bool stopOnScene = !InterfaceTools.Contains(name) && name is not ("festival" or "sleep");
-            // 开田预览只读现场，跳过自动换装、领奖等动作后处理。
-            bool fieldPreview = name == "prepare_field" && (OptStr(args, "mode") ?? "preview") == "preview";
+            // 开田预览只读现场、取消只改待办，都跳过自动换装、领奖等动作后处理。
+            bool fieldPreview = name == "prepare_field" && (OptStr(args, "mode") ?? "preview") is "preview" or "cancel";
             bool trackInventory = !ReadOnlyTools.Contains(name) && !fieldPreview;
             string equipped = null, claimed = null;
             Action afterAction = null;

@@ -190,5 +190,24 @@ partial class Program
         var useItemSchema = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "use_item");
         string useItemDesc = useItemSchema?["function"]?["description"]?.GetValue<string>() ?? "";
         Check(useItemDesc.Contains("回程魔杖"), "use_item 工具说明包含回程魔杖");
+
+        // ── 7. list_machines 加工中也写产物；蟹笼没饵时说清原因 ──
+        var stateType = tActions.GetNestedType("MachineState", BindingFlags.NonPublic);
+        var stateText = tActions.GetMethod("MachineStateText", Any);
+        string State(string state, string held, int minutes, bool overnight) =>
+            (string)stateText.Invoke(null, new object[] { Enum.Parse(stateType, state), held, minutes, overnight });
+        Check(State("Working", "枫糖浆", 6340, false) == "加工中：枫糖浆，约剩 6340 分钟（游戏时间）",
+            $"list_machines 加工中的树液采集器写出产物：{State("Working", "枫糖浆", 6340, false)}");
+        Check(State("Working", "紫蘑菇", 0, true) == "加工中：紫蘑菇，等待过夜结算" && State("Working", null, 0, false) == "加工中，等待完成",
+            "list_machines 过夜结算的机器带产物；没有产物时照旧只写加工中");
+        Check(State("Ready", "松焦油", 0, false) == "待收：松焦油" && State("Idle", null, 0, false) == "空闲",
+            "list_machines 待收和空闲的写法不变");
+
+        var baitNote = tActions.GetMethod("CrabPotBaitNote", Any);
+        string Bait(int empty, bool hasBait, int baited) => (string)baitNote.Invoke(null, new object[] { empty, hasBait, baited });
+        Check(Bait(2, false, 0) == "背包里没有鱼饵，鱼店有卖，或者用配方制作",
+            $"背包一开始就没鱼饵：蟹笼回执说清楚放不了的原因：{Bait(2, false, 0)}");
+        Check(Bait(1, false, 1) == "鱼饵用完了，鱼店有卖，或者用配方制作", "放到一半鱼饵用完了照旧说用完了");
+        Check(Bait(2, true, 0) == null && Bait(0, false, 0) == null, "背包里还有饵、或者蟹笼都有饵（含水手职业不用饵）时不加说明");
     }
 }

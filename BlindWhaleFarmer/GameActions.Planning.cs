@@ -480,7 +480,7 @@ namespace BlindWhaleFarmer
             {
                 case "mine":
                     return i is Pickaxe || IsEscapeItem(i) || (i is MeleeWeapon w && !w.isScythe()) || i is Slingshot
-                        || i is SObject o && (o.Name.Contains("Bomb") || o.QualifiedItemId is "(O)71"
+                        || i is SObject o && (o.Name.Contains("Bomb") || o.QualifiedItemId == StaircaseItemId // 楼梯道具是 (BC)71，以前写成 (O)71（紫色短裤），整理时把楼梯存进了箱子
                                               || o.Name.Contains("Elixir", StringComparison.OrdinalIgnoreCase)
                                               || o.Name.Contains("Potion", StringComparison.OrdinalIgnoreCase)
                                               || includeHealingFood && o.Edibility > 0 && o.healthRecoveredOnConsumption() > 0

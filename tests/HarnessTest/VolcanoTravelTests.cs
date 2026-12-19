@@ -139,7 +139,8 @@ partial class Program
         Check(Plan("Town", target: "SeedShop") == "None", "小镇去皮埃尔店属于短途，不触发长途整理");
         Check(Plan("IslandNorth", fromIsland: true, target: "IslandSouth", targetIsland: true) == "None", "姜岛内部短途不触发长途整理");
         Check(Plan("Farm", target: "Mine") == "AutoTidyMine", "农场去矿洞出发前触发下矿整理");
-        Check(Plan("Town", target: "Desert") == "AutoTidySkull", "小镇去沙漠出发前触发骷髅洞整理");
+        Check(Plan("Town", target: "Desert") == "None" && Plan("Farm", target: "DesertFestival") == "None", "去沙漠换东西、逛沙漠节不按骷髅洞穴整理（碎影）");
+        Check(Plan("Desert", fromDesert: true, target: "Farm") == "ReturnHomeRemind", "从沙漠回农场仍只提醒");
         Check(Plan("Farm", target: "SkullCave") == "AutoTidySkull", "农场去骷髅洞穴出发前触发骷髅洞整理");
         Check(Plan("Farm", target: "IslandSouth", targetIsland: true) == "AutoTidyVolcano", "主大陆去姜岛出发前触发火山/姜岛整理");
         Check(Plan("Farm", target: "VolcanoDungeon0", targetIsland: true, targetVolcano: true) == "AutoTidyVolcano", "主大陆去火山出发前触发整理");

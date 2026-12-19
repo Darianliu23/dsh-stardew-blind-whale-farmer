@@ -27,6 +27,79 @@ partial class Program
             && Goal("gems")?.ToString() == "Gems" && Goal("unknown") == null,
             "采矿目标：默认均衡，忽略大小写和首尾空格，拒绝未知目标");
 
+        // 楼梯道具（骷髅洞穴反馈：给了一堆楼梯和炸弹还是慢慢挖）
+        Check(parameters["properties"]["stairs"]?["type"]?.GetValue<string>() == "integer"
+            && !((JsonArray)parameters["required"]).Any(x => x.GetValue<string>() == "stairs"),
+            "explore_mine 有可选的整数参数 stairs");
+        var useStairs = actions.GetMethod("ShouldUseStaircase", flags);
+        bool Stairs(int? param, int used, int have, bool skull, bool descent = false, bool infested = false, int minutes = 0, bool outOfStones = false)
+            => (bool)useStairs.Invoke(null, new object[] { param, used, have, skull, descent, infested, minutes, outOfStones });
+        Check(Stairs(null, 0, 3, skull: true) && !Stairs(null, 0, 0, skull: true) && !Stairs(0, 0, 3, skull: true),
+            "楼梯：骷髅洞穴里有楼梯就用，没有楼梯或 stairs=0 不用");
+        Check(!Stairs(null, 0, 3, skull: false) && Stairs(null, 0, 3, false, descent: true) && Stairs(null, 0, 3, false, infested: true)
+            && Stairs(null, 0, 3, false, minutes: 60) && !Stairs(null, 0, 3, false, minutes: 59) && Stairs(null, 0, 3, false, outOfStones: true),
+            "楼梯：普通矿洞平时留着，descent、怪物占领层、待满一小时、没石头可敲时才用");
+        Check(Stairs(2, 1, 3, skull: false) && !Stairs(2, 2, 3, skull: true),
+            "楼梯：传了个数就每层用，用够为止");
+        var bombBudget = actions.GetMethod("DefaultMineBombBudget", flags);
+        Check((int)bombBudget.Invoke(null, new object[] { false }) == 5 && (int)bombBudget.Invoke(null, new object[] { true }) == 20,
+            "不传 bombs：普通矿洞最多 5 颗，骷髅洞穴最多 20 颗");
+        var planningSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Planning.cs"));
+        Check(!planningSrc.Contains("\"(O)71\"") && planningSrc.Contains("QualifiedItemId == StaircaseItemId"),
+            "下矿整理背包时认的楼梯是 (BC)71，不是 (O)71（紫色短裤）");
+        // 装煤的矿车（夏晓反馈：AI 不点出煤的矿车和煤袋）
+        Check((int)actions.GetField("CoalCartTile", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null) == 194,
+            "装煤的矿车是 Buildings 层 mine 图块 194");
+        var observerSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Observer.cs"));
+        var adventureSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Adventure.cs"));
+        Check(observerSrc.Contains("194 => \"装煤的矿车") && adventureSrc.Contains("NearestMineTile(mine, CoalCartTile)"),
+            "get_state 列出装煤的矿车，explore_mine 路过会去点");
+        // 夜市潜艇（殘瀷の天使：下潜中 AI 以为没下潜就跑了）：fish 在下潜中会等到底，控制台写出当前状态
+        var fishingSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Fishing.cs"));
+        Check(fishingSrc.Contains("SubmarineState(sub) == SubmarineDescending") && observerSrc.Contains("GameActions.SubmarineState(sub)"),
+            "潜艇下潜中 fish 会等到底，get_state 的控制台写出潜艇状态");
+        // 殘瀷の天使：玩家说不用天天摸，可清自动采集器只能用 care_animals，它每次都全摸一遍
+        var careParams = schema.Single(t => t["function"]["name"].GetValue<string>() == "care_animals")["function"]["parameters"];
+        var animalsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Animals.cs"));
+        Check(careParams["properties"]["pet"]?["type"]?.GetValue<string>() == "string"
+            && !((JsonArray)careParams["required"]).Any(x => x.GetValue<string>() == "pet")
+            && animalsSrc.Contains("bool needPet = petMode != PetMode.Never && !animal.wasPet.Value")
+            && animalsSrc.Contains("petMode == PetMode.Auto && AnimalGrazesToday(animal, doorTarget)"),
+            "care_animals 有可选的 pet：false 不摸，auto 只摸吃不上草的");
+        var parsePet = actions.GetMethod("ParsePetMode", flags);
+        string Pet(string s) => parsePet.Invoke(null, new object[] { s })?.ToString();
+        Check(Pet(null) == "Always" && Pet("true") == "Always" && Pet(" FALSE ") == "Never" && Pet("auto") == "Auto"
+            && Pet("自动") == "Auto" && Pet("maybe") == null,
+            "pet 参数：不写或 true 全摸，false 不摸，auto 自动，认不出的报错");
+        var grazes = actions.GetMethod("GrazesToday", flags);
+        bool G(bool outdoors, bool door, int time, bool rain, bool winter, bool grass)
+            => (bool)grazes.Invoke(null, new object[] { outdoors, door, time, rain, winter, grass });
+        Check(G(false, true, 800, false, false, true) && G(true, false, 1800, false, false, true)
+            && !G(false, true, 800, true, false, true) && !G(false, true, 800, false, true, true)
+            && !G(false, false, 800, false, false, true) && !G(false, true, 1630, false, false, true)
+            && !G(false, true, 800, false, false, false) && !G(true, true, 800, true, false, true),
+            "pet=auto：晴天开门、16:30 前、农场有草才算能吃草；下雨、冬天、门关、太晚、没草都要摸");
+        // 殘瀷の天使：背包满时去采集器拿牛奶，身上的东西被挤到地上（GrabAll 会把最便宜的一格换出去）
+        int careStart = animalsSrc.IndexOf("private IEnumerable<object> CareInLocation(");
+        string careBody = careStart >= 0 ? animalsSrc.Substring(careStart, Math.Min(6000, animalsSrc.Length - careStart)) : "";
+        Check(careBody.Contains("TakeFromAutoGrabber(here, grabberChest)") && animalsSrc.Contains("if (!Player.couldInventoryAcceptThisItem(item))")
+            && careBody.IndexOf("TakeFromAutoGrabber(here, grabberChest)") < careBody.IndexOf("GrabAll(grab)"),
+            "care_animals 清自动采集器只拿背包装得下的，不把背包里的东西挤到地上");
+        // 碎影：帕姆 10:00 去巴士站要 10:20 才能坐车，格斯 12:00 去吧台 12:30 才到——日程时间是出发时间
+        var heading = actions.GetMethod("HeadingToward", flags);
+        var nextTrip = actions.GetMethod("NextTripTo", flags);
+        var pamDay = new List<(int, string)> { (900, "Trailer"), (1000, "BusStop"), (1700, "Saloon") };
+        int? H(int now, string place, bool arrived = false) => (int?)heading.Invoke(null, new object[] { pamDay, now, place, arrived, 30 });
+        Check(H(1010, "BusStop") == 1000 && H(1640, "BusStop") == 1000 && H(940, "BusStop") == 1000
+            && H(920, "BusStop") == null && H(1010, "BusStop", arrived: true) == null && H(1710, "BusStop") == null,
+            "村民日程：最近一条去这里、人还没到，或半小时内出发，算在路上；到了或去别处不算");
+        Check((int?)nextTrip.Invoke(null, new object[] { pamDay, 800, "BusStop" }) == 1000
+            && (int?)nextTrip.Invoke(null, new object[] { pamDay, 1100, "BusStop" }) == null,
+            "今天晚些什么时候出发去这里");
+        var gaSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
+        Check(gaSrc.Contains("foreach (var s in WaitForBusDriver(o))") && gaSrc.Contains("HeadingToward(ownerSchedule, now, hereName, OwnerSettled())"),
+            "坐巴士去沙漠先等帕姆到驾驶位，open_shop 店主在路上就等他到柜台");
+
         foreach (var (expected, ids) in new[]
         {
             ("Copper", "751 849"), ("Iron", "290 850"), ("Gold", "764 VolcanoGoldNode"), ("Iridium", "765"),

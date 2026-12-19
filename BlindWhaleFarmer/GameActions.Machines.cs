@@ -231,6 +231,15 @@ namespace BlindWhaleFarmer
             return string.Join("\n", lines);
         }
 
+        /// <summary>list_machines 里一台机器的状态。加工中也写产物名（附近物体和 map_info 本来就写），树液采集器能看出是哪种树的。纯函数便于单测。</summary>
+        private static string MachineStateText(MachineState state, string held, int minutes, bool overnight) => state switch
+        {
+            MachineState.Idle => "空闲",
+            MachineState.Ready => $"待收：{held}",
+            _ => $"加工中{(string.IsNullOrEmpty(held) ? "" : "：" + held)}，"
+                + (minutes > 0 ? $"约剩 {minutes} 分钟（游戏时间）" : overnight ? "等待过夜结算" : "等待完成")
+        };
+
         public IEnumerable<object> ListMachines(string itemSpec)
         {
             string spec = itemSpec?.Trim();
@@ -248,14 +257,7 @@ namespace BlindWhaleFarmer
                 {
                     if (entry.State == MachineState.Ready)
                         totalReady++;
-                    string state = entry.State switch
-                    {
-                        MachineState.Idle => "空闲",
-                        MachineState.Ready => $"待收：{entry.Object.heldObject.Value.DisplayName}",
-                        _ when entry.Object.MinutesUntilReady > 0 => $"加工中，约剩 {entry.Object.MinutesUntilReady} 分钟（游戏时间）",
-                        _ => entry.Data.OnlyCompleteOvernight ? "加工中，等待过夜结算" : "加工中，等待完成"
-                    };
-                    lines.Add($"- {entry.Position} {state}");
+                    lines.Add($"- {entry.Position} {MachineStateText(entry.State, entry.Object.heldObject.Value?.DisplayName, entry.Object.MinutesUntilReady, entry.Data.OnlyCompleteOvernight)}");
                 }
             }
             if (totalReady > 0)

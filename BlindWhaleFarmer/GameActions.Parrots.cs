@@ -45,7 +45,7 @@ namespace BlindWhaleFarmer
             if (Loc is VolcanoDungeon vd && !locs.Contains(vd))
                 locs.Add(vd);
             // 岛西边要等乌龟让路才过得去（农舍那几只鹦鹉游戏里不要求前置，但人走不到）
-            bool westOpen = Game1.getLocationFromName("IslandSouth") is IslandSouth south && south.westernTurtleMoved.Value;
+            bool westOpen = Game1.getLocationFromName("IslandSouth") is IslandSouth south && Exits.IslandWestTurtleMoved(south);
             var order = ParrotUpgrades.Keys.ToList();
             foreach (var loc in locs)
                 foreach (var p in loc.parrotUpgradePerches)

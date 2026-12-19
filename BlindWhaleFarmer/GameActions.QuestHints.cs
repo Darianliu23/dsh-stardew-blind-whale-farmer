@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Xna.Framework;
 using StardewValley;
 using StardewValley.GameData.FarmAnimals;
 using StardewValley.GameData.Machines;
@@ -286,5 +287,60 @@ namespace BlindWhaleFarmer
 
         private static string WithQuestSource(string step, string source) =>
             source == null ? step : $"{step}。获取方法：{source}";
+
+        // 原版“神秘的齐”一串（GameLocation.performAction、ManorHouse.performAction）：
+        // 隧道（Tunnel）保险箱拿着电池组 → 任务 2：铁路箱子拿着彩虹贝壳 → 任务 3：刘易斯家冰箱，背包里 10 个甜菜
+        // → 任务 4：沙漠沙龙骨架拿着太阳精华 → 任务 5：木头堆，拿到俱乐部卡（进沙漠赌场）
+        internal static string QiTreasureHowTo(string questId) => questId switch
+        {
+            "2" => QiStep("Railroad", "RailroadBox", "铁路边的箱子", "彩虹贝壳", "(O)394", 1, hold: true, "夏天海滩（Beach）地上能捡到"),
+            "3" => QiStep("ManorHouse", "MayorFridge", "刘易斯家的冰箱", "甜菜", "(O)284", 10, hold: false, null),
+            "4" => QiStep("Desert", "SandDragon", "沙龙骨架", "太阳精华", "(O)768", 1, hold: true, "很多怪物会掉（矿洞里常见），下水道科罗布斯的店也卖"),
+            "5" => QiLumberPileStep(),
+            _ => null
+        };
+
+        private static string QiStep(string locName, string action, string what, string itemName, string itemId, int count, bool hold, string source)
+        {
+            var tile = CachedActionTile(Game1.getLocationFromName(locName), action);
+            string touch = tile is Point t ? $"interact x={t.X} y={t.Y}" : "interact " + what;
+            string step = hold
+                ? $"带 1 个{itemName}去 {locName}（travel_to {locName}），{touch} item={itemName}（要拿在手里按{what}）"
+                : $"背包里带 {count} 个{itemName}去 {locName}（travel_to {locName}），{touch} 打开{what}（不用拿在手里）";
+            int have = Player.Items.Where(i => i?.QualifiedItemId == itemId).Sum(i => i.Stack);
+            return have >= count ? step : WithQuestSource($"{step}。现在背包里 {have} 个", source ?? QuestItemSource(itemId));
+        }
+
+        private static string QiLumberPileStep()
+        {
+            // 1.6 起木头堆是农舍这栋建筑的动作格（Data/Buildings 的 ActionTiles），不在地图图块上
+            if (Util.TryGetFarm()?.GetMainFarmHouse() is { } house && house.GetData()?.ActionTiles is { } actionTiles)
+            {
+                foreach (var at in actionTiles)
+                {
+                    if (ArgUtility.SplitBySpace(at.Action) is { Length: > 0 } parts && parts[0] == "LumberPile")
+                        return $"去农场（travel_to Farm），interact x={house.tileX.Value + at.Tile.X} y={house.tileY.Value + at.Tile.Y} 按农舍旁边那堆木头，会拿到俱乐部卡（之后能进沙漠赌场）";
+                }
+            }
+            foreach (string name in new[] { "Mountain", "Town", "Forest", "Farm", "BusStop", "Beach", "Railroad", "Backwoods" })
+            {
+                if (CachedActionTile(Game1.getLocationFromName(name), "LumberPile") is Point t)
+                    return $"去 {name}（travel_to {name}），interact x={t.X} y={t.Y} 按那堆木头，会拿到俱乐部卡（之后能进沙漠赌场）";
+            }
+            return "去齐先生纸条上说的木头堆，interact 那堆木头，会拿到俱乐部卡（之后能进沙漠赌场）";
+        }
+
+        private static readonly Dictionary<string, Point?> ActionTileCache = new();
+
+        /// <summary>这张地图上 Action 是这个动作的格子（按地图名+动作缓存，get_state 每次都要查）。</summary>
+        private static Point? CachedActionTile(GameLocation loc, string action)
+        {
+            if (loc?.Map == null)
+                return null;
+            string key = loc.NameOrUniqueName + "|" + action;
+            if (!ActionTileCache.TryGetValue(key, out var found))
+                ActionTileCache[key] = found = FindActionTile(loc, action);
+            return found;
+        }
     }
 }

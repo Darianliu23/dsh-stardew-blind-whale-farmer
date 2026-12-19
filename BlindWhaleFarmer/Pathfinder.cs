@@ -27,11 +27,18 @@ namespace BlindWhaleFarmer
         private static readonly FieldInfo MountainLandslideField = typeof(Mountain).GetField("landslide", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo MountainRailroadBlockedField = typeof(Mountain).GetField("railroadAreaBlocked", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        // 这两个字段不存档：读档时山地图在 stats 读进来之前就建好了，构造时按 DaysPlayed=0 算成“还堵着”，
+        // 要等第一次进山（resetLocalState）或过一天（DayUpdate）才改回来（Mountain.cs）。所以再按天数核一遍：
+        // 第 5 天起滑坡一定清开、第 31 天起铁路路障一定清开（碎影：第 6 年刚读档从农场去矿洞被说滑坡没清）
         internal static bool IsMountainLandslide(Mountain m) =>
-            (MountainLandslideField?.GetValue(m) as Netcode.NetBool)?.Value ?? false;
+            LandslideStillThere((MountainLandslideField?.GetValue(m) as Netcode.NetBool)?.Value ?? false, Game1.stats.DaysPlayed);
+
+        internal static bool LandslideStillThere(bool field, uint daysPlayed) => field && daysPlayed < 5;
+
+        internal static bool RailroadBlockStillThere(bool field, uint daysPlayed) => field && daysPlayed < 31;
 
         internal static bool IsMountainRailroadBlocked(Mountain m) =>
-            (MountainRailroadBlockedField?.GetValue(m) as Netcode.NetBool)?.Value ?? false;
+            RailroadBlockStillThere((MountainRailroadBlockedField?.GetValue(m) as Netcode.NetBool)?.Value ?? false, Game1.stats.DaysPlayed);
 
         /// <summary>纯逻辑判定：姜岛南边乌龟是否挡住给定碰撞矩形（对照 IslandSouth.cs:274,276,519-529）。</summary>
         internal static bool IsBlockedByIslandSouthTurtles(Rectangle rect, bool exitsBlocked, bool westernTurtleMoved) =>

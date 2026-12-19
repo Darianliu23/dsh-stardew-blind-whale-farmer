@@ -661,11 +661,11 @@ namespace BlindWhaleFarmer
                 islandNorth = master?.hasOrWillReceiveMail("Island_FirstParrot") == true;
                 if (Game1.getLocationFromName("IslandSouth") is IslandSouth isouth)
                 {
-                    islandWest = isouth.westernTurtleMoved.Value;
+                    islandWest = Exits.IslandWestTurtleMoved(isouth);
                     islandResort = isouth.resortRestored.Value;
                 }
                 if (Game1.getLocationFromName("IslandWest") is IslandWest iw)
-                    islandHouse = iw.farmhouseRestored.Value;
+                    islandHouse = Exits.IslandHouseRestored(iw);
                 if (Game1.getLocationFromName("IslandNorth") is IslandNorth inorth)
                 {
                     islandBridge = inorth.bridgeFixed.Value;
@@ -1764,7 +1764,7 @@ namespace BlindWhaleFarmer
         {
             if (Game1.getLocationFromName("IslandWest") is not IslandWest iw)
                 return false;
-            if (iw.farmhouseRestored.Value)
+            if (Exits.IslandHouseRestored(iw))
                 return true;
             foreach (var tf in iw.terrainFeatures.Values)
             {
@@ -1852,8 +1852,16 @@ namespace BlindWhaleFarmer
         // 夜市的摊位没有 Action 属性，游戏在 BeachNightMarket.checkAction 里按图块编号判断
         private static string NightMarketTile(GameLocation loc, int x, int y)
         {
-            if (loc is Submarine)
-                return loc.getTileIndexAt(x, y, "Buildings", "submarine tiles") == 217 ? "潜艇控制台（interact 后 dialogue choice=0 下潜/上浮，下潜后对着水 fish 钓深海鱼）" : null;
+            if (loc is Submarine sub)
+                return loc.getTileIndexAt(x, y, "Buildings", "submarine tiles") == 217
+                    ? "潜艇控制台（现在" + GameActions.SubmarineState(sub) + "；" + (GameActions.SubmarineState(sub) switch
+                    {
+                        GameActions.SubmarineIdle => "interact 后 dialogue choice=0 下潜，然后直接 fish，会自己等到下潜完",
+                        GameActions.SubmarineDescending => "正在往下沉，大约半分钟到底，别离开，直接 fish 会自己等",
+                        GameActions.SubmarineReady => "对着水 fish 钓深海鱼；钓完 interact 选上浮",
+                        _ => "正在回水面"
+                    }) + "）"
+                    : null;
             if (loc is not BeachNightMarket)
                 return null;
             return loc.getTileIndexAt(x, y, "Buildings", "night market") switch
@@ -1879,6 +1887,7 @@ namespace BlindWhaleFarmer
                 174 => "竖井（跳下去会连降几层并掉血）",
                 115 => "出口梯子（离开矿洞）",
                 112 => "电梯",
+                194 => "装煤的矿车/煤袋（interact 一下掉出 6 块煤；explore_mine 路过会自己点）",
                 _ => null
             };
         }
@@ -2662,14 +2671,15 @@ namespace BlindWhaleFarmer
             return farmTypeId;
         }
 
-        public static string ClumpName(ResourceClump rc) => rc.parentSheetIndex.Value switch
+        public static string ClumpName(ResourceClump rc) => rc is GiantCrop ? "巨型作物（用斧头）" : rc.parentSheetIndex.Value switch
         {
             600 => "大树桩（需要铜斧）",
             602 => "大原木（需要钢斧）",
             622 => "陨石（需要金镐）",
             672 => "大石头（需要钢镐）",
             752 or 754 or 756 or 758 => "矿石巨石（需要镐子）",
-            44 or 46 => "巨型作物（用斧头）",
+            // 44/46 是绿雨长的大草丛（ResourceClump.IsGreenRainBush），任何工具都砍得动，第二天自己消失
+            44 or 46 => "绿雨大草丛（镰刀或任何工具挥几下就清掉）",
             _ => "大型障碍物"
         };
 
@@ -3133,7 +3143,7 @@ namespace BlindWhaleFarmer
             if (!loc.isTileOnMap(x, y))
                 return ' ';
             if (MineTile(loc, x, y) is string mt)
-                return mt.StartsWith("下楼梯") ? 'L' : mt.StartsWith("竖井") ? 'H' : 'D';
+                return mt.StartsWith("下楼梯") ? 'L' : mt.StartsWith("竖井") ? 'H' : mt.StartsWith("装煤") ? 'X' : 'D';
             var (ch, _, _) = ClassifyFeature(loc, new Vector2(x, y));
             if (ch != '\0')
                 return ch;

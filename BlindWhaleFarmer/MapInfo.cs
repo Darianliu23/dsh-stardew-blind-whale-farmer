@@ -265,10 +265,15 @@ namespace BlindWhaleFarmer
                     return "石头";
                 if (obj.IsTwig())
                     return "树";
+                // 杂草以前落到“其它”（不该清，只能绕），AI 被一棵杂草挡住就以为过不去（群友 2026-12-18 反馈）
+                if (obj.IsWeeds())
+                    return "杂草";
                 return "其它";
             }
             if (loc.resourceClumps.FirstOrDefault(c => c.getBoundingBox().Intersects(rect)) is { } clump)
-                return clump is GiantCrop || clump.parentSheetIndex.Value is 44 or 46 ? "作物"
+                // 44/46 是绿雨长的大草丛（IsGreenRainBush），不是巨型作物：以前报成“作物别踩”，AI 就不敢清
+                return clump is GiantCrop ? "作物"
+                    : clump.parentSheetIndex.Value is 44 or 46 ? "杂草"
                     : clump.parentSheetIndex.Value is 600 or 602 ? "树"
                     : "石头";
             if (loc.terrainFeatures.TryGetValue(v, out var tf))
@@ -297,13 +302,14 @@ namespace BlindWhaleFarmer
         /// 建筑、墙、水、围栏、作物、其它（家具、机器、别人摆的东西）不建议清，只说绕。
         /// 围栏其实拆得掉，但多半是玩家自己围的，AI 拆了会放跑动物，所以也只说绕。
         /// </summary>
-        public static bool IsClearable(string kind) => kind is "树" or "石头";
+        public static bool IsClearable(string kind) => kind is "树" or "石头" or "杂草";
 
         /// <summary>每类挡路东西怎么处理。能清的（IsClearable）说怎么清；清不掉的只说绕，不提清掉。</summary>
         public static string BlockerAdvice(string kind) => kind switch
         {
             "树" => "树枝、树桩能用 clear_area 或 use_tool 斧头清掉（野树和小树苗要 clear_area include_trees=true，大树桩要升级过的斧头；果树不要砍）",
             "石头" => "小石头能用 clear_area 或者 use_tool 镐子敲掉（大石头要升级过的镐子）",
+            "杂草" => "杂草（绿雨长的大草丛也算）挥几下镰刀或任何工具就清掉了，用 clear_area 圈住它或 use_tool 砍",
             "作物" => "作物别踩，绕开田走",
             "建筑" => "建筑和墙清不掉，只能绕",
             "围栏" => "围栏别拆（多半是围动物的），只能绕，从围栏的门口进出",

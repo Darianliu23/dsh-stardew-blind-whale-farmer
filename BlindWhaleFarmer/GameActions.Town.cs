@@ -113,6 +113,105 @@ namespace BlindWhaleFarmer
             }
         }
 
+        /// <summary>
+        /// 村民正往 place 走吗：日程里最近一条（时间 ≤ now）就是去 place、人还没到；或者下一条去 place、leadMinutes 分钟内出发。
+        /// 是就返回那条日程的时间，不是返回 null。日程时间是“出发”时间，走到地方还要一阵（碎影：帕姆 10:00 去巴士站，10:20 才能坐车；
+        /// 格斯 12:00 去吧台，12:30 才到）。
+        /// </summary>
+        internal static int? HeadingToward(List<(int time, string targetLocation)> schedule, int now, string place, bool arrived, int leadMinutes = DoorWaitMinutes)
+        {
+            if (schedule == null || schedule.Count == 0 || arrived || string.IsNullOrEmpty(place))
+                return null;
+            var last = schedule.Where(e => e.time <= now).OrderByDescending(e => e.time).FirstOrDefault();
+            if (last.targetLocation != null && place.Equals(last.targetLocation, StringComparison.OrdinalIgnoreCase))
+                return last.time;
+            var next = schedule.Where(e => e.time > now).OrderBy(e => e.time).FirstOrDefault();
+            if (next.targetLocation != null && place.Equals(next.targetLocation, StringComparison.OrdinalIgnoreCase)
+                && GameMinutesBetween(now, next.time) <= leadMinutes)
+                return next.time;
+            return null;
+        }
+
+        /// <summary>今天晚些时候（now 之后）第一次出发去 place 的日程时间，没有返回 null。</summary>
+        internal static int? NextTripTo(List<(int time, string targetLocation)> schedule, int now, string place) =>
+            schedule?.Where(e => e.time > now && place.Equals(e.targetLocation, StringComparison.OrdinalIgnoreCase))
+                .Select(e => (int?)e.time).OrderBy(t => t).FirstOrDefault();
+
+        /// <summary>原地等某个村民走到位（arrived 变真），最多等到 deadline；路人搭话关掉接着等（最多 3 次），剧情和别的界面停下。</summary>
+        private IEnumerable<object> WaitForNpc(Func<bool> arrived, int deadline, string what, Outcome o)
+        {
+            int closed = 0;
+            for (int t = 0; t < 60 * 600 && Game1.timeOfDay < deadline && !arrived(); t++)
+            {
+                if (!Game1.eventUp && Game1.activeClickableMenu is DialogueBox { isQuestion: false } chat && closed < 3)
+                {
+                    chat.exitThisMenu(false);
+                    closed++;
+                    continue;
+                }
+                if ((Game1.eventUp && Game1.CurrentEvent != null) || Game1.activeClickableMenu != null)
+                {
+                    o.Fail($"等{what}时被打断了（现在 {Util.TimeString(Game1.timeOfDay)}）：出现了剧情或界面，先处理它");
+                    yield break;
+                }
+                yield return null;
+            }
+            if (arrived())
+                o.Succeed();
+            else
+                o.Fail($"等到 {Util.TimeString(Game1.timeOfDay)}，{what}还是没到");
+        }
+
+        /// <summary>Data/Shops 里这家店的店主（跳过 Any/None 这类占位），找不到返回 null。</summary>
+        internal static NPC ShopOwnerNpc(string shopId)
+        {
+            try
+            {
+                var owner = DataLoader.Shops(Game1.content)[shopId].Owners?.FirstOrDefault(x => x.Name is not ("AnyOrNone" or "Any" or "None"));
+                return owner == null ? null : Game1.getCharacterFromName(owner.Name);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>帕姆站在巴士站 (21,10) 才能坐车（原版 BusStop.answerDialogue 的判断）。</summary>
+        internal static bool PamAtBus(NPC pam) =>
+            pam?.currentLocation is StardewValley.Locations.BusStop && pam.TilePoint.X == 21 && pam.TilePoint.Y == 10;
+
+        /// <summary>
+        /// 坐巴士去沙漠前：帕姆还没站到驾驶位时，按她今天的日程决定等还是走。
+        /// 正往站台走（或半小时内出发）就原地等她到（最多等出发后 1 小时）；不是就说清楚几点再来。看不到日程就交给游戏自己判断。
+        /// </summary>
+        private IEnumerable<object> WaitForBusDriver(Outcome o)
+        {
+            o.Succeed();
+            if (Game1.netWorldState.Value.canDriveYourselfToday.Value)
+                yield break;
+            var pam = Game1.getCharacterFromName("Pam");
+            if (pam == null || PamAtBus(pam))
+                yield break;
+            var schedule = ReadNpcSchedule(pam);
+            if (schedule == null || schedule.Count == 0)
+                yield break;
+            int now = Game1.timeOfDay;
+            if (HeadingToward(schedule, now, "BusStop", false) is int departed)
+            {
+                int deadline = AddGameMinutes(Math.Max(now, departed), 60);
+                foreach (var s in WaitForNpc(() => PamAtBus(pam), deadline, "帕姆到巴士站台", o))
+                    yield return s;
+                if (o.Ok)
+                    doorWaitNote = $"（到站时帕姆还在路上，等了 {Utility.CalculateMinutesBetweenTimes(now, Game1.timeOfDay)} 分钟她才站到驾驶位）";
+                yield break;
+            }
+            if (NextTripTo(schedule, now, "BusStop") is int later)
+                o.Fail($"帕姆还没到巴士站，坐不了车：她按今天的日程 {Util.TimeString(later)} 才从家出发，走到站台还要二十来分钟，"
+                    + $"{Util.TimeString(AddGameMinutes(later, 30))} 左右再来（先干别的，wait 可以写 until={Util.TimeString(AddGameMinutes(later, 20))}）");
+            else
+                o.Fail($"帕姆不在巴士站，按她今天的日程也不会再来了（现在 {Util.TimeString(now)}，她平时大约 10:30 到 17:00 在站台），坐不了去沙漠的巴士，明天再来");
+        }
+
         private static List<(int time, string targetLocation)> ReadNpcSchedule(NPC who) =>
             who?.Schedule?.Select(kv => (kv.Key, kv.Value?.targetLocationName)).Where(x => !string.IsNullOrEmpty(x.targetLocationName)).ToList();
 

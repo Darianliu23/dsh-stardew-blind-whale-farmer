@@ -167,7 +167,7 @@ namespace BlindWhaleFarmer
                 // 姜岛南边乌龟挡路：未喂第一只鹦鹉前去岛北被 turtle1 挡住；未喂西乌龟（westernTurtleMoved）前去岛西被 turtle2 挡住
                 if (loc is StardewValley.Locations.IslandSouth isouth)
                 {
-                    if (target == "IslandWest" && !isouth.westernTurtleMoved.Value)
+                    if (target == "IslandWest" && !IslandWestTurtleMoved(isouth))
                         continue;
                     if (target == "IslandNorth" && !(Game1.MasterPlayer?.hasOrWillReceiveMail("Island_FirstParrot") ?? false))
                         continue;
@@ -314,6 +314,14 @@ namespace BlindWhaleFarmer
 
         /// <summary>这个“巴士”类出口其实是威利的船（去姜岛、从姜岛回来）。</summary>
         public static bool IsBoat(Exit e) => e.Kind == ExitKind.Bus && e.Target is "IslandSouth" or "BoatTunnel";
+
+        // 联机农工只同步自己所在的地图，其他岛上地图的字段是上次见到的旧值（甚至一直是默认值）；
+        // 解锁时原版会给所有人发信，信不会过期，所以字段和信两个都看
+        internal static bool IslandWestTurtleMoved(StardewValley.Locations.IslandSouth s) =>
+            s.westernTurtleMoved.Value || (Game1.MasterPlayer?.hasOrWillReceiveMail("Island_Turtle") ?? false);
+
+        internal static bool IslandHouseRestored(StardewValley.Locations.IslandWest w) =>
+            w.farmhouseRestored.Value || (Game1.MasterPlayer?.hasOrWillReceiveMail("Island_UpgradeHouse") ?? false);
 
         /// <summary>下水道去突变虫穴（BugLand）的路被科罗布斯的魔法封印挡着，拿到 krobusUnseal 邮件后才通（GameLocation.cs MagicalSeal）。</summary>
         internal static bool IsSewerToBugLandUnlocked(string fromName, string targetName, bool krobusUnseal) =>
@@ -481,9 +489,14 @@ namespace BlindWhaleFarmer
         private static List<Exit> GetTileExits(GameLocation loc)
         {
             string key = loc.NameOrUniqueName;
+            var west = loc as StardewValley.Locations.IslandWest;
+            bool westRestored = west != null && IslandHouseRestored(west);
             if (TileExitCache.TryGetValue(key, out var cached)
-                && !(loc is StardewValley.Locations.IslandWest iw && iw.farmhouseRestored.Value && !cached.Any(e => e.Target == "IslandFarmHouse")))
+                && !(westRestored && !cached.Any(e => e.Target == "IslandFarmHouse")))
                 return cached;
+            // 农工手里的岛西是旧数据时，地图上还没有小屋的门：按原版修好小屋的样子把地图补上（只改本地地图，进岛西时会换成主机同步来的）
+            if (westRestored && !west.farmhouseRestored.Value && west.Map != null)
+                west.ApplyFarmHouseRestore();
 
             var list = new List<Exit>();
             int w = Pathfinder.MapWidth(loc), h = Pathfinder.MapHeight(loc);
@@ -514,7 +527,7 @@ namespace BlindWhaleFarmer
                         && Game1.getLocationFromName("Desert") != null)
                     {
                         list.Add(new Exit { Kind = ExitKind.Bus, Tile = new Point(x, y), Target = "Desert",
-                            Note = "（售票机，坐巴士去沙漠，车票 500g；帕姆在站台时才发车，大约 10:00-17:00）" });
+                            Note = "（售票机，坐巴士去沙漠，车票 500g；帕姆站到驾驶位才发车：她 10:00 左右从家出发，大约 10:30 到 17:00 在站台）" });
                     }
 
                     string touch = loc.doesTileHaveProperty(x, y, "TouchAction", "Back");

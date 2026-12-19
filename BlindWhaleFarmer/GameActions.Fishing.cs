@@ -103,6 +103,18 @@ namespace BlindWhaleFarmer
 
     internal sealed partial class GameActions
     {
+        internal const string SubmarineIdle = "未下潜", SubmarineDescending = "下潜中", SubmarineReady = "已到海底", SubmarineAscending = "上浮中";
+
+        /// <summary>
+        /// 夜市潜水艇现在的状态。游戏里：选下潜后 submerged=true，下潜约 20 秒、再拉开窗帘约 5 秒，帘子全开（canFishHere）才能钓；
+        /// 选上浮后 ascending=true（Submarine.answerDialogueAction / UpdateWhenCurrentLocation）。
+        /// </summary>
+        internal static string SubmarineState(StardewValley.Locations.Submarine sub) =>
+            sub.ascending.Value ? SubmarineAscending
+            : sub.canFishHere() ? SubmarineReady
+            : sub.submerged.Value ? SubmarineDescending
+            : SubmarineIdle;
+
         /// <param name="Distance">从站立格到落点的格数。</param>
         /// <param name="Clear">落点离岸多远（游戏算鱼和品质用的 clearWaterDistance，0~5）。</param>
         /// <summary>刚才那一竿钓上来的是不是垃圾（报纸、破眼镜、浮木这类）。</summary>
@@ -263,10 +275,21 @@ namespace BlindWhaleFarmer
             var bestRod = (FishingRod)Player.Items[rodIdx];
             string rodNote = FillRodAttachments(bestRod);
             var loc = Loc;
+            // 潜艇正在下潜（下潜约 20 秒 + 拉帘子约 5 秒）：在这里等它到底再钓，别让 AI 以为没下潜就跑了
+            if (loc is StardewValley.Locations.Submarine sub && SubmarineState(sub) == SubmarineDescending)
+            {
+                for (int t = 0; t < 60 * 60 && Loc == sub && !sub.canFishHere(); t++)
+                    yield return null;
+            }
             if (!loc.canFishHere())
             {
                 yield return ActionResult.Fail(loc is StardewValley.Locations.Submarine
-                    ? "潜艇还没下潜到海底（窗外的帘子没完全拉开），现在钓不了：先 interact 潜艇控制台下潜，等一会儿下潜完再 fish"
+                    ? SubmarineState((StardewValley.Locations.Submarine)loc) switch
+                    {
+                        SubmarineDescending => "潜艇还在下潜（等了一分钟还没到底），再 fish 一次就行，别离开潜艇",
+                        SubmarineAscending => "潜艇在上浮回水面，这次钓不了了；想再钓要重新 interact 控制台下潜",
+                        _ => "潜艇还没下潜：先 interact 潜艇控制台选下潜，然后直接 fish（会自己等到下潜完，大约半分钟）"
+                    }
                     : "这里不能钓鱼");
                 yield break;
             }

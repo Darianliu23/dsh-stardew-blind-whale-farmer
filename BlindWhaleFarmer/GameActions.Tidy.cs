@@ -771,14 +771,16 @@ namespace BlindWhaleFarmer
         {
             if (string.IsNullOrWhiteSpace(targetLoc))
                 return LongTravelBagPlan.None;
-            bool targetDesert = targetLoc.Equals("SkullCave", StringComparison.OrdinalIgnoreCase)
+            // 只有骷髅洞穴才是下矿：去沙漠换东西、逛沙漠节别按骷髅洞穴的标准把石头炸弹存回去（碎影）
+            bool targetSkull = targetLoc.Equals("SkullCave", StringComparison.OrdinalIgnoreCase);
+            bool targetDesert = targetSkull
                 || targetLoc.Equals("Desert", StringComparison.OrdinalIgnoreCase)
                 || targetLoc.Equals("DesertFestival", StringComparison.OrdinalIgnoreCase);
             bool targetMine = targetLoc.Equals("Mine", StringComparison.OrdinalIgnoreCase);
 
             if (targetMine && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: false, volcano: false))
                 return LongTravelBagPlan.AutoTidyMine;
-            if (targetDesert && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: true, volcano: false))
+            if (targetSkull && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: true, volcano: false))
                 return LongTravelBagPlan.AutoTidySkull;
             if ((targetIsVolcanoOrCaldera || targetIsIsland)
                 && ShouldAutoTidyBeforeMineLocation(fromLoc, fromMineShaft, fromVolcanoOrCaldera, fromDesert, fromIsland, skull: false, volcano: true))
