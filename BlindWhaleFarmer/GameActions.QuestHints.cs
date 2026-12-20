@@ -288,6 +288,13 @@ namespace BlindWhaleFarmer
         private static string WithQuestSource(string step, string source) =>
             source == null ? step : $"{step}。获取方法：{source}";
 
+        internal const string WinterMysteryQuestId = "31";
+
+        // 原版“冬日谜团”（看过事件 520702 后进任务日志）：雪地脚印只是装饰，真正的触发在 Bush.shake——
+        // 摇镇上 (28,14) 那丛灌木，黑影（科罗布斯）跳出来给放大镜，Town.mgThief_afterSpeech 里移除任务 31
+        internal static string WinterMysteryHowTo() =>
+            "黑影躲在镇上（Town）(28,14) 那丛灌木里：先 travel_to Town，到了 interact x=28 y=14 摇一下灌木。黑影要跳出来飞一会儿（约 3 秒）才弹对话，看到对话框用 dialogue 关掉，就拿到放大镜、任务完成了。雪地上的脚印只是指路，不用一格格跟着走，也不用拿任何东西";
+
         // 原版“神秘的齐”一串（GameLocation.performAction、ManorHouse.performAction）：
         // 隧道（Tunnel）保险箱拿着电池组 → 任务 2：铁路箱子拿着彩虹贝壳 → 任务 3：刘易斯家冰箱，背包里 10 个甜菜
         // → 任务 4：沙漠沙龙骨架拿着太阳精华 → 任务 5：木头堆，拿到俱乐部卡（进沙漠赌场）

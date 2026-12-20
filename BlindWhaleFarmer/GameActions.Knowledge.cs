@@ -489,6 +489,8 @@ namespace BlindWhaleFarmer
                     return "和任务里的村民挨个说话（interact npc=名字），说完自动完成";
                 case StardewValley.Quests.Quest when QiTreasureHowTo(q.id.Value) is string qi:
                     return qi;
+                case StardewValley.Quests.Quest when q.id.Value == WinterMysteryQuestId:
+                    return WinterMysteryHowTo();
                 case StardewValley.Quests.Quest when q.id.Value == "134":
                     return "带 100 个硬木去煤矿森林（Forest）北边找大树桩，用 raccoon action=fix 会自动定位并修好";
             }

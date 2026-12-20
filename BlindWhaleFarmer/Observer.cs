@@ -2360,7 +2360,19 @@ namespace BlindWhaleFarmer
                         needWater++;
                 }
             }
+            foreach (var (_, teaBush) in GroundTeaBushes(loc))
+            {
+                total++;
+                if (teaBush.readyForHarvest())
+                    ready++;
+            }
         }
+
+        /// <summary>地里种的茶树：在 largeTerrainFeatures 里（不在 terrainFeatures），size 3 的 Bush 只占 1 格（Bush.getBoundingBox）。</summary>
+        internal static IEnumerable<(Point Tile, Bush Bush)> GroundTeaBushes(GameLocation loc) =>
+            loc?.largeTerrainFeatures == null ? Enumerable.Empty<(Point, Bush)>()
+                : loc.largeTerrainFeatures.OfType<Bush>().Where(b => b.size.Value == Bush.greenTeaBush)
+                    .Select(b => (new Point((int)b.Tile.X, (int)b.Tile.Y), b)).ToList();
 
         public static bool NeedsWater(HoeDirt hd)
             => hd.crop != null && !hd.crop.dead.Value && !hd.crop.forageCrop.Value && !hd.isWatered() && hd.needsWatering() && !hd.readyForHarvest() && !DiesAtSeasonChange(hd);
@@ -2508,6 +2520,10 @@ namespace BlindWhaleFarmer
 
         /// <summary>纯逻辑：将花盆中种植的茶树汇总为可读行。</summary>
         internal static string FormatIndoorPotTeaBushes(IReadOnlyList<(Point Tile, int Age, bool Ready)> bushes, Point pt)
+            => FormatTeaBushes("花盆茶树", bushes, pt);
+
+        /// <summary>纯逻辑：茶树（地里的或花盆里的）汇总为可读行；可收获的 harvest_crops 会摇下茶叶。</summary>
+        internal static string FormatTeaBushes(string label, IReadOnlyList<(Point Tile, int Age, bool Ready)> bushes, Point pt)
         {
             if (bushes == null || bushes.Count == 0)
                 return null;
@@ -2516,7 +2532,7 @@ namespace BlindWhaleFarmer
             int matureIdle = bushes.Count - readyCount - growing.Count;
             var parts = new List<string>();
             if (readyCount > 0)
-                parts.Add($"{readyCount} 株可收获茶叶");
+                parts.Add($"{readyCount} 株可收获茶叶（harvest_crops 会一起摘）");
             if (matureIdle > 0)
                 parts.Add($"{matureIdle} 株已成熟（每季 22-28 日产茶叶）");
             if (growing.Count > 0)
@@ -2527,7 +2543,7 @@ namespace BlindWhaleFarmer
                 parts.Add($"{growing.Count} 株成长中（{daysText}）");
             }
             string coords = Util.Coords(bushes.Select(b => b.Tile).OrderBy(p => Util.Manhattan(p, pt)), 30);
-            return $"花盆茶树 {bushes.Count} 株（{string.Join("，", parts)}，不需浇水）：{coords}";
+            return $"{label} {bushes.Count} 株（{string.Join("，", parts)}，不需浇水）：{coords}";
         }
 
         private void AppendCrops(StringBuilder sb, GameLocation loc, Point pt, bool compact = false)
@@ -2539,7 +2555,15 @@ namespace BlindWhaleFarmer
             var cropInfos = new List<CropTileInfo>();
             var fruitTreesReady = new List<Point>();
             var potTeaBushes = new List<(Point Tile, int Age, bool Ready)>();
+            var groundTeaBushes = new List<(Point Tile, int Age, bool Ready)>();
             int readyFruits = 0;
+            foreach (var (teaTile, teaBush) in GroundTeaBushes(loc))
+            {
+                bool teaReady = teaBush.readyForHarvest();
+                groundTeaBushes.Add((teaTile, teaBush.getAge(), teaReady));
+                if (teaReady)
+                    ready.Add(teaTile);
+            }
 
             foreach (var pair in loc.terrainFeatures.Pairs)
             {
@@ -2615,7 +2639,7 @@ namespace BlindWhaleFarmer
                 }
             }
 
-            int total = cropInfos.Count + dead.Count + potTeaBushes.Count;
+            int total = cropInfos.Count + dead.Count + potTeaBushes.Count + groundTeaBushes.Count;
             if (total == 0 && emptyDirt.Count == 0 && fruitTreesReady.Count == 0)
             {
                 sb.AppendLine("无");
@@ -2630,6 +2654,8 @@ namespace BlindWhaleFarmer
                 sb.AppendLine($"需要浇水 {needWater.Count} 株：{near(needWater)}");
             foreach (string line in FormatCropGroups(cropInfos, pt, compact))
                 sb.AppendLine(line);
+            if (FormatTeaBushes("茶树", groundTeaBushes, pt) is string groundTeaLine)
+                sb.AppendLine(groundTeaLine);
             if (FormatIndoorPotTeaBushes(potTeaBushes, pt) is string teaLine)
                 sb.AppendLine(teaLine);
             if (dead.Count > 0)

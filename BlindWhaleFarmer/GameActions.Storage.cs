@@ -764,9 +764,9 @@ namespace BlindWhaleFarmer
         /// </summary>
         private IEnumerable<object> StoreItemsSorted(string items)
         {
-            if (!PlayerChests(Loc).Any())
+            if (!StoreChests(Loc).Any())
             {
-                yield return ActionResult.Fail("这里没有箱子。先 craft Chest（50 木材），再 place_item 放在农场上（比如出货箱旁边）；箱子在别的地方就先 travel_to 过去");
+                yield return ActionResult.Fail("这里没有箱子（迷你出货箱、漏斗不算）。先 craft Chest（50 木材），再 place_item 放在农场上（比如出货箱旁边）；箱子在别的地方就先 travel_to 过去");
                 yield break;
             }
             var (toStore, maxCounts) = PlanStoreItems(items);

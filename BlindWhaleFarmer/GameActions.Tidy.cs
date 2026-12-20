@@ -283,15 +283,21 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                 }
-                if (!PlayerChests(Loc).Any(c => c.tile == targetChestTile))
+                if (PlayerChests(Loc).FirstOrDefault(c => c.tile == targetChestTile) is { chest: { } special } && !IsStorageChest(special))
                 {
-                    var avail = PlayerChests(Loc).Select(c => $"({c.tile.X},{c.tile.Y})").ToList();
+                    yield return ActionResult.Fail($"({targetChestTile.X},{targetChestTile.Y}) 不是存东西的箱子：" + NotStorageChestReason(special)
+                        + "。不指定箱子时整理只会放进普通箱子");
+                    yield break;
+                }
+                if (!StoreChests(Loc).Any(c => c.tile == targetChestTile))
+                {
+                    var avail = StoreChests(Loc).Select(c => $"({c.tile.X},{c.tile.Y})").ToList();
                     yield return ActionResult.Fail($"{Loc.NameOrUniqueName} 的 ({targetChestTile.X},{targetChestTile.Y}) 没有玩家的箱子"
                         + (avail.Count > 0 ? $"（本地箱子：{string.Join("、", avail)}）" : "（本地没有箱子，用 list_chests 查看）"));
                     yield break;
                 }
             }
-            else if (!PlayerChests(Loc).Any())
+            else if (!StoreChests(Loc).Any())
             {
                 foreach (var s in TravelInner("Farm", o))
                     yield return s;
@@ -301,7 +307,7 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
             }
-            var chests = PlayerChests(Loc).OrderBy(c => Util.Manhattan(c.tile, Player.TilePoint)).ToList();
+            var chests = StoreChests(Loc).OrderBy(c => Util.Manhattan(c.tile, Player.TilePoint)).ToList();
             if (chests.Count == 0)
             {
                 yield return ActionResult.Fail("农场上没有箱子。先 craft Chest（50 木材），再 place_item 放在农场上");
@@ -350,82 +356,72 @@ namespace BlindWhaleFarmer
         {
             var startLoc = Loc;
             var o = new Outcome();
-            var chests = PlayerChests(Loc).Where(c => onlyChest == null || c.tile == onlyChest.Value).ToList();
-            var plan = PlanChests(toStore.Where(i => Player.Items.Contains(i)).ToList(), chests);
+            // 不指定箱子时只放普通箱子：迷你出货箱放进去过夜就卖掉，漏斗会把东西塞进旁边的机器
+            var chests = (onlyChest == null ? StoreChests(Loc) : PlayerChests(Loc).Where(c => c.tile == onlyChest.Value)).ToList();
             var perChest = new Dictionary<Chest, List<string>>();
             var tiles = chests.ToDictionary(c => c.chest, c => c.tile);
+            var unreachable = new HashSet<Chest>();
+            bool Pending(Item i) => Player.Items.Contains(i) && (maxCounts == null || !maxCounts.TryGetValue(i, out int rem) || rem > 0);
 
-            // 第一轮按计划放：从近到远，走到一个箱子就把分给它的东西都放进去
-            var order = plan.Keys.ToList();
-            var at = Player.TilePoint;
-            while (order.Count > 0)
+            // 按计划放：从近到远，走到一个箱子就把分给它的东西都放进去。
+            // 计划的箱子没放下（格子算错）或者走不过去的，剩下的东西按同样的分类规矩重新分给别的箱子，不是随手塞进最近的箱子
+            for (int pass = 0; pass < 3; pass++)
             {
-                var next = order.OrderBy(c => Util.Manhattan(tiles[c], at)).First();
-                order.Remove(next);
-                var items = plan[next].Where(i => Player.Items.Contains(i) && (maxCounts == null || !maxCounts.TryGetValue(i, out int rem) || rem > 0)).ToList();
-                if (items.Count == 0)
-                    continue;
-                foreach (var s in GoAdjacent(tiles[next], o))
-                    yield return s;
-                if (!o.Ok)
-                {
-                    if (Blocked(out string blockWhy))
-                    {
-                        abort?.Fail(blockWhy);
-                        yield break;
-                    }
-                    o.Succeed();
-                    continue;
-                }
-                if (Blocked(out string blockAfter))
-                {
-                    abort?.Fail(blockAfter);
-                    yield break;
-                }
-                if (Loc != startLoc)
-                {
-                    abort?.Fail("存东西途中地图发生变化，已停止");
-                    yield break;
-                }
-                if (!IsChestStillPresent(Loc, tiles[next], next))
-                    continue;
-                at = Player.TilePoint;
-                PutInto(next, items, perChest, storedTools, maxCounts);
-            }
-
-            // 第二轮：计划里的箱子没放下的，按远近找还有空位的箱子
-            foreach (var (tile, chest) in chests.OrderBy(c => Util.Manhattan(c.tile, Player.TilePoint)).ToList())
-            {
-                var pending = toStore.Where(i => Player.Items.Contains(i) && (maxCounts == null || !maxCounts.TryGetValue(i, out int rem) || rem > 0)).ToList();
+                var pending = toStore.Where(Pending).ToList();
                 if (pending.Count == 0)
                     break;
-                if (!pending.Any(p => ChestHasRoomFor(chest, p)))
-                    continue;
-                foreach (var s in GoAdjacent(tile, o))
-                    yield return s;
-                if (!o.Ok)
+                // 没指定箱子时不往只装着别的类东西的箱子里混放（夏晓：一键整理把鸡蛋、枫糖浆、鸭毛塞进同一个杂箱子）
+                var plan = PlanChests(pending, chests.Where(c => !unreachable.Contains(c.chest)).ToList(), allowUnrelated: onlyChest != null);
+                if (plan.Count == 0)
+                    break;
+                bool changed = false;
+                var order = plan.Keys.ToList();
+                var at = Player.TilePoint;
+                while (order.Count > 0)
                 {
-                    if (Blocked(out string blockWhy))
+                    var next = order.OrderBy(c => Util.Manhattan(tiles[c], at)).First();
+                    order.Remove(next);
+                    var items = plan[next].Where(Pending).ToList();
+                    if (items.Count == 0)
+                        continue;
+                    foreach (var s in GoAdjacent(tiles[next], o))
+                        yield return s;
+                    if (!o.Ok)
                     {
-                        abort?.Fail(blockWhy);
+                        if (Blocked(out string blockWhy))
+                        {
+                            abort?.Fail(blockWhy);
+                            yield break;
+                        }
+                        o.Succeed();
+                        unreachable.Add(next);
+                        changed = true;
+                        continue;
+                    }
+                    if (Blocked(out string blockAfter))
+                    {
+                        abort?.Fail(blockAfter);
                         yield break;
                     }
-                    o.Succeed();
-                    continue;
+                    if (Loc != startLoc)
+                    {
+                        abort?.Fail("存东西途中地图发生变化，已停止");
+                        yield break;
+                    }
+                    if (!IsChestStillPresent(Loc, tiles[next], next))
+                    {
+                        unreachable.Add(next);
+                        changed = true;
+                        continue;
+                    }
+                    at = Player.TilePoint;
+                    int before = toStore.Where(Pending).Sum(i => i.Stack);
+                    PutInto(next, items, perChest, storedTools, maxCounts);
+                    if (toStore.Where(Pending).Sum(i => i.Stack) != before)
+                        changed = true;
                 }
-                if (Blocked(out string blockAfter))
-                {
-                    abort?.Fail(blockAfter);
-                    yield break;
-                }
-                if (Loc != startLoc)
-                {
-                    abort?.Fail("存东西途中地图发生变化，已停止");
-                    yield break;
-                }
-                if (!IsChestStillPresent(Loc, tile, chest))
-                    continue;
-                PutInto(chest, pending, perChest, storedTools, maxCounts);
+                if (!changed)
+                    break;
             }
             foreach (var (chest, names) in perChest)
                 stored.Add($"{Loc.DisplayName}（{Loc.NameOrUniqueName}）({tiles[chest].X},{tiles[chest].Y}) 的箱子：{string.Join("、", names)}");
@@ -499,8 +495,9 @@ namespace BlindWhaleFarmer
         /// <summary>
         /// 每样东西放哪个箱子：已经有同样东西的箱子 → 装着同一类东西（同一个 Category）的箱子 → 离人最近的有空位的箱子。
         /// 一边分一边扣掉要占的空格，免得都分给一个其实放不下的箱子。放不下的不分（留给第二轮）。
+        /// allowUnrelated=false 时，跟哪个箱子都不沾边（没有同样的、没有同类、没有空箱子）的东西留在背包里，不硬塞进装别的东西的箱子。
         /// </summary>
-        private static Dictionary<Chest, List<Item>> PlanChests(List<Item> items, List<(Point tile, Chest chest)> chests)
+        private static Dictionary<Chest, List<Item>> PlanChests(List<Item> items, List<(Point tile, Chest chest)> chests, bool allowUnrelated = true)
         {
             var plan = new Dictionary<Chest, List<Item>>();
             var free = chests.ToDictionary(c => c.chest, c => c.chest.GetActualCapacity() - c.chest.GetItemsForPlayer().Count(i => i != null));
@@ -512,23 +509,20 @@ namespace BlindWhaleFarmer
                     || (plan.TryGetValue(c.chest, out var planned) && planned.Any(p => p.canStackWith(item)));
                 bool SameKind((Point tile, Chest chest) c) => category != 0
                     && c.chest.GetItemsForPlayer().Any(i => i is SObject other && other.Category == category);
-                // 箱子按大类分工：这个箱子主要装的是同一大类 → 空箱子 → 混着有这一类 → 别的类的箱子（实在没地方才混放）
                 string group = StoreGroup(item);
-                int GroupRank((Point tile, Chest chest) c)
+                int Rank((Point tile, Chest chest) c)
                 {
                     var inside = c.chest.GetItemsForPlayer().Where(i => i != null)
                         .Concat(plan.TryGetValue(c.chest, out var p) ? p : Enumerable.Empty<Item>()).ToList();
-                    if (inside.Count == 0)
-                        return 3;
-                    if (ChestGroup(inside) == group)
-                        return 2;
-                    return inside.Any(i => StoreGroup(i) == group) ? 4 : 5;
+                    return StoreChestRank(Same(c), inside.Count > 0 && ChestGroup(inside) == group, SameKind(c), inside.Count == 0, inside.Any(i => StoreGroup(i) == group));
                 }
                 // 能直接叠进去（同样的东西还没叠满）就不占新格子
                 bool Stacks((Point tile, Chest chest) c) => c.chest.GetItemsForPlayer().Any(i => i != null && i.canStackWith(item) && i.Stack + item.Stack <= i.maximumStackSize());
+                bool TopsUp((Point tile, Chest chest) c) => c.chest.GetItemsForPlayer().Any(i => i != null && i.canStackWith(item) && i.Stack < i.maximumStackSize());
                 var pick = chests
-                    .Where(c => Stacks(c) || free[c.chest] > 0)
-                    .OrderBy(c => Same(c) ? 0 : SameKind(c) ? 1 : GroupRank(c))
+                    .Where(c => (TopsUp(c) || free[c.chest] > 0) && (allowUnrelated || Rank(c) < StoreRankUnrelated))
+                    .OrderBy(Rank)
+                    .ThenBy(c => SameKind(c) ? 0 : 1)
                     .ThenBy(c => Util.Manhattan(c.tile, me))
                     .Select(c => c.chest)
                     .FirstOrDefault();
@@ -543,6 +537,33 @@ namespace BlindWhaleFarmer
                 list.Add(item);
             }
             return plan;
+        }
+
+        /// <summary>
+        /// 自动存东西时箱子的先后（小的优先）：已经有同样的东西 → 这个箱子主要装同一大类 → 混着有同一种类（Category）的东西
+        /// → 空箱子 → 混着有这一大类 → 别的类的箱子（实在没地方才混放）。
+        /// 主要装同一大类的箱子排在“混着一件同类”前面：别的箱子里误放了一件，不会把一整类都引过去。
+        /// </summary>
+        internal static int StoreChestRank(bool hasSame, bool mainGroup, bool hasSameCategory, bool empty, bool hasGroup)
+            => hasSame ? 0 : mainGroup ? 1 : hasSameCategory ? 2 : empty ? 3 : hasGroup ? 4 : StoreRankUnrelated;
+
+        /// <summary>箱子里只有别的类东西：不指定箱子自动存时不往这种箱子里放。</summary>
+        internal const int StoreRankUnrelated = 5;
+
+        /// <summary>这里有没有还放得下、又跟这样东西沾边的箱子（同样的、同类的、空的）。</summary>
+        private static bool HasRelatedChest(Item item, IEnumerable<(Point tile, Chest chest)> chests)
+        {
+            int category = item is SObject so ? so.Category : 0;
+            string group = StoreGroup(item);
+            return chests.Any(c =>
+            {
+                if (!ChestHasRoomFor(c.chest, item))
+                    return false;
+                var inside = c.chest.GetItemsForPlayer().Where(i => i != null).ToList();
+                return StoreChestRank(inside.Any(i => i.canStackWith(item)), inside.Count > 0 && ChestGroup(inside) == group,
+                    category != 0 && inside.Any(i => i is SObject o && o.Category == category), inside.Count == 0,
+                    inside.Any(i => StoreGroup(i) == group)) < StoreRankUnrelated;
+            });
         }
 
         /// <summary>收纳用的大类：箱子按这个分工（矿石资源一箱、作物一箱、鱼一箱……）。</summary>
@@ -608,7 +629,7 @@ namespace BlindWhaleFarmer
         /// </summary>
         private IEnumerable<object> StoreLootHere(List<string> note)
         {
-            if (Loc is not (Farm or StardewValley.Locations.FarmHouse) || !PlayerChests(Loc).Any())
+            if (Loc is not (Farm or StardewValley.Locations.FarmHouse) || !StoreChests(Loc).Any())
                 yield break;
             var loot = LootToStore();
             if (!ShouldStoreLoot(loot))
@@ -665,7 +686,16 @@ namespace BlindWhaleFarmer
         {
             static int Free(Chest c) => c.GetActualCapacity() - c.GetItemsForPlayer().Count(i => i != null);
             var parts = new List<string>();
-            var stuck = PlayerChests(here).Where(c => pending.Any(p => ChestHasRoomFor(c.chest, p))).ToList();
+            var hereChests = StoreChests(here).ToList();
+            // 有空位、但这里的箱子装的都是别的类：是故意没混放的，不是走不过去
+            var homeless = pending.Where(p => hereChests.Any(c => ChestHasRoomFor(c.chest, p)) && !HasRelatedChest(p, hereChests)).ToList();
+            if (homeless.Count > 0)
+            {
+                parts.Add($"这里的箱子装的都是别的类东西，没把 {string.Join("、", homeless.Select(Util.ItemDisplayName).Distinct())} 混进去。"
+                    + "要放就 store_items 写上箱子坐标放进指定的箱子，或者再放个箱子专门装这类");
+                pending = pending.Except(homeless).ToList();
+            }
+            var stuck = hereChests.Where(c => pending.Any(p => ChestHasRoomFor(c.chest, p))).ToList();
             if (stuck.Count > 0)
                 parts.Add("这里这些箱子还有空位，但走不过去（被东西围住了？）：" + string.Join("、", stuck.Take(4).Select(c => $"({c.tile.X},{c.tile.Y}) 空 {Free(c.chest)} 格")));
             var elsewhere = new List<string>();
@@ -673,7 +703,7 @@ namespace BlindWhaleFarmer
             {
                 if (loc == here || elsewhere.Count >= 5)
                     return true;
-                foreach (var (tile, chest) in PlayerChests(loc))
+                foreach (var (tile, chest) in StoreChests(loc))
                 {
                     int free = Free(chest);
                     if (free > 0)
@@ -683,10 +713,24 @@ namespace BlindWhaleFarmer
             });
             if (elsewhere.Count > 0)
                 parts.Add("别处还有空位的箱子：" + string.Join("、", elsewhere.Take(5)) + "。travel_to 过去再 tidy_backpack（或 store_items）");
-            if (parts.Count == 0)
+            if (parts.Count == 0 || (pending.Count > 0 && stuck.Count == 0 && elsewhere.Count == 0))
                 parts.Add("所有箱子都满了：craft Chest（50 木材）再 place_item 放一个");
             return string.Join("；", parts);
         }
+
+        /// <summary>
+        /// 不指定箱子时自动存东西能用的箱子：普通箱子、大箱子、祝尼魔箱。
+        /// 迷你出货箱（放进去过夜就卖掉了）、漏斗（东西会被塞进旁边的机器）不算。
+        /// </summary>
+        private static IEnumerable<(Point tile, Chest chest)> StoreChests(GameLocation loc) =>
+            PlayerChests(loc).Where(c => IsStorageChest(c.chest));
+
+        internal static string NotStorageChestReason(Chest chest) => chest.SpecialChestType switch
+        {
+            Chest.SpecialChestTypes.MiniShippingBin => "放进迷你出货箱的东西过夜就卖掉了，要卖用 ship_items",
+            Chest.SpecialChestTypes.AutoLoader => "放进漏斗的东西会被自动塞进旁边的机器",
+            _ => "这种箱子不用来存东西"
+        };
 
         private static IEnumerable<(Point tile, Chest chest)> PlayerChests(GameLocation loc) =>
             loc.objects.Pairs
@@ -816,9 +860,9 @@ namespace BlindWhaleFarmer
                     onTidied?.Invoke($"⚠ 出发前背包只剩 {free} 个空位，路上可能装不下，记得先存箱子或 tidy_backpack");
                 yield break;
             }
-            var chestLoc = PlayerChests(Loc).Any() ? Loc : Util.TryGetFarm();
+            var chestLoc = StoreChests(Loc).Any() ? Loc : Util.TryGetFarm();
             bool hasChestRoom = chestLoc != null
-                && PlayerChests(chestLoc).Any(c => toStore.Any(item => ChestHasRoomFor(c.chest, item)));
+                && StoreChests(chestLoc).Any(c => toStore.Any(item => ChestHasRoomFor(c.chest, item)));
             if (!NeedsMinePreTidy(free, toStore.Count, hasChestRoom))
             {
                 if (remindIfNoChestRoom && free <= 4 && !hasChestRoom)

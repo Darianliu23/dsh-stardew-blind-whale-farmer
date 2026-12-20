@@ -607,6 +607,41 @@ partial class Program
         Check(qiSrc.Contains("\"RailroadBox\"") && qiSrc.Contains("\"MayorFridge\"") && qiSrc.Contains("\"SandDragon\"")
             && qiSrc.Contains("GetMainFarmHouse()") && qiSrc.Contains("\"LumberPile\""),
             "神秘的齐每步按游戏里的动作格找坐标，木头堆从农舍建筑的动作格找");
+        // 程°：冬日谜团找不到黑影（Bush.shake：摇镇上 (28,14) 的灌木，任务 31）
+        string wm = (string)tActions.GetMethod("WinterMysteryHowTo", Any).Invoke(null, null);
+        Check(wm.Contains("travel_to Town") && wm.Contains("interact x=28 y=14") && wm.Contains("dialogue")
+            && (string)tActions.GetField("WinterMysteryQuestId", Any).GetValue(null) == "31",
+            "冬日谜团：任务 31 提示去镇上摇 (28,14) 的灌木、关掉对话");
+        // 夏晓：AI 在鸡舍里被动物挡住，travel_to 失败（游戏里一直往那边走就能把动物顶开）
+        string pfSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Pathfinder.cs"));
+        string walkSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
+        Check(pfSrc.Contains("|| BlockedOnlyByAnimal(loc, p.X, p.Y)") && pfSrc.Contains("farmer.TemporaryPassableTiles = saved")
+            && pfSrc.Contains("AddAnimalPenalties(loc, ref penalties)") && walkSrc.Contains("pushed.farmerPushing()"),
+            "农场动物挡路：寻路当能走（多算几步），走到跟前像玩家一样顶开，查完换回原来的临时通行格");
+        // 夏晓：AI 不知道夜市有传送商人（250g 送回农场），夜里走回去要睡马路
+        var nmWarp = tActions.GetMethod("ShouldUseNightMarketWarper", Any);
+        bool NW(int money, bool totem, int now, int? walk) => (bool)nmWarp.Invoke(null, new object[] { money, totem, now, walk });
+        Check(NW(1000, false, 2330, 90) && !NW(1000, false, 2200, 90) && !NW(200, false, 2330, 90) && !NW(1000, true, 2330, 90)
+            && NW(1000, false, 2300, null) && !NW(1000, false, 2250, null),
+            "夜市传送商人：走回去要过 24:00、钱够、没带农场图腾才找他；算不出路程按 23:00");
+        string nmSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.NightMarket.cs"));
+        Check(nmSrc.Contains("\"WarperQuestion_Yes\"") && nmSrc.Contains("TileIndex == 1285") && nmSrc.Contains("new(32, 34)"),
+            "夜市传送商人按游戏的图块 1285 找（原版 (32,34)），走游戏自己的 WarperQuestion_Yes");
+        // 夏晓：一键整理把身上的东西乱放（自动存东西会放进迷你出货箱、漏斗；计划的箱子放不下时剩下的随手塞进最近的箱子）
+        var storeRank = tActions.GetMethod("StoreChestRank", Any);
+        int SR(bool same, bool main, bool cat, bool empty, bool grp) => (int)storeRank.Invoke(null, new object[] { same, main, cat, empty, grp });
+        Check(SR(true, false, false, false, false) < SR(false, true, false, false, false)
+            && SR(false, true, false, false, false) < SR(false, false, true, false, true)
+            && SR(false, false, true, false, true) < SR(false, false, false, true, false)
+            && SR(false, false, false, true, false) < SR(false, false, false, false, true)
+            && SR(false, false, false, false, true) < SR(false, false, false, false, false),
+            "自动存东西选箱子：同样的东西 → 主要装同一大类的箱子 → 混着一件同类的箱子 → 空箱子 → 别的类");
+        Check(tidySrc.Contains("PlayerChests(loc).Where(c => IsStorageChest(c.chest))")
+            && tidySrc.Contains("onlyChest == null ? StoreChests(Loc)") && tidySrc.Contains("var plan = PlanChests(pending, chests.Where(c => !unreachable.Contains(c.chest))")
+            && !tidySrc.Contains("// 第二轮：计划里的箱子没放下的，按远近找还有空位的箱子")
+            && tidySrc.Contains("allowUnrelated: onlyChest != null") && tidySrc.Contains("allowUnrelated || Rank(c) < StoreRankUnrelated")
+            && SR(false, false, false, false, false) == (int)tActions.GetField("StoreRankUnrelated", Any).GetValue(null),
+            "自动存东西不放迷你出货箱和漏斗；放不下的按分类重新分；没有对应箱子的留在背包，不混进装别的东西的箱子");
         var bedsOnEntry = tActions.GetMethod("IslandBedsAppearOnEntry", Any);
         bool OnEntry(bool master, bool visited) => (bool)bedsOnEntry.Invoke(null, new object[] { master, visited });
         Check(OnEntry(false, true) && OnEntry(false, false) && OnEntry(true, false) && !OnEntry(true, true),

@@ -23,13 +23,94 @@ namespace BlindWhaleFarmer
         /// <summary>状态里的提示：今天有夜市、美人鱼表演还没看（珍珠没拿）。没事返回 null。</summary>
         public static string NightMarketHint()
         {
+            if (IsNightMarketDay() && Game1.timeOfDay >= 2400 && Game1.currentLocation is BeachNightMarket)
+                return "夜市：" + NightMarketWarperNote();
             if (!IsNightMarketDay() || Game1.timeOfDay >= 2400 || Game1.currentLocation is MermaidHouse)
                 return null;
             string when = Game1.timeOfDay < 1700 ? "今晚 17:00 起" : "现在";
             return HasMermaidPearl
-                ? $"夜市：{when}沙滩上有夜市（装饰船/旅行货车船/魔法商船 17:00 起用 open_shop 逛、美人鱼表演、深海潜水艇 1000g 钓深海鱼）"
+                ? $"夜市：{when}沙滩上有夜市（装饰船/旅行货车船/魔法商船 17:00 起用 open_shop 逛、美人鱼表演、深海潜水艇 1000g 钓深海鱼）。" + NightMarketWarperNote()
                 : $"夜市：{when}沙滩上有夜市（装饰船/旅行货车船/魔法商船 17:00 起用 open_shop 逛）。美人鱼表演（免费）看完按顺序敲贝壳能拿一颗珍珠（只有一次），用 mermaid_show 自己去看、自己敲，"
-                  + "别钓鱼钓到太晚忘了去（船 24:30 关门，夜市只开冬季 15-17 日三晚）";
+                  + "别钓鱼钓到太晚忘了去（船 24:30 关门，夜市只开冬季 15-17 日三晚）。" + NightMarketWarperNote();
+        }
+
+        // ───────────────────────── 夜市的传送商人（BeachNightMarket.checkAction 图块 1285） ─────────────────────────
+        // 夜市地图 (32,34) 的裹布人：付 250g 当场用一个传送图腾：农场（answerDialogueAction "WarperQuestion_Yes"），约 5 秒后到农场。
+        internal const int NightMarketWarperFee = 250;
+        private static readonly Point NightMarketWarperDefault = new(32, 34);
+        private static Point? nightMarketWarperCache;
+
+        /// <summary>夜市地图上传送商人那一格（按游戏认的图块找，找不到用原版坐标）。</summary>
+        internal static Point NightMarketWarperTile(GameLocation loc)
+        {
+            if (nightMarketWarperCache is Point cached)
+                return cached;
+            var layer = loc?.Map?.GetLayer("Buildings");
+            if (layer != null)
+                for (int x = 0; x < layer.LayerWidth; x++)
+                    for (int y = 0; y < layer.LayerHeight; y++)
+                        if (layer.Tiles[x, y] is { } t && t.TileIndex == 1285 && t.TileSheet?.Id == "night market")
+                            return (nightMarketWarperCache = new Point(x, y)).Value;
+            return NightMarketWarperDefault;
+        }
+
+        internal static string NightMarketWarperNote()
+        {
+            var p = NightMarketWarperTile(Game1.getLocationFromName("BeachNightMarket"));
+            return $"回家：夜市 ({p.X},{p.Y}) 的裹布人收 {NightMarketWarperFee}g 直接送回农场（夜里 travel_to 回家走路来不及时会自己找他；手动就 interact x={p.X} y={p.Y}，再 dialogue choice=0 选“是”）";
+        }
+
+        /// <summary>纯逻辑：从夜市回农场要不要找传送商人：钱够、背包里没有传送图腾：农场，并且走回去要过 24:00 才能躺下（算不出路程时按 23:00 算）。</summary>
+        internal static bool ShouldUseNightMarketWarper(int money, bool hasFarmTotem, int now, int? walkMinutes)
+        {
+            if (money < NightMarketWarperFee || hasFarmTotem)
+                return false;
+            if (walkMinutes is not int walk)
+                return now >= 2300;
+            return FromMinutes(ToMinutes(now) + walk) >= 2400;
+        }
+
+        /// <summary>走到传送商人旁边付钱传回农场。成功时人已经在农场上。</summary>
+        private IEnumerable<object> UseNightMarketWarper(Outcome o)
+        {
+            var loc = Loc;
+            var tile = NightMarketWarperTile(loc);
+            var stands = Pathfinder.AdjacentStandTiles(loc, tile);
+            if (stands.Count == 0)
+            {
+                o.Fail("夜市传送商人旁边没有能站的地方");
+                yield break;
+            }
+            var walk = new Outcome();
+            foreach (var s in GoToAny(stands, walk, "夜市传送商人"))
+                yield return s;
+            if (!walk.Ok)
+            {
+                o.Fail(walk.Message);
+                yield break;
+            }
+            Face(tile);
+            Player.Halt();
+            int moneyBefore = Player.Money;
+            loc.answerDialogueAction("WarperQuestion_Yes", Array.Empty<string>());
+            if (Player.Money >= moneyBefore)
+            {
+                // 钱不够时游戏弹一句“钱不够”
+                if (Game1.activeClickableMenu is StardewValley.Menus.DialogueBox)
+                    Game1.activeClickableMenu = null;
+                o.Fail($"夜市传送商人没收钱（要 {NightMarketWarperFee}g，你有 {moneyBefore}g）");
+                yield break;
+            }
+            for (int t = 0; t < 60 * 15 && (Game1.currentLocation == loc || Game1.isWarping || Game1.fadeToBlack || Game1.locationRequest != null); t++)
+                yield return null;
+            foreach (var s in WaitSceneSettled(300))
+                yield return s;
+            if (Game1.currentLocation is not Farm)
+            {
+                o.Fail($"付了 {NightMarketWarperFee}g 但没传到农场（现在在 {Game1.currentLocation?.NameOrUniqueName}）");
+                yield break;
+            }
+            o.Succeed();
         }
 
         public IEnumerable<object> MermaidShow(bool again = false)

@@ -257,7 +257,10 @@ namespace BlindWhaleFarmer
             {
                 bool nextGate = Pathfinder.GateAt(loc, path[i]) != null;
                 bool nextOpenableDoor = Pathfinder.ClosedDoor(loc, path[i]) is { } cd && Pathfinder.CanOpenDoor(loc, cd);
-                bool nextPassable = Pathfinder.IsPassable(loc, path[i].X, path[i].Y) || nextGate || nextOpenableDoor;
+                bool nextClear = Pathfinder.IsPassable(loc, path[i].X, path[i].Y);
+                // 只被鸡、牛这些农场动物挡着：和玩家一样对着它走就能顶开，下面走过去前推一推
+                bool nextAnimal = !nextClear && Pathfinder.BlockedOnlyByAnimal(loc, path[i].X, path[i].Y);
+                bool nextPassable = nextClear || nextAnimal || nextGate || nextOpenableDoor;
                 if (fieldWork && (WorkLimit(loc) != null || !nextPassable))
                 {
                     Player.Halt();
@@ -333,6 +336,17 @@ namespace BlindWhaleFarmer
                 var target = new Vector2(path[i].X * 64, path[i].Y * 64);
                 int dir = Pathfinder.DirectionTo(path[i - 1], path[i]);
                 Player.faceDirection(dir);
+                if (nextAnimal)
+                {
+                    // 游戏里顶动物：FarmAnimal.farmerPushing 每帧加一，满 60 帧动物停下、让农夫穿过去。动物自己走开了就不用等满
+                    Player.Halt();
+                    for (int t = 0; t < 70 && Pathfinder.AnimalAt(loc, path[i].X, path[i].Y) is { } pushed; t++)
+                    {
+                        pushed.farmerPushing();
+                        AnimateWalk(dir, ref walkMs);
+                        yield return null;
+                    }
+                }
                 CloseGatesBehind(loc, passedGates, path[i - 1], path[i]);
                 if (Pathfinder.GateAt(loc, path[i]) is { } gate)
                 {
@@ -1567,8 +1581,22 @@ namespace BlindWhaleFarmer
             string obeliskSkippedWhy = null;
             bool usedBoatToIsland = false;
             bool startFromFarm = IsOnFarmPremises(Loc);
+            bool triedNightMarketWarper = false;
             for (int hop = 0; hop < 32; hop++)
             {
+                // 夜市里夜深了要回农场：走回去要过 24:00，就找 (32,34) 的传送商人付 250g 直接回去（夏晓：AI 不知道有他，差点睡马路）
+                if (!triedNightMarketWarper && Loc is BeachNightMarket && IsOnFarmPremises(target) && IsNightMarketDay()
+                    && ShouldUseNightMarketWarper(Player.Money, HasFarmTotem(), Game1.timeOfDay, EstimateMinutesToBed()))
+                {
+                    triedNightMarketWarper = true;
+                    var warp = new Outcome();
+                    foreach (var s in UseNightMarketWarper(warp))
+                        yield return s;
+                    packNote += warp.Ok
+                        ? $"。夜深了走回来赶不上 24:00，找夜市的传送商人花 {NightMarketWarperFee}g 直接回了农场"
+                        : $"。没找成夜市的传送商人（{warp.Message}），走回来的";
+                    continue;
+                }
                 // 节日开始后地图换成了临时地图，名字是 Temp 而不是节日所在的 Town/Forest/Beach。这时不能再按名字找路：
                 // 临时地图也有出口，走出去节日还留在 Temp 上，eventUp 一直是 true，人就看不见、动不了了
                 if (Game1.CurrentEvent is { isFestival: true })
@@ -5106,7 +5134,8 @@ namespace BlindWhaleFarmer
             var fruitTreeTiles = loc.terrainFeatures.Pairs
                 .Where(p => p.Value is FruitTree ft && !ft.stump.Value && ft.growthStage.Value >= FruitTree.treeStage && ft.fruit.Count > 0)
                 .Select(p => new Point((int)p.Key.X, (int)p.Key.Y)).ToList();
-            if (tiles.Count == 0 && fruitTreeTiles.Count == 0)
+            var teaTiles = ReadyTeaBushes(loc).Select(t => t.Tile).ToList();
+            if (tiles.Count == 0 && fruitTreeTiles.Count == 0 && teaTiles.Count == 0)
             {
                 yield return ActionResult.Success(CropsElsewhereNote(false) ?? "这里没有可以收获的作物或果树");
                 yield break;
@@ -5409,8 +5438,59 @@ namespace BlindWhaleFarmer
                 }
             }
 
-            int totalDone = cropsDone + wildPicked + fruitTreesDone;
+            // 摘茶叶：地里和花盆里能收的茶树，原版 Bush.shake 摇下 1 片茶叶（掉在茶树格上），走过去捡
+            int teaBushesDone = 0, teaLeaves = 0;
+            if (!Blocked(out _) && teaTiles.Count > 0 && err != "背包满了" && !timeLimited)
+            {
+                foreach (var p in Util.NearestOrder(Player.TilePoint, teaTiles))
+                {
+                    if (harvestTimer.Elapsed.TotalSeconds >= SoftTimeBudgetSec)
+                    {
+                        timeLimited = true;
+                        break;
+                    }
+                    if (!Player.couldInventoryAcceptThisItem("(O)815", 1))
+                    {
+                        err = "背包满了";
+                        break;
+                    }
+                    var bush = ReadyTeaBushes(loc).Where(t => t.Tile == p).Select(t => t.Bush).FirstOrDefault();
+                    if (bush == null)
+                        continue;
+                    foreach (var s in GoAdjacent(p, o))
+                        yield return s;
+                    if (!o.Ok)
+                    {
+                        err = o.Message;
+                        if (Blocked(out _))
+                            break;
+                        continue;
+                    }
+                    if (Player.isRidingHorse())
+                        foreach (var s in Dismount())
+                            yield return s;
+                    Player.Halt();
+                    Face(p);
+                    var beforeDebris = new HashSet<Debris>(loc.debris);
+                    loc.playSound("leafrustle");
+                    bush.shake(new Vector2(p.X, p.Y), doEvenIfStillShaking: true);
+                    if (bush.readyForHarvest())
+                        continue; // 不在产茶期（比如冬天露天），摇不下来
+                    teaBushesDone++;
+                    var spawned = loc.debris.Where(d => !beforeDebris.Contains(d) && IsPickupDebris(d)).ToList();
+                    if (spawned.Count > 0)
+                        foreach (var s in CollectDebris(new Rectangle(p.X - 4, p.Y - 4, 9, 9), fruitPickupNotes, 45))
+                            yield return s;
+                    teaLeaves += spawned.Count(d => !loc.debris.Contains(d));
+                    if (Blocked(out _))
+                        break;
+                }
+            }
+
+            int totalDone = cropsDone + wildPicked + fruitTreesDone + teaBushesDone;
             string msg = FormatHarvestSummary(cropsDone, wildPicked, fruitTreesDone, fruitCounts);
+            if (teaBushesDone > 0)
+                msg = (cropsDone + wildPicked + fruitTreesDone > 0 ? msg + "；" : "收获了：") + $"茶树 {teaBushesDone} 棵（茶叶 {teaLeaves} 片）";
             if (totalDone > 0)
                 msg += "。" + AfterGatherNote();
             var extraNotes = fruitPickupNotes.Distinct().ToList();
@@ -5428,6 +5508,16 @@ namespace BlindWhaleFarmer
                 extraNotes.Add(err);
             string tail = extraNotes.Count > 0 ? "；" + string.Join("；", extraNotes) : "";
             yield return totalDone > 0 ? ActionResult.Success(msg + tail) : ActionResult.Fail(msg + tail);
+        }
+
+        /// <summary>这里能摘茶叶的茶树：地里的（largeTerrainFeatures）和花盆里的（IndoorPot.bush）。</summary>
+        private static List<(Point Tile, Bush Bush)> ReadyTeaBushes(GameLocation loc)
+        {
+            var list = Observer.GroundTeaBushes(loc).Where(t => t.Bush.readyForHarvest()).ToList();
+            foreach (var pair in loc.Objects.Pairs)
+                if (pair.Value is IndoorPot pot && pot.bush.Value is { size.Value: Bush.greenTeaBush } potBush && potBush.readyForHarvest())
+                    list.Add((new Point((int)pair.Key.X, (int)pair.Key.Y), potBush));
+            return list;
         }
 
         /// <summary>能捡进背包的掉落物（木头、石头、纤维、种子等；不含砍树时飞溅的碎屑特效）。</summary>
@@ -8282,6 +8372,8 @@ namespace BlindWhaleFarmer
                 // 来不及走回去时正是用图腾的时候
                 if (arrive >= 2400 && HasFarmTotem() && Loc is not Farm && Loc != home.house)
                     notes.Add("背包里有传送图腾：农场：现在用 use_item 传送图腾：农场 直接回农场最快");
+                else if (arrive >= 2400 && Loc is BeachNightMarket && IsNightMarketDay() && Player.Money >= NightMarketWarperFee)
+                    notes.Add(NightMarketWarperNote());
             }
             return notes.Count > 0 ? string.Join("\n", notes) : null;
         }

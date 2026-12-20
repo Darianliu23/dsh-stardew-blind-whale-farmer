@@ -85,5 +85,19 @@ partial class Program
                 && summary.Contains("10~15 天"),
                 "作物段汇总花盆茶树各状态与坐标：" + summary);
         }
+        var formatTeaAny = tObserver?.GetMethod("FormatTeaBushes", flags);
+        Check(formatTeaAny != null, "Observer.FormatTeaBushes 存在");
+        if (formatTeaAny != null)
+        {
+            var ground = new List<(Point Tile, int Age, bool Ready)> { (new Point(10, 12), 30, true), (new Point(11, 12), 8, false) };
+            string g = (string)formatTeaAny.Invoke(null, new object[] { "茶树", ground, new Point(10, 12) });
+            Check(g != null && g.StartsWith("茶树 2 株") && g.Contains("harvest_crops") && g.Contains("12 天"), "作物段列出地里的茶树：" + g);
+        }
+        var obsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Observer.cs"));
+        var harvestSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
+        Check(obsSrc.Contains("loc.largeTerrainFeatures.OfType<Bush>().Where(b => b.size.Value == Bush.greenTeaBush)")
+            && obsSrc.Contains("foreach (var (_, teaBush) in GroundTeaBushes(loc))") && obsSrc.Contains("foreach (var (teaTile, teaBush) in GroundTeaBushes(loc))")
+            && harvestSrc.Contains("var teaTiles = ReadyTeaBushes(loc)") && harvestSrc.Contains("bush.shake(new Vector2(p.X, p.Y), doEvenIfStillShaking: true)"),
+            "地里种的茶树（largeTerrainFeatures）算进作物统计和作物段；harvest_crops 摘地里和花盆里的茶叶");
     }
 }

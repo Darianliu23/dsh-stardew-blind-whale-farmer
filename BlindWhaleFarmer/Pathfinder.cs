@@ -316,7 +316,7 @@ namespace BlindWhaleFarmer
             }
             if (GateAt(loc, p) != null)
                 return true;
-            return IsPassable(loc, p.X, p.Y) && (goalSet.Contains(p) || !IsTouchWarp(loc, p.X, p.Y));
+            return (IsPassable(loc, p.X, p.Y) || BlockedOnlyByAnimal(loc, p.X, p.Y)) && (goalSet.Contains(p) || !IsTouchWarp(loc, p.X, p.Y));
         }
 
         /// <summary>
@@ -388,6 +388,61 @@ namespace BlindWhaleFarmer
         /// 停着的马（别的玩家的马或下马后留下的马）、宠物，以及站着不动的 NPC（如鳟鱼大赛/鱿鱼节站在岸边的参赛者）所在的格子：
         /// 加软惩罚，有路就绕开，窄路绕不过去时仍允许挤过去。
         /// </summary>
+        /// <summary>挡着这一格（农夫站在这格时的碰撞箱）的农场动物。</summary>
+        internal static FarmAnimal AnimalAt(GameLocation loc, int x, int y)
+        {
+            if (loc?.animals == null || loc.animals.Length == 0)
+                return null;
+            var rect = FarmerTileBox(x, y);
+            return loc.animals.Values.FirstOrDefault(a => a != null && a.GetBoundingBox().Intersects(rect));
+        }
+
+        /// <summary>
+        /// 这一格只是被农场动物挡着，动物不在就能走。游戏里对着动物一直走就能把它顶开（FarmAnimal.farmerPushing 推满 60 帧，
+        /// 把动物那块加进 Farmer.TemporaryPassableTiles），所以寻路把它当能走（多算几步，能绕就绕）。
+        /// 判断方法和游戏一样：把动物的碰撞箱临时放进 TemporaryPassableTiles 再查一次碰撞，查完换回原来的。
+        /// </summary>
+        internal static bool BlockedOnlyByAnimal(GameLocation loc, int x, int y)
+        {
+            if (loc?.animals == null || loc.animals.Length == 0 || Game1.player == null || !loc.isTileOnMap(x, y))
+                return false;
+            var rect = FarmerTileBox(x, y);
+            var boxes = loc.animals.Values.Where(a => a != null).Select(a => a.GetBoundingBox()).Where(b => b.Intersects(rect)).ToList();
+            if (boxes.Count == 0)
+                return false;
+            var farmer = Game1.player;
+            var saved = farmer.TemporaryPassableTiles;
+            var temp = new StardewValley.Util.BoundingBoxGroup();
+            foreach (var b in boxes)
+                temp.Add(b);
+            try
+            {
+                farmer.TemporaryPassableTiles = temp;
+                return IsPassable(loc, x, y);
+            }
+            finally
+            {
+                farmer.TemporaryPassableTiles = saved;
+            }
+        }
+
+        private static void AddAnimalPenalties(GameLocation loc, ref Dictionary<Point, int> penalties)
+        {
+            if (loc?.animals == null || loc.animals.Length == 0)
+                return;
+            var boxes = loc.animals.Values.Where(a => a != null).Select(a => a.GetBoundingBox()).Where(b => !b.IsEmpty).ToList();
+            if (boxes.Count == 0)
+                return;
+            bool riding = Game1.player?.isRidingHorse() ?? false;
+            int spriteHeight = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() : 32;
+            var blocked = TilesIntersectingBoxes(boxes, MapWidth(loc), MapHeight(loc), riding, spriteHeight);
+            if (blocked.Count == 0)
+                return;
+            penalties ??= new Dictionary<Point, int>();
+            foreach (var p in blocked)
+                penalties[p] = Math.Max(penalties.GetValueOrDefault(p), HorsePetPenalty);
+        }
+
         private static void AddHorseAndPetPenalties(GameLocation loc, ref Dictionary<Point, int> penalties)
         {
             if (loc?.characters == null || loc.characters.Count == 0)
@@ -505,6 +560,7 @@ namespace BlindWhaleFarmer
 
             var penalties = SpikerLanes(loc);
             AddHorseAndPetPenalties(loc, ref penalties);
+            AddAnimalPenalties(loc, ref penalties);
             return FindPathCore(start, goals, Passable, penalties, maxNodes, clearCost);
         }
 
