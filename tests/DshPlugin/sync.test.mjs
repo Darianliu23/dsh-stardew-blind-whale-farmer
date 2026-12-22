@@ -89,7 +89,8 @@ test('第一次推送设置，之后版本号一样就不重复推', async () =>
   await wait(300)
   assert.equal(state.posts.length, 1)
   assert.deepEqual(state.posts[0].settings, {
-    sessionDays: 2, sessionMinutes: 30, freezeTime: true, idleSeconds: 120, forageRadius: 1, companionMode: 'hybrid',
+    sessionDays: 2, sessionMinutes: 30, freezeTime: true, hudOpacity: 1, hudBackgroundOpacity: 0.85, hudX: 0, hudY: 0,
+    idleSeconds: 120, forageRadius: 1, companionMode: 'hybrid',
     allowSpendSharedMoney: false, aiHomeLocation: '', coSleepDefault: '',
     passbyEmoteEnabled: true, passbyEmoteChance: 0.35, passbyEmoteCooldownMinutes: 5,
     idleFollowEnabled: true, idleFollowIntervalSeconds: 180, idleFollowDurationSeconds: 30,

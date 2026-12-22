@@ -234,6 +234,29 @@ namespace BlindWhaleFarmer
             sprite.UpdateSourceRect();
         }
 
+        /// <summary>
+        /// 温泉池边的入口格（TouchAction PoolEntrance）踩一次就在“下水/上岸”之间切换，游戏同时把人往前推一把（挪 16 像素再加速度）。
+        /// 走路是直接写坐标的：被推出入口格又走回来，等于再踩一次，刚下水就上岸了（穿泳衣走得慢时必现）；
+        /// 在水里横着路过入口格，也会被切成上岸。所以一发现切换了，就把人放回推之前的位置、去掉速度，
+        /// 再按接下来往哪走定状态，接着往前走。
+        /// </summary>
+        private static void SettlePoolEntrance(ref bool wasSwimming, Vector2 lastPos, List<Point> path, int i)
+        {
+            if (Player.swimming.Value == wasSwimming)
+                return;
+            Player.xVelocity = 0f;
+            Player.yVelocity = 0f;
+            Player.Position = lastPos;
+            int k = path.IndexOf(Player.TilePoint, Math.Clamp(i - 1, 0, path.Count));
+            if (k >= 0)
+                Player.swimming.Value = InWaterAfterPoolEntrance(path, k);
+            wasSwimming = Player.swimming.Value;
+        }
+
+        /// <summary>path[k] 是温泉入口格：下一步往北就是上岸，其他方向（或者就停在这格）都还在水里。</summary>
+        internal static bool InWaterAfterPoolEntrance(IReadOnlyList<Point> path, int k) =>
+            k + 1 >= path.Count || path[k + 1] != new Point(path[k].X, path[k].Y - 1);
+
         /// <summary>沿路径逐格移动（直接驱动坐标，配合走路动画）。</summary>
         private IEnumerable<object> WalkPath(List<Point> path, Outcome o, bool fieldWork = false, bool abortOnStationaryNpc = false)
         {
@@ -251,6 +274,11 @@ namespace BlindWhaleFarmer
             // 先对齐到当前格，避免半格偏移导致碰撞
             SnapToTile(Player.TilePoint);
             float walkMs = 0;
+            // 从温泉入口格起步不会再触发切换，先把状态定对
+            if (loc is BathHousePool && loc.doesTileHaveProperty(path[0].X, path[0].Y, "TouchAction", "Back") == "PoolEntrance")
+                Player.swimming.Value = InWaterAfterPoolEntrance(path, 0);
+            bool wasSwimming = Player.swimming.Value;
+            var lastPos = Player.Position;
             var passedGates = new List<Fence>();
             var walkTarget = path[^1];
             int replans = 0;
@@ -399,16 +427,17 @@ namespace BlindWhaleFarmer
                         o.Fail("移动途中地点发生了变化");
                         yield break;
                     }
+                    SettlePoolEntrance(ref wasSwimming, lastPos, path, i);
                     var pos = Player.Position;
                     var delta = target - pos;
                     float len = delta.Length();
                     float speed = Math.Clamp(Player.getMovementSpeed(), 2f, 10f);
                     if (len <= speed)
                     {
-                        Player.Position = target;
+                        Player.Position = lastPos = target;
                         break;
                     }
-                    Player.Position = pos + delta / len * speed;
+                    Player.Position = lastPos = pos + delta / len * speed;
                     AnimateWalk(dir, ref walkMs);
                     yield return null;
                 }
@@ -423,6 +452,13 @@ namespace BlindWhaleFarmer
             }
             Player.Halt();
             Player.FarmerSprite.StopAnimation();
+            if (loc is BathHousePool)
+                // 最后一格就是入口时，下水/上岸要过一两帧才切换，等它切完再放手
+                for (int t = 0; t < 5 && Game1.currentLocation == loc; t++)
+                {
+                    yield return null;
+                    SettlePoolEntrance(ref wasSwimming, lastPos, path, path.Count);
+                }
             CloseGatesBehind(loc, passedGates, Player.TilePoint, Player.TilePoint);
             o.Succeed();
         }
@@ -1628,6 +1664,7 @@ namespace BlindWhaleFarmer
                     o.Succeed($"已到达 {targetName}，位置 ({t.X},{t.Y})"
                         + FormatTravelRouteNotes(usedObelisk, obeliskSkippedWhy, usedBoatToIsland, blockedWhy) + doorWaitNote
                         + (WormNote(Loc) is { } worms ? "。" + worms : "") + packNote
+                        + (Loc is BathHousePool && !Player.swimming.Value ? "。走进水里才会回体力和生命：move_to x=13 y=14，然后 wait 泡着（泡着一秒能回好几点）" : "")
                         + (Loc.Name == "FarmCave" && FarmCaveHint() == null ? "。注意：现在山洞里没东西可收（水果没掉、蘑菇还没长好），别在这儿耗时间，直接回去干别的；以后状态里出现山洞提示再来" : ""));
                     yield break;
                 }
@@ -7496,12 +7533,13 @@ namespace BlindWhaleFarmer
                 // 说清楚缺什么、缺多少（以前只说“材料不够或背包满了”，看着像是【留着】的标记在拦）
                 // 用原版 Player.getItemCount(kv.Key) 计数，兼容 -777（任意野生种子）等负数类别材料
                 var lacks = recipe.recipeList
-                    .Select(kv => (name: RecipeIngredientName(kv.Key, recipe), need: kv.Value, have: Player.getItemCount(kv.Key)))
+                    .Select(kv => (id: kv.Key, name: RecipeIngredientName(kv.Key, recipe), need: kv.Value, have: Player.getItemCount(kv.Key)))
                     .Where(t => t.have < t.need)
-                    .Select(t => $"{t.name} 还差 {t.need - t.have}（要 {t.need}，有 {t.have}）").ToList();
+                    .Select(t => $"{t.name} 还差 {t.need - t.have}（要 {t.need}，有 {t.have}{Util.InChestsNote(t.id)}）").ToList();
+                string takeFirst = lacks.Any(l => l.Contains("箱子里有")) ? "。箱子里有的先用 take_items 取出来，还差的再去找" : "";
                 string need = string.Join("、", recipe.recipeList.Select(kv => $"{RecipeIngredientName(kv.Key, recipe)} x{kv.Value}"));
                 yield return ActionResult.Fail(lacks.Count > 0
-                    ? $"材料不够，{recipe.DisplayName} 需要：{need}；{string.Join("、", lacks)}。标了【留着】的材料制作时照样能用，不是它拦的"
+                    ? $"材料不够，{recipe.DisplayName} 需要：{need}；{string.Join("、", lacks)}{takeFirst}。标了【留着】的材料制作时照样能用，不是它拦的"
                     : $"背包满了，{recipe.DisplayName} 做出来放不下（材料够）：先空出一格");
             }
         }

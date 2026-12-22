@@ -98,6 +98,18 @@ namespace BlindWhaleFarmer
         /// <summary>在屏幕左上角显示 AI 的想法和当前动作。</summary>
         public bool ShowHud { get; set; } = true;
 
+        /// <summary>状态面板文字的不透明度：1 = 完全看得清，0 = 看不见。</summary>
+        public float HudOpacity { get; set; } = 1f;
+
+        /// <summary>状态面板底板和边框的不透明度：1 = 完全不透，0 = 只剩文字。</summary>
+        public float HudBackgroundOpacity { get; set; } = 0.85f;
+
+        /// <summary>状态面板的横向位置（百分比）：0 = 最左，50 = 居中，100 = 最右。</summary>
+        public int HudX { get; set; } = 0;
+
+        /// <summary>状态面板的纵向位置（百分比）：0 = 最上，50 = 居中，100 = 最下。</summary>
+        public int HudY { get; set; } = 0;
+
         /// <summary>自动点掉出货结算界面、无需选择的升级界面。</summary>
         public bool AutoConfirmNightMenus { get; set; } = true;
 

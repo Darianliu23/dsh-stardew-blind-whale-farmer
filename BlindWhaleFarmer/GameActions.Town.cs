@@ -1065,7 +1065,7 @@ namespace BlindWhaleFarmer
             {
                 int have = Player.Items.CountId(ItemRegistry.QualifyItemId(m.ItemId) ?? m.ItemId);
                 if (have < m.Amount)
-                    miss.Add($"{Util.ObjectName(m.ItemId)}差 {m.Amount - have}（身上 {have}/{m.Amount}）");
+                    miss.Add($"{Util.ObjectName(m.ItemId)}差 {m.Amount - have}（身上 {have}/{m.Amount}{Util.InChestsNote(m.ItemId)}）");
             }
             return miss.Count > 0 ? string.Join("、", miss) : "材料或钱";
         }

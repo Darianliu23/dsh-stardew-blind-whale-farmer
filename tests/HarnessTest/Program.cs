@@ -67,6 +67,8 @@ partial class Program
         TestVolcanoTravel(asm);
         TestNpcWhere(asm);
         TestCoopLink(asm);
+        TestPoolEntrance(asm);
+        TestHudPosition(asm);
         TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);
         TestDestroyedJojaTravel(asm, tActions);

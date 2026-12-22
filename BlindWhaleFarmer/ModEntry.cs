@@ -368,6 +368,14 @@ namespace BlindWhaleFarmer
                 Config.McpIdleSeconds = Math.Clamp(idle.GetValue<int>(), 10, 3600);
             if (s["forageRadius"] is { } fr)
                 GameActions.ForageRadius = Config.ForageRadius = Math.Clamp(fr.GetValue<int>(), 0, 10);
+            if (s["hudOpacity"] is { } hudText)
+                Config.HudOpacity = Math.Clamp((float)hudText.GetValue<double>(), 0f, 1f);
+            if (s["hudBackgroundOpacity"] is { } hudBack)
+                Config.HudBackgroundOpacity = Math.Clamp((float)hudBack.GetValue<double>(), 0f, 1f);
+            if (s["hudX"] is { } hudX)
+                Config.HudX = Math.Clamp(hudX.GetValue<int>(), 0, 100);
+            if (s["hudY"] is { } hudY)
+                Config.HudY = Math.Clamp(hudY.GetValue<int>(), 0, 100);
             if (s["allowChat"] is { } chat)
                 GameActions.AllowChat = Config.AllowChat = chat.GetValue<bool>();
             if (s["allowSpendSharedMoney"] is { } sharedMoney)
@@ -848,7 +856,7 @@ namespace BlindWhaleFarmer
             {
                 bool mcp = !Agent.Running && McpPlaying && !PlayerInControl;
                 // 联机时 SetTimeFrozen 什么都不做，时间照走：HUD 只在真冻住了的时候说“时间已冻结”
-                Hud.Draw(b, Agent.Running || mcp, Agent.IsThinking || (mcp && !MainThread.IsBusy), mcp, timeFrozenByUs);
+                Hud.Draw(b, Agent.Running || mcp, Agent.IsThinking || (mcp && !MainThread.IsBusy), mcp, timeFrozenByUs, Config);
             }
             catch (Exception ex)
             {
@@ -857,7 +865,7 @@ namespace BlindWhaleFarmer
         }
     }
 
-    /// <summary>屏幕左上角的小面板：显示 AI 状态、想法和当前动作。</summary>
+    /// <summary>屏幕上的小面板（默认在左上角）：显示 AI 状态、想法和当前动作。</summary>
     internal sealed class Hud
     {
         private readonly object sync = new();
@@ -906,7 +914,16 @@ namespace BlindWhaleFarmer
             : timeFrozen ? "[MCP 客户端思考中，时间已冻结]"
             : "[MCP 客户端思考中，时间照常走]";
 
-        public void Draw(SpriteBatch b, bool running, bool thinking, bool viaMcp = false, bool timeFrozen = false)
+        /// <summary>面板左上角的坐标：百分比 0 贴左/上边，100 贴右/下边，都留 8 像素；放不下就贴左/上边。</summary>
+        internal static Point PanelPosition(int viewWidth, int viewHeight, int width, int height, int percentX, int percentY)
+        {
+            const int margin = 8;
+            static int At(int view, int size, int percent) =>
+                margin + Math.Max(0, view - size - margin * 2) * Math.Clamp(percent, 0, 100) / 100;
+            return new Point(At(viewWidth, width, percentX), At(viewHeight, height, percentY));
+        }
+
+        public void Draw(SpriteBatch b, bool running, bool thinking, bool viaMcp, bool timeFrozen, ModConfig config)
         {
             string s, t, a, prev;
             lock (sync)
@@ -935,25 +952,27 @@ namespace BlindWhaleFarmer
 
             float lineH = font.LineSpacing;
             int height = (int)(lines.Count * lineH) + 20;
-            int x = 8, y = 8;
+            var (x, y) = PanelPosition(Game1.uiViewport.Width, Game1.uiViewport.Height, width, height, config.HudX, config.HudY);
             // 矿洞/火山地牢的层数画在左上角（titleSafeArea.Left+16, Top+16，字高 SpriteText.getHeightOfString），HUD 往下让开，别盖住它
             try
             {
                 if (Game1.currentLocation is StardewValley.Locations.MineShaft || Game1.currentLocation is StardewValley.Locations.VolcanoDungeon)
                 {
                     var safe = StardewValley.Extensions.FrameworkExtensions.GetTitleSafeArea(Game1.game1.GraphicsDevice.Viewport);
-                    y = Math.Max(y, safe.Top + 16 + StardewValley.BellsAndWhistles.SpriteText.getHeightOfString("0") + 12);
+                    // 面板挪到右边就不会盖住层数，不用让
+                    if (x < safe.Left + 16 + StardewValley.BellsAndWhistles.SpriteText.getWidthOfString("0000"))
+                        y = Math.Max(y, safe.Top + 16 + StardewValley.BellsAndWhistles.SpriteText.getHeightOfString("0") + 12);
                 }
             }
             catch
             {
                 // 取不到就保持原位
             }
-            IClickableMenu.drawTextureBox(b, Game1.menuTexture, new Rectangle(0, 256, 60, 60), x, y, width, height, Color.White * 0.85f, 1f, false);
+            IClickableMenu.drawTextureBox(b, Game1.menuTexture, new Rectangle(0, 256, 60, 60), x, y, width, height, Color.White * Math.Clamp(config.HudBackgroundOpacity, 0f, 1f), 1f, false);
             float cy = y + 10;
             foreach (var line in lines)
             {
-                b.DrawString(font, Sanitize(line), new Vector2(x + 12, cy), Game1.textColor);
+                b.DrawString(font, Sanitize(line), new Vector2(x + 12, cy), Game1.textColor * Math.Clamp(config.HudOpacity, 0f, 1f));
                 cy += lineH;
             }
         }

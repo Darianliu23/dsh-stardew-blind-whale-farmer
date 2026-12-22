@@ -34,6 +34,14 @@ namespace BlindWhaleFarmer
             return found.Count == 0 ? null : string.Join("、", found);
         }
 
+        /// <summary>材料不够时补一句箱子里有没有：有就返回“，箱子里有 地点(x,y) 几个”，没有（或是“任意某类”的材料）返回空字符串。</summary>
+        internal static string InChestsNote(string itemId)
+        {
+            if (string.IsNullOrEmpty(itemId) || itemId.StartsWith('-'))
+                return "";
+            return ItemInChests(ItemRegistry.QualifyItemId(itemId) ?? itemId) is string where ? "，箱子里有 " + where : "";
+        }
+
         /// <summary>统计所有玩家箱子里满足条件的物品总数。</summary>
         internal static int CountInChests(Func<Item, bool> match)
         {

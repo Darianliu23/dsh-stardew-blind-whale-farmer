@@ -116,7 +116,7 @@ test('模组 config.json 的字段对应', () => {
   writeFileSync(join(dir2, 'StardewModdingAPI.exe'), '')
   mkdirSync(join(dir2, 'Mods', 'BlindWhaleFarmer'), { recursive: true })
   writeFileSync(join(dir2, 'Mods', 'BlindWhaleFarmer', 'config.json'), '﻿' + JSON.stringify({
-    SessionDays: 2, McpFreezeTime: false, McpIdleSeconds: 300, ForageRadius: 3, CompanionMode: 'solo',
+    SessionDays: 2, McpFreezeTime: false, McpIdleSeconds: 300, HudOpacity: 0.7, HudBackgroundOpacity: 0.4, HudX: 100, HudY: 50, ForageRadius: 3, CompanionMode: 'solo',
     CoSleepDefault: 'random', PassbyEmoteEnabled: false, PassbyEmoteChance: 0.5, PassbyEmoteCooldownMinutes: 10,
     IdleFollowEnabled: false, IdleFollowIntervalSeconds: 240, IdleFollowDurationSeconds: 45,
     ExtraInstructions: '钓鱼', GuideFile: 'guide/攻略.md', McpPort: 18085, GuideOverrides: { 钓鱼: '我的钓鱼攻略' }, ApiKey: 'secret',
@@ -125,6 +125,7 @@ test('模组 config.json 的字段对应', () => {
   assert.equal(s.sessionDays, 2)
   assert.equal(s.freezeTime, false)
   assert.equal(s.idleSeconds, 300)
+  assert.deepEqual([s.hudOpacity, s.hudBackgroundOpacity, s.hudX, s.hudY], [0.7, 0.4, 100, 50])
   assert.equal(s.forageRadius, 3)
   assert.equal(s.companionMode, 'solo')
   assert.equal(s.coSleepDefault, 'random')

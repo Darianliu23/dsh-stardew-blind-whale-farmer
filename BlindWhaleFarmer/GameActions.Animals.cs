@@ -369,6 +369,9 @@ namespace BlindWhaleFarmer
 
         private static string HayShortageHint()
         {
+            // 干草常被整理进箱子：先说箱子里有，别让 AI 白跑去买
+            if (Util.ItemInChests("(O)178") is string inChest)
+                return $"箱子里有干草：{inChest}，先用 take_items 取出来，再 care_animals 一次就会放进食槽";
             var farm = Util.TryGetFarm();
             return farm != null && HayStorage(HayLocations(farm)).silos > 0 && farm.terrainFeatures.Pairs.Any(p => IsHayGrass(p.Value))
                 ? "有筒仓、农场上有草，先用 cut_hay 补干草，不够再去 Marnie 那里买"
