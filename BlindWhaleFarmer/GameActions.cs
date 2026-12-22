@@ -31,10 +31,12 @@ namespace BlindWhaleFarmer
             this.reflection = reflection;
             this.observer = observer;
             sharedObserver = observer;
+            sharedReflection = reflection;
         }
 
         /// <summary>给静态的 Blocked 用：界面挡住动作时，把界面内容直接写进报错。</summary>
         private static Observer sharedObserver;
+        private static IReflectionHelper sharedReflection;
 
         private static Farmer Player => Game1.player;
         private static GameLocation Loc => Game1.currentLocation;
@@ -600,13 +602,13 @@ namespace BlindWhaleFarmer
             try
             {
                 int now = Game1.timeOfDay;
-                var sched = n.Schedule;
-                if (sched == null || sched.Count == 0)
+                var sched = TodayStops(n);
+                if (sched.Count == 0)
                     return $"{n.displayName} 今天没有日程表，一般待在 {n.DefaultMap}";
-                var next = sched.Where(kv => kv.Key > now).OrderBy(kv => kv.Key).Take(4)
-                    .Select(kv => $"{Util.TimeString(kv.Key)} 去 {kv.Value.targetLocationName}").ToList();
+                var next = sched.Where(s => s.Time > now).Take(4)
+                    .Select(s => $"{Util.TimeString(s.Time)} 去 {s.Location}").ToList();
                 return next.Count == 0
-                    ? $"{n.displayName} 今天的日程已经走完，会留在 {n.currentLocation?.NameOrUniqueName ?? n.DefaultMap}（晚上通常回家睡觉）"
+                    ? $"{n.displayName} 今天的日程已经走完，会留在 {SpotOf(n).Location ?? n.DefaultMap}（晚上通常回家睡觉）"
                     : $"按 {n.displayName} 今天的日程：{string.Join("，", next)}。可以先去那里等，或到时候再找";
             }
             catch
@@ -2667,47 +2669,18 @@ namespace BlindWhaleFarmer
                 {
                     // 不在这张地图（或同图但不在同一静态连通区，如矿洞的采石场矿洞口 vs 矮人所在主矿洞口）：先找到他在哪，再走过去
                     var villager = FindVillager(npcName);
-                    var where = villager?.currentLocation;
-                    if (villager == null || where == null)
+                    if (villager?.currentLocation == null)
                     {
                         yield return ActionResult.Fail($"找不到叫“{npcName}”的人（名字可以用中文或英文）");
                         yield break;
                     }
-                    if (ModSupport.IsWarpRoom(where.NameOrUniqueName))
-                    {
-                        yield return ActionResult.Fail($"{villager.displayName} 这会儿还没在镇上出场（在后台等待区 {where.NameOrUniqueName}，进不去）。{NpcScheduleHint(villager)}");
-                        yield break;
-                    }
-                    // 村民会走动：到了发现他已经走了，就再查一次他在哪、再追（最多 3 趟）
-                    for (int attempt = 0; attempt < 3 && npc == null; attempt++)
-                    {
-                        where = villager.currentLocation;
-                        if (where == null)
-                            break;
-                        if (Loc != where || !Exits.IsSameArea(Loc, Player.TilePoint, villager.TilePoint))
-                        {
-                            var go = new Outcome();
-                            foreach (var s in TravelInner(where.NameOrUniqueName, go, targetTile: villager.TilePoint))
-                                yield return s;
-                            if (!go.Ok)
-                            {
-                                yield return ActionResult.Fail($"{villager.displayName} 现在在 {where.NameOrUniqueName}，走过去失败：{go.Message}。{NpcScheduleHint(villager)}");
-                                yield break;
-                            }
-                        }
-                        // 刚进新地图时村民列表还没刷新（联机时尤其慢）：先等几秒再找，找不到才算他走了再去追。
-                        // 同时按名字找，不只比对象：联机时农场工人手里的那个 NPC 对象和地图里的可能不是同一个
-                        for (int wait = 0; wait < 5 * 60; wait++)
-                        {
-                            npc = Loc.characters.FirstOrDefault(c => c == villager || c.Name == villager.Name);
-                            if (npc != null)
-                                break;
-                            yield return null;
-                        }
-                    }
+                    var near = new Outcome();
+                    foreach (var s in ApproachVillager(villager, near))
+                        yield return s;
+                    npc = near.Ok ? VillagerHere(villager.Name) : null;
                     if (npc == null)
                     {
-                        yield return ActionResult.Fail($"追了几趟，到了 {Loc.NameOrUniqueName}，但 {villager.displayName} 又走到别处了（现在在 {villager.currentLocation?.NameOrUniqueName ?? "路上"}）。{NpcScheduleHint(villager)}");
+                        yield return ActionResult.Fail(near.Ok ? $"{villager.displayName} 刚走开了，再试一次" : near.Message);
                         yield break;
                     }
                 }

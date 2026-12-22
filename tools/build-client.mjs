@@ -11,6 +11,7 @@
 
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { COOP_ROUTE } from '../lib/coop.js'
 import { Config, GUIDE_FIELDS, name as packageName } from '../lib/index.js'
 
 /** 卡片上的短标题和分组（和 docs/dsh-plugin.md 的设置表一致）。 */
@@ -88,6 +89,7 @@ export function buildClient() {
   const fields = buildFields()
   return TEMPLATE
     .replaceAll('__PACKAGE__', JSON.stringify(packageName))
+    .replace('__COOP_ROUTE__', JSON.stringify(COOP_ROUTE))
     .replace('__FIELDS__', JSON.stringify(fields, null, 2).replaceAll('\n', '\n\t\t'))
     .replace('__GROUPS__', JSON.stringify(GROUPS))
 }
@@ -103,6 +105,7 @@ window.__ModuleLoader__.load({
 \t\tconst PACKAGE = __PACKAGE__;
 \t\t/** 插件页按 "<包名>#<行 id>" 找配置卡片；cordis.patch.yml 里这一行的 id 就是包名。 */
 \t\tconst ROW_KEY = PACKAGE + "#" + PACKAGE;
+\t\tconst COOP_ROUTE = __COOP_ROUTE__;
 \t\tconst GROUPS = __GROUPS__;
 \t\tconst FIELDS = __FIELDS__;
 
@@ -157,6 +160,32 @@ window.__ModuleLoader__.load({
 \t\t\tif (field.min !== undefined && value < field.min) return "不能小于 " + field.min;
 \t\t\tif (field.max !== undefined && value > field.max) return "不能大于 " + field.max;
 \t\t\treturn null;
+\t\t}
+
+\t\t/** 一键联机：按一下，插件在后台开好两个游戏窗口；这里每 2 秒看一次进展。 */
+\t\tfunction CoopCard() {
+\t\t\tconst [job, setJob] = React.useState({ running: false, text: "" });
+\t\t\tconst ask = async (options) => {
+\t\t\t\ttry {
+\t\t\t\t\tconst res = await fetch(COOP_ROUTE, options);
+\t\t\t\t\tconst body = await res.json();
+\t\t\t\t\tsetJob(res.ok ? body : { running: false, text: "失败：" + (body.error || "HTTP " + res.status) });
+\t\t\t\t} catch (error) {
+\t\t\t\t\tsetJob({ running: false, text: "失败：连不上插件（" + (error && error.message ? error.message : String(error)) + "），重启一次 DSH 再试" });
+\t\t\t\t}
+\t\t\t};
+\t\t\tReact.useEffect(() => { ask(); }, []);
+\t\t\tReact.useEffect(() => {
+\t\t\t\tif (!job.running) return;
+\t\t\t\tconst timer = setInterval(() => ask(), 2000);
+\t\t\t\treturn () => clearInterval(timer);
+\t\t\t}, [job.running]);
+\t\t\treturn h("section", { style: box },
+\t\t\t\th("h4", { style: { margin: "0 0 4px" } }, "和 AI 联机"),
+\t\t\t\th("div", { style: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", margin: "12px 0" } },
+\t\t\t\t\th("button", { type: "button", style: button, disabled: job.running, onClick: () => { setJob({ running: true, text: "准备中" }); ask({ method: "POST", headers: { "x-stardew-coop": "1" } }); } }, job.running ? "正在联机…" : "一键联机"),
+\t\t\t\t\tjob.text ? h("span", { style: { flex: "1 1 260px" } }, job.text) : null),
+\t\t\t\th("p", { style: hint }, "在这台电脑上开两个游戏窗口，你用一个，AI 用一个。游戏已经开着也可以点。开好后在标着“你的窗口”的游戏里照平时读档，AI 会自己进来。农场上要有一间空的联机小屋（请罗宾建）。"));
 \t\t}
 
 \t\tfunction ConfigCard(props) {
@@ -224,6 +253,7 @@ window.__ModuleLoader__.load({
 \t\t\t};
 
 \t\t\treturn h("div", null,
+\t\t\t\th(CoopCard),
 \t\t\t\tGROUPS.map(([id, title]) => h("section", { key: id, style: box },
 \t\t\t\t\th("h4", { style: { margin: "0 0 4px" } }, title),
 \t\t\t\t\tFIELDS.filter((f) => f.group === id).map(row))),

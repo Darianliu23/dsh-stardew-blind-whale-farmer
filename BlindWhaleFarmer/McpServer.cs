@@ -177,6 +177,11 @@ namespace BlindWhaleFarmer
                     await HandleThought(req, resp);
                     return;
                 }
+                if (req.Url?.AbsolutePath.TrimEnd('/') == "/coop")
+                {
+                    await HandleCoop(req, resp);
+                    return;
+                }
                 if (req.Url?.AbsolutePath.TrimEnd('/') != "/mcp")
                 {
                     await Write(resp, 404, null);
@@ -610,7 +615,7 @@ namespace BlindWhaleFarmer
                     var (worldReady, builtText) = await mod.MainThread.Invoke(() =>
                     {
                         if (!Context.IsWorldReady)
-                            return (false, "游戏还没有进入存档（在标题画面或正在加载）。请玩家先读取存档。");
+                            return (false, mod.Coop?.TitleNote() ?? "游戏还没有进入存档（在标题画面或正在加载）。请玩家先读取存档。");
                         if (GameActions.IsClientDisconnected())
                             return (false, "【联机已断开】" + GameActions.ClientDisconnectedMessage);
                         mod.Agent?.SyncNotesMilestones();
@@ -854,6 +859,8 @@ namespace BlindWhaleFarmer
         {
             if (Context.IsWorldReady)
                 return $"成功：已经在存档里了（{Game1.player.Name} 的{Game1.player.farmName.Value}农场，存档 {Constants.SaveFolderName}），不用读档";
+            if (mod.Coop?.TitleNote() is string coopNote)
+                return "失败：不用读档。" + coopNote;
             if (Game1.activeClickableMenu is not TitleMenu || Game1.gameMode != Game1.titleScreenGameMode)
                 return "失败：现在不在标题画面（游戏正在启动或正在读档），等 10 秒再用 get_state 看看";
             // 标题菜单在 ticksUntilLanguageLoad 从 0 变为 -1 时才应用启动语言。
@@ -1001,6 +1008,67 @@ namespace BlindWhaleFarmer
             string thought = SanitizeThought(raw);
             mod.Hud?.SetThought(thought);
             await Write(resp, 200, new JsonObject { ["ok"] = true, ["thought"] = thought });
+        }
+
+        /// <summary>
+        /// /coop：一键联机用。GET 返回这个窗口的状态（见 CoopLink.Status）；
+        /// POST {action:"player", port} 把这个窗口改成玩家的窗口、换到新端口；POST {action:"join", peerPort, farmhand, newName} 让 AI 的窗口去加入。
+        /// 只监听 127.0.0.1，并拒绝外部网页来源（Origin 检查在 Handle 里）。
+        /// </summary>
+        private async Task HandleCoop(HttpListenerRequest req, HttpListenerResponse resp)
+        {
+            if (req.HttpMethod == "GET")
+            {
+                await Write(resp, 200, JsonNode.Parse(mod.Coop.Status));
+                return;
+            }
+            if (req.HttpMethod != "POST")
+            {
+                resp.AddHeader("Allow", "GET, POST");
+                await Write(resp, 405, null);
+                return;
+            }
+            string body;
+            using (var rd = new StreamReader(req.InputStream, Encoding.UTF8))
+                body = await rd.ReadToEndAsync();
+            JsonObject msg = null;
+            try
+            {
+                msg = JsonNode.Parse(body) as JsonObject;
+            }
+            catch
+            {
+                // 下面统一回 400
+            }
+            string Text(string key) => msg?[key] is JsonValue v && v.TryGetValue(out string s) ? s : "";
+            int PortOf(string key) => msg?[key] is JsonValue v && v.TryGetValue(out int p) && p is > 0 and < 65536 ? p : 0;
+            string error;
+            switch (Text("action"))
+            {
+                case "player":
+                    int port = PortOf("port") is > 0 and var given ? given : Port;
+                    error = await mod.MainThread.Invoke(() => mod.BecomePlayerWindow(port)).ConfigureAwait(false);
+                    break;
+                case "join":
+                    error = await mod.MainThread.Invoke(() =>
+                    {
+                        if (mod.Coop.Role != CoopRole.Ai)
+                            return "这不是 AI 的窗口";
+                        mod.Coop.Join(PortOf("peerPort"), Text("farmhand"), Text("newName"));
+                        return null;
+                    }).ConfigureAwait(false);
+                    break;
+                default:
+                    await Write(resp, 400, new JsonObject { ["error"] = "需要 {\"action\": \"player\" 或 \"join\"}" });
+                    return;
+            }
+            await Write(resp, 200, new JsonObject { ["ok"] = error == null, ["error"] = error, ["port"] = mod.EffectivePort });
+            // 已经换到新端口：等回复发出去再关掉这一个，把端口让出来
+            if (mod.Mcp != this)
+            {
+                await Task.Delay(300).ConfigureAwait(false);
+                Dispose();
+            }
         }
 
         private JsonObject SettingsSnapshot(string message)

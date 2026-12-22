@@ -750,12 +750,13 @@ namespace BlindWhaleFarmer
             {
                 var bNames = new List<string>();
                 var bDetails = new List<string>();
+                var birthdaySeen = new HashSet<string>();
                 Utility.ForEachVillager(n =>
                 {
-                    if (n.isBirthday() && n.CanSocialize)
+                    if (n.isBirthday() && n.CanSocialize && !GameActions.IsShadowVillager(n, birthdaySeen))
                     {
                         bNames.Add(n.displayName);
-                        string where = n.currentLocation?.NameOrUniqueName ?? "未知";
+                        string where = GameActions.WhereText(n);
                         string capTag = Game1.player.friendshipData.TryGetValue(n.Name, out var bf)
                             ? GameActions.ShortFriendshipCapTag(n, bf) : null;
                         bDetails.Add(capTag != null
@@ -2209,12 +2210,17 @@ namespace BlindWhaleFarmer
             var byLocation = new Dictionary<string, List<string>>();
             int total = 0, unmet = 0, untalked = 0;
             var birthdayElsewhere = new List<string>();
+            var seen = new HashSet<string>();
+            bool anyEstimated = false;
             Utility.ForEachVillager(n =>
             {
                 if (n.CanSocialize && n.currentLocation != null && n.currentLocation != here && !n.IsInvisible
                     && n.TilePoint.X >= 0 && n.TilePoint.Y >= 0
-                    && !ModSupport.IsWarpRoom(n.currentLocation.NameOrUniqueName))
+                    && !GameActions.IsShadowVillager(n, seen)
+                    && GameActions.SpotOf(n, estimate: false) is var spot && spot.Location != null
+                    && !ModSupport.IsWarpRoom(spot.Location))
                 {
+                    anyEstimated |= !spot.Live;
                     total++;
                     string mark = "";
                     if (!Game1.player.friendshipData.TryGetValue(n.Name, out var f))
@@ -2227,7 +2233,7 @@ namespace BlindWhaleFarmer
                         mark = "✓";
                     else
                         untalked++;
-                    string key = n.currentLocation.NameOrUniqueName;
+                    string key = spot.Known ? spot.Location : "位置不明";
                     if (n.isBirthday())
                     {
                         mark += "【生日】";
@@ -2248,7 +2254,7 @@ namespace BlindWhaleFarmer
                 return;
             }
             var body = new StringBuilder();
-            body.AppendLine("其他地点的村民（✓=今天聊过，未认识的标出来了；interact/give_gift 传名字会自动走过去）：");
+            body.AppendLine($"其他地点的村民（✓=今天聊过，未认识的标出来了；interact/give_gift 传名字会自动走过去{(anyEstimated ? "；联机时别的地图看不到实时位置，这里按今天日程推算" : "")}）：");
             foreach (var (location, names) in byLocation.OrderByDescending(kv => kv.Value.Count).ThenBy(kv => kv.Key, StringComparer.Ordinal))
                 body.AppendLine($"  {location}：{string.Join("、", names)}");
             string shown = Once("villagers", body.ToString().TrimEnd(), record: record, forceFull: forceFull);

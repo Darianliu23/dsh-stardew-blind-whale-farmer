@@ -65,6 +65,8 @@ partial class Program
         TestGiftInfoReverse(tActions, schema, readOnly);
         TestSveCompat(asm);
         TestVolcanoTravel(asm);
+        TestNpcWhere(asm);
+        TestCoopLink(asm);
         TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);
         TestDestroyedJojaTravel(asm, tActions);

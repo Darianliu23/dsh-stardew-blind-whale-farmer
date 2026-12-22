@@ -67,7 +67,7 @@ namespace BlindWhaleFarmer
                 all.Add(n);
                 return true;
             });
-            return PickBestNpcMatch(all, name);
+            return PreferLive(PickBestNpcMatch(all, name));
         }
 
         /// <summary>
@@ -336,7 +336,7 @@ namespace BlindWhaleFarmer
                 var info = new GiftCandidateNpc(
                     n.Name,
                     string.IsNullOrWhiteSpace(n.displayName) ? n.Name : n.displayName,
-                    n.currentLocation.NameOrUniqueName,
+                    SpotOf(n, estimate: false).Location,
                     n.CanSocialize,
                     n.isBirthday(),
                     met && f.IsMarried(),
@@ -415,7 +415,7 @@ namespace BlindWhaleFarmer
             string bdaySuffix = npc.isBirthday()
                 ? (capNote != null ? "，就是今天（但好感已封顶，生日礼物也不再加好感）" : "，就是今天！生日礼物好感 x8")
                 : "";
-            lines.Add($"{npc.displayName}（{npc.Name}）生日：{birthday}{bdaySuffix}，现在在 {npc.currentLocation?.NameOrUniqueName ?? "?"}{(StardewModdingAPI.Context.IsMultiplayer && !Game1.IsMasterGame ? "（联机时你看到的村民位置可能是旧的，到了那里没人就去别处找，get_state 的“人物”只列同一张地图上的）" : "")}");
+            lines.Add($"{npc.displayName}（{npc.Name}）生日：{birthday}{bdaySuffix}，现在在 {WhereText(npc)}");
             if (met)
             {
                 lines.Add($"好感 {f.Points / 250} 心（{f.Points} 点），本周已送 {f.GiftsThisWeek}/2，今天{(f.GiftsToday > 0 ? "已经送过" : "还没送")}");
@@ -527,21 +527,12 @@ namespace BlindWhaleFarmer
             // 路上别举着任务物品（会被路过的村民当礼物收走），到他旁边 Interact 再拿出来
             PutAwayHeldItem();
             var o = new Outcome();
-            var npcLoc = npc.currentLocation;
-            if (npcLoc != null && ModSupport.IsWarpRoom(npcLoc.NameOrUniqueName))
+            foreach (var s in ApproachVillager(npc, o))
+                yield return s;
+            if (!o.Ok)
             {
-                yield return ActionResult.Fail($"{npc.displayName} 这会儿还没在镇上出场（在后台等待区 {npcLoc.NameOrUniqueName}，进不去）。{NpcScheduleHint(npc)}");
+                yield return ActionResult.Fail($"去找 {npc.displayName} 交任务没成：{o.Message}");
                 yield break;
-            }
-            if (npcLoc != null && (npcLoc != Loc || !Exits.IsSameArea(Loc, Player.TilePoint, npc.TilePoint)))
-            {
-                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o, targetTile: npc.TilePoint))
-                    yield return s;
-                if (!o.Ok)
-                {
-                    yield return ActionResult.Fail($"去 {npc.displayName} 那里（{npcLoc.NameOrUniqueName}）交任务失败：{o.Message}");
-                    yield break;
-                }
             }
             ActionResult final = null;
             foreach (var s in Interact(null, null, npc.Name, itemName))
@@ -703,21 +694,12 @@ namespace BlindWhaleFarmer
             PutAwayHeldItem();
 
             var o = new Outcome();
-            var npcLoc = npc.currentLocation;
-            if (npcLoc != null && ModSupport.IsWarpRoom(npcLoc.NameOrUniqueName))
+            foreach (var s in ApproachVillager(npc, o))
+                yield return s;
+            if (!o.Ok)
             {
-                yield return ActionResult.Fail($"{npc.displayName} 这会儿还没在镇上出场（在后台等待区 {npcLoc.NameOrUniqueName}，进不去）。{NpcScheduleHint(npc)}");
+                yield return ActionResult.Fail($"去找 {npc.displayName} 送礼没成，礼物还在背包里：{o.Message}");
                 yield break;
-            }
-            if (npcLoc != null && (npcLoc != Loc || !Exits.IsSameArea(Loc, Player.TilePoint, npc.TilePoint)))
-            {
-                foreach (var s in TravelInner(npcLoc.NameOrUniqueName, o, targetTile: npc.TilePoint))
-                    yield return s;
-                if (!o.Ok)
-                {
-                    yield return ActionResult.Fail($"去 {npc.displayName} 那里（{npcLoc.NameOrUniqueName}）失败：{o.Message}");
-                    yield break;
-                }
             }
 
             // 背包顺序可能在路上变了，按名字重新找

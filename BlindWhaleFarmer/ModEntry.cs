@@ -23,6 +23,9 @@ namespace BlindWhaleFarmer
         internal PlaySession Session;
         internal Agent Agent;
         internal McpServer Mcp;
+        internal CoopLink Coop;
+        /// <summary>MCP 服务器实际用的端口：一键联机开的窗口由环境变量指定，不写进 config.json。</summary>
+        internal int EffectivePort;
         internal readonly Hud Hud = new();
 
         /// <summary>主线程每帧更新的游戏时间字符串，供后台线程写日志。</summary>
@@ -75,7 +78,9 @@ namespace BlindWhaleFarmer
             Directory.CreateDirectory(Path.Combine(helper.DirectoryPath, "logs"));
             transcriptPath = Path.Combine(helper.DirectoryPath, "logs", $"transcript-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 
+            LogStartup("准备打聊天补丁");
             PatchChat();
+            LogStartup("聊天补丁处理完");
             chatInput = new ChatInput(Monitor);
             GameActions.Mode = GameActions.NormalizeMode(Config.CompanionMode);
             GameActions.AllowChat = Config.AllowChat;
@@ -144,11 +149,21 @@ namespace BlindWhaleFarmer
                 Agent.NotesReminder.Reset();
                 Agent.Stop("回到了标题画面");
             };
-            helper.Events.GameLoop.GameLaunched += (_, _) => RestorePauseOptionIfNeeded();
+            helper.Events.GameLoop.GameLaunched += (_, _) =>
+            {
+                LogStartup("GameLaunched 开始");
+                RestorePauseOptionIfNeeded();
+                LogStartup("GameLaunched 结束");
+            };
             helper.Events.GameLoop.Saved += (_, _) => OnSavedPauseOption();
             helper.Events.Input.ButtonPressed += OnButtonPressed;
             helper.Events.Display.RenderedHud += (_, e) => DrawHud(e.SpriteBatch);
-            helper.Events.Display.RenderedActiveMenu += (_, e) => DrawHud(e.SpriteBatch);
+            helper.Events.Display.RenderedActiveMenu += (_, e) =>
+            {
+                DrawHud(e.SpriteBatch);
+                if (Context.ScreenId == 0)
+                    Coop?.DrawBanner(e.SpriteBatch);
+            };
 
             helper.ConsoleCommands.Add("dsai_start", "启动 DeepSeek AI。", (_, _) => Agent.Start());
             helper.ConsoleCommands.Add("dsai_stop", "停止 DeepSeek AI。", (_, _) => Agent.Stop("手动停止"));
@@ -175,20 +190,61 @@ namespace BlindWhaleFarmer
 
             Monitor.Log($"大肥鱼种白饭 Blind Whale Farmer 已加载。进入存档后按 {Config.ToggleKey} 启动/停止 AI。", LogLevel.Info);
 
-            if (Config.EnableMcp)
+            Coop = new CoopLink(this);
+            EffectivePort = CoopLink.ParsePort(Environment.GetEnvironmentVariable(CoopLink.PortVariable)) ?? Config.McpPort;
+            if (Config.EnableMcp || Coop.Role != CoopRole.None)
             {
                 try
                 {
-                    Mcp = new McpServer(this, Config.McpPort);
+                    Mcp = new McpServer(this, EffectivePort);
                     Mcp.Start();
-                    Monitor.Log($"MCP 服务器已启动：http://127.0.0.1:{Config.McpPort}/mcp （WorkBuddy 等 MCP 客户端可以连这个地址来玩）", LogLevel.Info);
+                    Monitor.Log($"MCP 服务器已启动：http://127.0.0.1:{EffectivePort}/mcp （WorkBuddy 等 MCP 客户端可以连这个地址来玩）", LogLevel.Info);
                 }
                 catch (Exception ex)
                 {
                     Mcp = null;
-                    Monitor.Log($"MCP 服务器启动失败（端口 {Config.McpPort} 可能被占用，可在 config.json 改 McpPort）：{ex.Message}", LogLevel.Warn);
+                    Monitor.Log($"MCP 服务器启动失败（端口 {EffectivePort} 可能被占用，可在 config.json 改 McpPort）：{ex.Message}", LogLevel.Warn);
                 }
             }
+        }
+
+        /// <summary>
+        /// 一键联机：这个窗口原来由 AI 在用，改成玩家的窗口。换到新端口听，把原来的端口让给 AI 的窗口；AI 留下的暂停、冻结都解开。
+        /// 在主线程上调用。返回错误说明，成功返回 null。原来的服务器由调用方在回复发完后关掉。
+        /// </summary>
+        internal string BecomePlayerWindow(int port)
+        {
+            if (Coop.Role == CoopRole.Ai)
+                return "这是 AI 的窗口，不能改成你的窗口";
+            if (Context.IsWorldReady && !Context.IsMainPlayer)
+                return "这个窗口在别人的农场里做客";
+            if (Agent.Running)
+                return $"内置 AI 正在这个窗口里玩，先按 {Config.ToggleKey} 停下它";
+            if (port != EffectivePort)
+            {
+                try
+                {
+                    var next = new McpServer(this, port);
+                    next.Start();
+                    Mcp = next;
+                }
+                catch (Exception ex)
+                {
+                    return $"端口 {port} 用不了：{ex.Message}";
+                }
+                EffectivePort = port;
+                Monitor.Log($"一键联机：这个窗口归你玩，MCP 服务器换到端口 {port}。", LogLevel.Info);
+            }
+            MainThread.CancelIdle(haltPlayer: true);
+            MainThread.CancelCurrent("开始联机：AI 要换到另一个窗口，这里还给玩家");
+            PlayerInControl = false;
+            mcpWasPlaying = false;
+            if (pausedByUs)
+                SetIdlePaused(false);
+            SetTimeFrozen(false);
+            Hud.SetThought("");
+            Coop.BecomePlayer();
+            return null;
         }
 
         /// <summary>MCP 客户端最近在调用工具，视为“正在玩”。</summary>
@@ -453,7 +509,8 @@ namespace BlindWhaleFarmer
 
         internal void NoteAiPlayedCurrentSave()
         {
-            if (!Context.IsWorldReady || string.IsNullOrWhiteSpace(Constants.SaveFolderName))
+            // 在别人农场当工人时没有自己的存档：记了也读不出来，还会盖掉“AI 最近玩的存档”
+            if (!Context.IsWorldReady || !Context.IsMainPlayer || string.IsNullOrWhiteSpace(Constants.SaveFolderName))
                 return;
             string slot = Constants.SaveFolderName;
             if (string.Equals(recordedActionSave, slot, StringComparison.OrdinalIgnoreCase))
@@ -578,7 +635,28 @@ namespace BlindWhaleFarmer
         private static void AfterChatMessage(long sourceFarmer, int chatKind, string message) =>
             GameActions.OnChatMessage(sourceFarmer, chatKind, message);
 
+        /// <summary>启动阶段的步骤只写进 SMAPI 日志文件：卡在黑屏时，看最后一行就知道停在哪一步。</summary>
+        private void LogStartup(string step) => Monitor.Log("启动步骤：" + step, LogLevel.Trace);
+
+        /// <summary>标题画面前几帧的计数，记满 60 帧后不再写。</summary>
+        private int startupTicks;
+
         private void OnUpdateTicked(object sender, UpdateTickedEventArgs e)
+        {
+            if (startupTicks >= 60)
+            {
+                UpdateMain(e);
+                return;
+            }
+            startupTicks++;
+            if (startupTicks == 1)
+                LogStartup("第 1 帧开始");
+            UpdateMain(e);
+            if (startupTicks is 1 or 2 or 60)
+                LogStartup($"第 {startupTicks} 帧结束");
+        }
+
+        private void UpdateMain(UpdateTickedEventArgs e)
         {
             // 本地分屏时 SMAPI 会为每个分屏触发 UpdateTicked，模组只驱动主屏幕（ScreenId == 0），避免与副屏玩家状态串帧。
             if (Context.ScreenId != 0)
@@ -586,6 +664,7 @@ namespace BlindWhaleFarmer
             bool ready = Context.IsWorldReady;
             if (ready)
                 CurrentStamp = Util.Stamp();
+            Coop?.Tick(ready, e.Ticks);
 
             // 玩家接管时 AI 可能还在发（会被拒绝的）请求，不算在玩：不冻结时间、不后台运行
             bool mcpPlaying = McpPlaying && !PlayerInControl;
@@ -604,6 +683,8 @@ namespace BlindWhaleFarmer
             {
                 GameActions.PollOnlinePlayers();
                 Observer.SampleScreen();
+                if (e.IsMultipleOf(15))
+                    GameActions.WarmVillagerSchedules();
             }
             if (MainThread.IsIdleRunning && (!ready || PlayerInControl || Agent.IsThinking || mcpPlaying || GameActions.ChatWantsAttention() || !GameActions.IsSafeForSocialBehavior(Game1.currentLocation, allowWarping: true)))
                 MainThread.CancelIdle(haltPlayer: ready);
@@ -785,6 +866,7 @@ namespace BlindWhaleFarmer
         private string action = "";
         private string lastAction = "";
         private HashSet<char> glyphs;
+        private SpriteFont glyphsFont;
 
         public void SetStatus(string s)
         {
@@ -838,7 +920,7 @@ namespace BlindWhaleFarmer
                 return;
 
             var font = Game1.smallFont;
-            glyphs ??= new HashSet<char>(font.Characters);
+            LoadGlyphs(font);
             const int width = 520;
             var lines = new List<string>();
             if (viaMcp)
@@ -874,6 +956,35 @@ namespace BlindWhaleFarmer
                 b.DrawString(font, Sanitize(line), new Vector2(x + 12, cy), Game1.textColor);
                 cy += lineH;
             }
+        }
+
+        /// <summary>标题画面顶上的提示框（一键联机用）：居中，最多几行。</summary>
+        internal void DrawBanner(SpriteBatch b, IEnumerable<string> texts)
+        {
+            var font = Game1.smallFont;
+            LoadGlyphs(font);
+            // 标题画面不跟着界面缩放放大，大屏幕上按宽度放大一点，不然字太小看不见
+            float scale = Math.Clamp(Game1.uiViewport.Width / 1280f, 1f, 2f);
+            int max = (int)(Math.Min(900 * scale, Game1.uiViewport.Width - 80) / scale);
+            var lines = texts.Where(t => !string.IsNullOrWhiteSpace(t)).SelectMany(t => Wrap(font, t, max, 3)).ToList();
+            if (lines.Count == 0)
+                return;
+            float lineH = font.LineSpacing * scale;
+            int width = (int)(lines.Max(l => font.MeasureString(l).X) * scale) + 48;
+            int height = (int)(lines.Count * lineH) + 32;
+            int x = (Game1.uiViewport.Width - width) / 2, y = 12;
+            IClickableMenu.drawTextureBox(b, Game1.menuTexture, new Rectangle(0, 256, 60, 60), x, y, width, height, Color.White, 1f, false);
+            for (int i = 0; i < lines.Count; i++)
+                b.DrawString(font, lines[i], new Vector2(x + 24, y + 16 + i * lineH), Game1.textColor, 0f, Vector2.Zero, scale, SpriteEffects.None, 1f);
+        }
+
+        /// <summary>切换语言会换字体，字符表跟着重读。</summary>
+        private void LoadGlyphs(SpriteFont font)
+        {
+            if (glyphsFont == font)
+                return;
+            glyphs = new HashSet<char>(font.Characters);
+            glyphsFont = font;
         }
 
         /// <summary>去掉当前字体里没有的字符（英文版游戏字体不含中文，会崩溃）。</summary>
