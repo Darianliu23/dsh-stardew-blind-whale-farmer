@@ -68,6 +68,7 @@ partial class Program
         TestNpcWhere(asm);
         TestCoopLink(asm);
         TestPoolEntrance(asm);
+        TestStardrop(asm);
         TestHudPosition(asm);
         TestKnowledgeAndMail(asm);
         TestDoorExitTrigger(tActions);

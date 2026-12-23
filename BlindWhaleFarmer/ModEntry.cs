@@ -119,6 +119,8 @@ namespace BlindWhaleFarmer
                 GameActions.RecordMailboxSnapshot(isNewDay: true);
                 Session.OnDayStarted();
                 Agent.SyncNotesMilestones();
+                if (Stardrop.RepairLost() is string repaired)
+                    Monitor.Log(repaired, LogLevel.Info);
             };
             helper.Events.Content.AssetsInvalidated += (_, e) =>
             {

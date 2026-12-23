@@ -341,6 +341,10 @@ namespace BlindWhaleFarmer
             while (queue.TryDequeue(out var action))
                 action();
 
+            // 正在吃星之果实：谁都先别动，打断了体力上限就加不上（见 Stardrop）
+            if (worldReady && (IsBusy || idleCurrent != null) && Safe(Stardrop.Holding, false))
+                return;
+
             if (!IsBusy)
             {
                 if (idleCurrent != null)

@@ -2986,6 +2986,8 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"这是 {ownerName} 的开局礼物盒，原版游戏不允许别人打开。你自己的礼物盒在自己家（{myHome}）里，先 travel_to 回家再打开");
                 yield break;
             }
+            bool giftboxStardrop = giftboxTarget?.Items.Any(i => i?.QualifiedItemId == Stardrop.Id) == true;
+            float maxStaminaBefore = Player.MaxStamina;
             string giftboxItems = giftboxTarget != null
                 ? string.Join("、", giftboxTarget.Items.Where(i => i != null).Select(i => $"{i.DisplayName}x{i.Stack}"))
                 : null;
@@ -3055,6 +3057,8 @@ namespace BlindWhaleFarmer
                 if (!Loc.Objects.ContainsKey(v))
                 {
                     string gotText = string.IsNullOrEmpty(giftboxItems) ? "已打开" : $"获得：{giftboxItems}";
+                    if (giftboxStardrop)
+                        gotText += Stardrop.EatenNote(maxStaminaBefore, Player.MaxStamina);
                     string menuNote = Game1.activeClickableMenu != null ? $"\n{observer.DescribeMenu()}" : "";
                     yield return ActionResult.Success($"打开了 ({target.X},{target.Y}) 的礼物盒，{gotText}{menuNote}");
                     yield break;
@@ -7290,7 +7294,12 @@ namespace BlindWhaleFarmer
                 }
             }
             string name = salable.DisplayName;
+            float maxStaminaBefore = Player.MaxStamina;
             reflection.GetMethod(shop, "tryToPurchaseItem").Invoke<bool>(salable, null, count, 0, 0);
+            // 星之果实付钱时就当场吃了，界面也关了；手上留着的那份是多出来的，不能再收进背包
+            bool stardrop = (salable as Item)?.QualifiedItemId == Stardrop.Id;
+            if (stardrop)
+                shop.heldItem = null;
             if (shop.heldItem is Item held)
             {
                 if (!Player.addItemToInventoryBool(held))
@@ -7305,6 +7314,8 @@ namespace BlindWhaleFarmer
             yield return null;
             int moneyAfter = ShopMenu.getPlayerCurrencyAmount(Player, shop.currency);
             int spent = moneyBefore - moneyAfter;
+            if (stardrop && spent > 0)
+                craftNote = Stardrop.EatenNote(maxStaminaBefore, Player.MaxStamina) + craftNote;
             // 配方买下当场学会、不进背包（ShopMenu.tryToPurchaseItem → Item.LearnRecipe）；以前回执没说，AI 翻背包找不到以为没买成（碎影）
             if (salable is Item { IsRecipe: true } recipeItem)
                 craftNote = RecipePurchaseNote(recipeItem.Category == SObject.CookingCategory, recipeItem.BaseName,

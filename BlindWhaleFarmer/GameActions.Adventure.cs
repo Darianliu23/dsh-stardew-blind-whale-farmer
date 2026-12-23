@@ -791,6 +791,8 @@ namespace BlindWhaleFarmer
                 if (!(mine.objects.TryGetValue(new Vector2(tile.X, tile.Y), out var obj) && obj is Chest chest) || chest.GetItemsForPlayer().Count == 0)
                     yield break;
                 var before = chest.GetItemsForPlayer().Where(i => i != null).Select(i => i.DisplayName).ToList();
+                bool stardrop = chest.GetItemsForPlayer().Any(i => i?.QualifiedItemId == Stardrop.Id);
+                float maxStamina = Player.MaxStamina;
                 mine.checkAction(new xLocation(tile.X, tile.Y), Game1.viewport, Player);
                 // 掀盖子、举起物品的动画
                 for (int t = 0; t < 90 && (Player.freezePause > 0 || Player.isEmoting || Player.FarmerSprite.PauseForSingleAnimation); t++)
@@ -823,6 +825,8 @@ namespace BlindWhaleFarmer
                          + (left.Count > 0 ? $"。箱子里还剩 {string.Join("、", left)}，腾出位置后 interact ({tile.X},{tile.Y})" : ""));
                     yield break;
                 }
+                if (stardrop && before.Count > 0)
+                    before[^1] += Stardrop.EatenNote(maxStamina, Player.MaxStamina);
                 took.AddRange(before);
                 if (Game1.activeClickableMenu is DialogueBox)
                     Game1.exitActiveMenu();
