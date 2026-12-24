@@ -4,10 +4,8 @@ using System.Linq;
 using System.Text;
 using Microsoft.Xna.Framework;
 using StardewValley;
-using StardewValley.Buildings;
 using StardewValley.Locations;
 using StardewValley.TerrainFeatures;
-using SObject = StardewValley.Object;
 
 namespace BlindWhaleFarmer
 {
@@ -370,14 +368,6 @@ namespace BlindWhaleFarmer
                 if (reachable(p))
                     return p;
             return null;
-        }
-
-        /// <summary>“往左上”这种方向字，from → to。</summary>
-        public static string Direction(Point from, Point to)
-        {
-            string h = to.X > from.X ? "右" : to.X < from.X ? "左" : "";
-            string v = to.Y > from.Y ? "下" : to.Y < from.Y ? "上" : "";
-            return h + v == "" ? "原地" : h + v;
         }
 
         // ───────────────────────── 同一目标连续失败 ─────────────────────────

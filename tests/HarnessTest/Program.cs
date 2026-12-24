@@ -49,6 +49,8 @@ partial class Program
         TestScreenHistory(asm);
         TestMineNodeScoring(tActions, schema);
         TestPrepareFishing(tActions, schema);
+        TestWalkAnimation(tActions);
+        TestGrubTargeting(tActions);
         TestPrepareField(tActions, schema);
         TestPlantingResults(tActions);
 
@@ -395,6 +397,18 @@ partial class Program
         Check(Gate("dialogue") == null && Gate("close_menu") == null, "时长限制：结束后仍可处理界面");
         tSession.GetMethod("Reset").Invoke(session, null);
         Check(Gate("move_to") == null, "时长限制：读档后重新计");
+        // 分钟用完后只剩 sleep 可用：不能再被“一天还长”拦住（没到点时照旧要 force）
+        var minuteCfg = Activator.CreateInstance(tConfig);
+        tConfig.GetProperty("SessionMinutes").SetValue(minuteCfg, 60);
+        var minuteSession = Activator.CreateInstance(tSession, all, null, new object[] { minuteCfg }, null);
+        bool SleepForced(bool? force, object s) => (bool)tTools.GetMethod("SleepForced", all | BindingFlags.Static).Invoke(null, new object[] { force, s });
+        void PlayedMinutes(double m) => tSession.GetField("startedUtc", all).SetValue(minuteSession, (DateTime?)DateTime.UtcNow.AddMinutes(-m));
+        PlayedMinutes(30);
+        Check(!SleepForced(null, minuteSession) && !SleepForced(false, minuteSession) && SleepForced(true, minuteSession), "时长没到：sleep 要自己传 force");
+        PlayedMinutes(61);
+        Check(tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "move_to" }) is string && tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "sleep" }) == null
+              && SleepForced(null, minuteSession), "时长到了：只放行 sleep，而且不用传 force");
+        Check(!SleepForced(null, null) && SleepForced(true, null), "没有游玩计时：sleep 照 force 参数来");
         var defaultCfg = Activator.CreateInstance(tConfig);
         Check((int)tConfig.GetProperty("SessionDays").GetValue(defaultCfg) == 3
               && (int)tConfig.GetProperty("SessionMinutes").GetValue(defaultCfg) == 60,

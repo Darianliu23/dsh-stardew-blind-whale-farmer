@@ -431,6 +431,11 @@ namespace BlindWhaleFarmer
             if (loc?.animals == null || loc.animals.Length == 0)
                 return;
             var boxes = loc.animals.Values.Where(a => a != null).Select(a => a.GetBoundingBox()).Where(b => !b.IsEmpty).ToList();
+            AddBoxPenalties(loc, boxes, ref penalties);
+        }
+
+        private static void AddBoxPenalties(GameLocation loc, List<Rectangle> boxes, ref Dictionary<Point, int> penalties)
+        {
             if (boxes.Count == 0)
                 return;
             bool riding = Game1.player?.isRidingHorse() ?? false;
@@ -460,16 +465,7 @@ namespace BlindWhaleFarmer
                         boxes.Add(bb);
                 }
             }
-            if (boxes.Count == 0)
-                return;
-            bool riding = Game1.player?.isRidingHorse() ?? false;
-            int spriteHeight = Game1.player?.Sprite != null ? Game1.player.Sprite.getHeight() : 32;
-            var blocked = TilesIntersectingBoxes(boxes, MapWidth(loc), MapHeight(loc), riding, spriteHeight);
-            if (blocked.Count == 0)
-                return;
-            penalties ??= new Dictionary<Point, int>();
-            foreach (var p in blocked)
-                penalties[p] = Math.Max(penalties.GetValueOrDefault(p), HorsePetPenalty);
+            AddBoxPenalties(loc, boxes, ref penalties);
         }
 
         /// <summary>纯逻辑 A* 寻路核心（便于离线单元测试绕开马/宠物软惩罚与窄路挤过）。</summary>

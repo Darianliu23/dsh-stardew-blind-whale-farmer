@@ -281,13 +281,14 @@ namespace BlindWhaleFarmer
             Add("leave_festival", "离开正在参加的节日（复活节、花舞节等）。节日里时间停止、普通的移动/干活工具都不能用；离开后游戏会把你送回去（时间按游戏规则推进）。", 320,
                 j => () => a.LeaveFestival());
 
-            Add("prepare_fishing", "从背包挑最好的鱼竿、装现有鱼饵和钓具。要采购就走到威利鱼店（FishShop）的柜台，按实际在售商品和预算，先升级鱼竿，再补鱼饵，最后给有槽的竿买一个钓具。"
+            Add("prepare_fishing", "准备钓鱼装备。什么都不传：只从背包挑最好的鱼竿、装上现有鱼饵和钓具，在哪都能用，不会去鱼店。"
+                + "传了 budget、buy_rod=true 或 bait_count 才会走去威利鱼店（FishShop）采购：只传 bait_count 就只补鱼饵；传 budget 或 buy_rod=true 会先升级鱼竿，再补鱼饵，最后给有槽的竿买一个钓具。没有要买的就不去。"
                 + "联机共用钱包时会先在游戏聊天报出金额和商品；AllowSpendSharedMoney 默认关闭，玩家在聊天同意后才传 confirm=true 再调用。游戏聊天发不出去就暂缓采购。", 240,
-                j => () => a.PrepareFishing(OptInt(j, "budget"), OptBool(j, "buy_rod") ?? true,
-                    OptInt(j, "bait_count") ?? GameActions.DefaultFishingBaitCount, OptBool(j, "confirm") ?? false),
-                P("budget", "integer", "最多花多少金币；省略用当前余额，0 只配现有装备", false),
-                P("buy_rod", "boolean", "允许购买更好的鱼竿，默认 true", false),
-                P("bait_count", "integer", "鱼饵目标总数（算上已有鱼饵），0～999，默认 30", false),
+                j => () => a.PrepareFishing(OptInt(j, "budget"), OptBool(j, "buy_rod"),
+                    OptInt(j, "bait_count"), OptBool(j, "confirm") ?? false),
+                P("budget", "integer", "去鱼店采购，最多花多少金币；0 只配现有装备。采购时省略用当前余额", false),
+                P("buy_rod", "boolean", "true 去鱼店买更好的鱼竿；false 不买竿。省略时只有传了 budget 才会买竿", false),
+                P("bait_count", "integer", "鱼饵目标总数（算上已有鱼饵），0～999，不够就去鱼店补。升级装备时省略按 30", false),
                 P("confirm", "boolean", "玩家已在游戏聊天里同意这笔共用钱包采购才传 true，默认 false", false));
 
             Add("fish", "钓鱼：自动在附近找岸边、抛竿、等咬钩、提竿并完成钓鱼小游戏，连钓多次。需要背包里有鱼竿。每次抛竿约消耗 8 体力、几十分钟游戏时间。也可以指定站立坐标和朝向。装备不齐可以先用 prepare_fishing。", 900,
@@ -482,7 +483,7 @@ namespace BlindWhaleFarmer
                 j => () => a.UpgradeHouse());
 
             Add("sleep", "回家上床睡觉，结束这一天（会自动走回农舍）。体力恢复，作物生长。必须在凌晨2点前睡觉，否则会晕倒并损失金钱。会等到第二天早上（结算界面确认完）才返回。18:00 前睡会被拦一下，提醒你一天还长（浇完水就睡等于白白浪费一天）；确实要睡传 force=true。联机 22:00 前且其他玩家没睡、体力低时会自动先躺床回体力再起来（不直接睡，确实要睡传 force=true）。联机时可传 with 指定跟某位玩家一起睡（或 random 随机挑在线玩家），也可传 location 指定房子；都不传时按 CoSleepDefault / AiHomeLocation / 自己的家。", 420,
-                j => () => a.Sleep(OptBool(j, "force") ?? false, OptStr(j, "with"), OptStr(j, "location")),
+                j => () => a.Sleep(SleepForced(OptBool(j, "force"), Session), OptStr(j, "with"), OptStr(j, "location")),
                 P("force", "boolean", "18:00 前想睡也要传 true（确认今天真的没别的事可做、或者想跳过今天）", false),
                 P("with", "string", "联机时指定跟哪位玩家一起睡（玩家名，或 random 随机挑在线玩家）；省略则按默认", false),
                 P("location", "string", "指定去哪栋房子睡（如 FarmHouse、IslandFarmHouse 或小屋唯一地图名）；省略则按默认", false));
@@ -927,8 +928,6 @@ namespace BlindWhaleFarmer
             ("name", "npc"), ("villager", "npc"), ("character", "npc"), ("target", "npc"), ("person", "npc"), ("who", "npc"), ("npc_name", "npc"),
         };
 
-        private static Dictionary<string, string> NpcAliases() => Aliases(NpcPairs);
-
         private static readonly Dictionary<string, Dictionary<string, string>> ParamAliases = new()
         {
             ["craft"] = Aliases(("item", "recipe"), ("name", "recipe"), ("item_name", "recipe")),
@@ -1306,6 +1305,13 @@ namespace BlindWhaleFarmer
                 return s;
             return n.ToJsonString().Trim('"');
         }
+
+        /// <summary>
+        /// sleep 算不算 force：AI 自己传了 force=true，或者本次游玩时间到了。
+        /// 时间到了以后 Gate 只放行 sleep，再用“一天还长”拦它就自相矛盾了。
+        /// </summary>
+        internal static bool SleepForced(bool? force, PlaySession session)
+            => force == true || session?.LimitReached == true;
 
         private static bool? OptBool(JsonObject j, string key) => ParseBool(j[key]);
 

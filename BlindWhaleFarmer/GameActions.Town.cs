@@ -451,15 +451,8 @@ namespace BlindWhaleFarmer
                     if (Game1.activeClickableMenu is DialogueBox { isQuestion: true } ask && ask.responses != null)
                     {
                         int process = Array.FindIndex(ask.responses, r => r.responseKey == "Process");
-                        if (process >= 0)
-                        {
-                            for (int t = 0; t < 60 && (ask.transitioning || ask.safetyTimer > 0); t++)
-                                yield return null;
-                            ask.selectedResponse = process;
-                            ask.receiveLeftClick(0, 0);
-                            for (int t = 0; t < 60 && Game1.activeClickableMenu is not GeodeMenu; t++)
-                                yield return null;
-                        }
+                        foreach (var s in ChooseResponse(ask, process, () => Game1.activeClickableMenu is GeodeMenu))
+                            yield return s;
                     }
                 }
                 if (Game1.activeClickableMenu is not GeodeMenu)
@@ -653,15 +646,8 @@ namespace BlindWhaleFarmer
                 if (Game1.activeClickableMenu is DialogueBox { isQuestion: true } ask && ask.responses != null)
                 {
                     int up = Array.FindIndex(ask.responses, r => r.responseKey == "Upgrade");
-                    if (up >= 0)
-                    {
-                        for (int t = 0; t < 60 && (ask.transitioning || ask.safetyTimer > 0); t++)
-                            yield return null;
-                        ask.selectedResponse = up;
-                        ask.receiveLeftClick(0, 0);
-                        for (int t = 0; t < 60 && Game1.activeClickableMenu is not ShopMenu; t++)
-                            yield return null;
-                    }
+                    foreach (var s in ChooseResponse(ask, up, () => Game1.activeClickableMenu is ShopMenu))
+                        yield return s;
                 }
             }
             if (Game1.activeClickableMenu is not ShopMenu shop)

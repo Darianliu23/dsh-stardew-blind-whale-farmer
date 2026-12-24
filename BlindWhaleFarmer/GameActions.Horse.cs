@@ -6,7 +6,6 @@ using StardewValley;
 using StardewValley.Characters;
 using StardewValley.Menus;
 using StardewValley.Objects;
-using StardewValley.Tools;
 
 namespace BlindWhaleFarmer
 {

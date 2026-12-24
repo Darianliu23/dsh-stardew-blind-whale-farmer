@@ -1112,27 +1112,14 @@ namespace BlindWhaleFarmer
                 });
                 Safe(sb, () =>
                 {
-                    if (GameActions.ToolUpgradeStatus() is string tool)
-                        sb.AppendLine("工具升级：" + tool);
-                    if (player.daysUntilHouseUpgrade.Value > 0)
-                        sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
-                    var building = Util.TryGetFarm()?.buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
-                    if (building != null)
-                        sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
+                    AppendWorkInProgress(sb, player);
                     if (HomeGiftboxHint(player, loc) is string giftHint)
                         sb.AppendLine(giftHint);
                     if (Once("farmtype", $"农场类型：{FarmTypeName()}（get_guide 专题“农场类型”有这种地图的要点）", record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string ft && !ft.StartsWith("（"))
                         sb.AppendLine(ft);
                     if (ModSupport.InstalledModsNote() is string modNote && Once("mods", modNote, record: RecordSection("基本状态"), allowShortCollapse: true, forceFull: ForceFull("基本状态")) is string mn && !mn.StartsWith("（"))
                         sb.AppendLine(mn);
-                    if (GameActions.ThreatWarning() is string threat)
-                        sb.AppendLine(threat);
-                    if (GameActions.BedtimeWarning() is string bed)
-                        sb.AppendLine(bed);
-                    if (GameActions.RestHint() is string restHint)
-                        sb.AppendLine(restHint);
-                    if (GameActions.ShippingBedtimeReminder() is string shipping)
-                        sb.AppendLine(shipping);
+                    AppendWarnings(sb);
                 });
                 if (player.mailbox.Count > 0)
                     sb.AppendLine($"邮箱：{player.mailbox.Count} 封未读（read_mail 自动去读，信里常有任务/物品/剧情）");
@@ -1151,13 +1138,7 @@ namespace BlindWhaleFarmer
                 Safe(sb, () => AppendCrabPotSummary(sb));
                 Safe(sb, () =>
                 {
-                    if (GameActions.ToolUpgradeStatus() is string tool)
-                        sb.AppendLine("工具升级：" + tool);
-                    if (player.daysUntilHouseUpgrade.Value > 0)
-                        sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
-                    var building = Util.TryGetFarm()?.buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
-                    if (building != null)
-                        sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
+                    AppendWorkInProgress(sb, player);
                     if (GameActions.DailyQuestHint() is string quest)
                         sb.AppendLine(quest);
                     if (GameActions.SpecialOrderHint() is string order)
@@ -1213,14 +1194,7 @@ namespace BlindWhaleFarmer
                             + $"{Util.TimeString(fest.Start)}-{Util.TimeString(fest.End)} 之间用 festival enter 入场 → greet → open_shop → start。"
                             + $"节日当天镇上商店都关门；不参加的话这段时间别走 {fest.Location}（travel_to 会拦下）");
                     }
-                    if (GameActions.ThreatWarning() is string threat)
-                        sb.AppendLine(threat);
-                    if (GameActions.BedtimeWarning() is string bed)
-                        sb.AppendLine(bed);
-                    if (GameActions.RestHint() is string restHint)
-                        sb.AppendLine(restHint);
-                    if (GameActions.ShippingBedtimeReminder() is string shipping)
-                        sb.AppendLine(shipping);
+                    AppendWarnings(sb);
                 });
                 if (player.mailbox.Count > 0)
                     sb.AppendLine($"邮箱里有 {player.mailbox.Count} 封未读信件：邮箱在 Farm 的 ({player.getMailboxPosition().X},{player.getMailboxPosition().Y})，用 read_mail 一次读完（会自己走过去）。信里常有任务、物品，有的剧情要先读信才会触发（比如威利送鱼竿）");
@@ -1514,6 +1488,29 @@ namespace BlindWhaleFarmer
                 }
             }
             return sb.ToString();
+        }
+
+        private static void AppendWorkInProgress(StringBuilder sb, Farmer player)
+        {
+            if (GameActions.ToolUpgradeStatus() is string tool)
+                sb.AppendLine("工具升级：" + tool);
+            if (player.daysUntilHouseUpgrade.Value > 0)
+                sb.AppendLine($"农舍正在升级，还要 {player.daysUntilHouseUpgrade.Value} 天");
+            var building = Util.TryGetFarm()?.buildings.FirstOrDefault(b => b.isUnderConstruction(ignoreUpgrades: false));
+            if (building != null)
+                sb.AppendLine($"Robin 正在农场施工：{building.buildingType.Value}（还要 {Math.Max(building.daysOfConstructionLeft.Value, building.daysUntilUpgrade.Value)} 天）");
+        }
+
+        private static void AppendWarnings(StringBuilder sb)
+        {
+            if (GameActions.ThreatWarning() is string threat)
+                sb.AppendLine(threat);
+            if (GameActions.BedtimeWarning() is string bed)
+                sb.AppendLine(bed);
+            if (GameActions.RestHint() is string restHint)
+                sb.AppendLine(restHint);
+            if (GameActions.ShippingBedtimeReminder() is string shipping)
+                sb.AppendLine(shipping);
         }
 
         /// <summary>所有地点的蟹笼：哪里有收获、哪里没鱼饵。</summary>

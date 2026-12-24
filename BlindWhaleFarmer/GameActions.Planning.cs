@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
-using StardewValley.Buildings;
 using StardewValley.GameData.Buildings;
 using StardewValley.Objects;
 using StardewValley.Quests;

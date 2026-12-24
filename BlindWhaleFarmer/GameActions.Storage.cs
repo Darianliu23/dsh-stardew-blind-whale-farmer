@@ -24,9 +24,6 @@ namespace BlindWhaleFarmer
         internal static bool IsBigChestItem(Item item)
             => item != null && IsBigChestId(item.QualifiedItemId);
 
-        internal static bool IsUpgradableNormalChestId(string qualifiedId)
-            => qualifiedId is WoodChestId or StoneChestId;
-
         internal static string FormatChestTypeLabel(string qualifiedId, Chest.SpecialChestTypes specialType, int capacity, bool isFridge)
         {
             if (isFridge)

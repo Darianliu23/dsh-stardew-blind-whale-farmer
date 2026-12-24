@@ -204,13 +204,38 @@ namespace BlindWhaleFarmer
             Player.faceDirection(Pathfinder.DirectionTo(me, target));
         }
 
-        private static int WalkAnimation(int dir) => dir switch
+        /// <summary>和游戏 Farmer.updateMovementAnimation 选的一样：跑步是走路的编号加 32，头顶举着东西再加 96。</summary>
+        internal static int WalkAnimation(int dir, bool running = false, bool carrying = false) => (dir switch
         {
             0 => FarmerSprite.walkUp,
             1 => FarmerSprite.walkRight,
             3 => FarmerSprite.walkLeft,
             _ => FarmerSprite.walkDown
-        };
+        }) + (running ? 32 : 0) + (carrying ? 96 : 0);
+
+        /// <summary>走了 ms 毫秒时该放第几帧。跑步动画每帧长短不一（90/60/120），按累计时长找。</summary>
+        internal static int AnimationFrameAt(IReadOnlyList<int> durations, float ms)
+        {
+            int total = durations.Sum(d => Math.Max(1, d));
+            int left = (int)(ms % total);
+            for (int i = 0; i < durations.Count; i++)
+            {
+                left -= Math.Max(1, durations[i]);
+                if (left < 0)
+                    return i;
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// 能跑就跑。玩家关了“始终奔跑”，或者按着 Shift 切走窗口（游戏收不到松开），人会停在走路状态，
+        /// 速度从 5 掉到 2，AI 走什么路都慢一倍多。没体力、穿泳衣、只能走的场合 setRunning 自己会拒绝。
+        /// </summary>
+        private static void KeepRunning()
+        {
+            if (!Player.running && !Player.isRidingHorse() && !Player.swimming.Value && Player.Stamina > 0)
+                Player.setRunning(true, force: true);
+        }
 
         /// <summary>
         /// 放走路动画。游戏每帧的 Farmer.updateMovementAnimation 看到没按方向键（movementDirections 为空），
@@ -222,13 +247,12 @@ namespace BlindWhaleFarmer
             if (Player.isRidingHorse())
                 return; // 骑马的姿势游戏自己摆（showRiding），套走路动画反而是在马背上迈腿
             var sprite = Player.FarmerSprite;
-            sprite.animate(WalkAnimation(dir), Game1.currentGameTime);
+            sprite.animate(WalkAnimation(dir, Player.running, Player.IsCarrying()), Game1.currentGameTime);
             walkMs += (float)Game1.currentGameTime.ElapsedGameTime.TotalMilliseconds;
             var anim = sprite.CurrentAnimation;
             if (sprite.PauseForSingleAnimation || anim == null || anim.Count <= 1)
                 return;
-            int frameMs = Math.Max(1, anim[0].milliseconds);
-            int idx = (int)(walkMs / frameMs) % anim.Count;
+            int idx = AnimationFrameAt(anim.Select(a => a.milliseconds).ToArray(), walkMs);
             sprite.currentAnimationIndex = idx;
             sprite.CurrentFrame = anim[idx].frame;
             sprite.UpdateSourceRect();
@@ -257,8 +281,62 @@ namespace BlindWhaleFarmer
         internal static bool InWaterAfterPoolEntrance(IReadOnlyList<Point> path, int k) =>
             k + 1 >= path.Count || path[k + 1] != new Point(path[k].X, path[k].Y - 1);
 
-        /// <summary>沿路径逐格移动（直接驱动坐标，配合走路动画）。</summary>
+        /// <summary>上下左右被堵死时换斜角站位；成功就把 o 改成成功。</summary>
+        private IEnumerable<object> TryDiagonal(Point target, Outcome o)
+        {
+            if (o.Ok || Blocked(out _) || NextTo(target))
+                yield break;
+            var diag = new List<Point>();
+            foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
+                if (Pathfinder.IsPassable(Loc, target.X + dx, target.Y + dy))
+                    diag.Add(new Point(target.X + dx, target.Y + dy));
+            if (diag.Count == 0)
+                yield break;
+            var o2 = new Outcome();
+            foreach (var s in GoToAny(diag, o2, $"({target.X},{target.Y}) 斜角"))
+                yield return s;
+            if (o2.Ok)
+                o.Succeed(o2.Message);
+        }
+
+        /// <summary>等对话框能点了，选第 index 项，再等 opened 成立（最多各 60 帧）。</summary>
+        private static IEnumerable<object> ChooseResponse(DialogueBox ask, int index, Func<bool> opened)
+        {
+            if (index < 0)
+                yield break;
+            for (int t = 0; t < 60 && (ask.transitioning || ask.safetyTimer > 0); t++)
+                yield return null;
+            ask.selectedResponse = index;
+            ask.receiveLeftClick(0, 0);
+            for (int t = 0; t < 60 && !opened(); t++)
+                yield return null;
+        }
+
+        private int FindUnreservedSlot(string qualifiedId)
+        {
+            for (int i = 0; i < Player.Items.Count; i++)
+                if (Player.Items[i] is { } it && it.QualifiedItemId == qualifiedId && ReservedChecker()(it) != PlayerReserved)
+                    return i;
+            return -1;
+        }
+
+        /// <summary>沿路径逐格移动，走完（或中途被打断）把跑/走还原成玩家自己的设置。</summary>
         private IEnumerable<object> WalkPath(List<Point> path, Outcome o, bool fieldWork = false, bool abortOnStationaryNpc = false)
+        {
+            try
+            {
+                foreach (var step in WalkPathInner(path, o, fieldWork, abortOnStationaryNpc))
+                    yield return step;
+            }
+            finally
+            {
+                if (!Game1.options.autoRun && Player.running && !Player.isRidingHorse())
+                    Player.setRunning(false, force: true);
+            }
+        }
+
+        /// <summary>沿路径逐格移动（直接驱动坐标，配合走路动画）。</summary>
+        private IEnumerable<object> WalkPathInner(List<Point> path, Outcome o, bool fieldWork, bool abortOnStationaryNpc)
         {
             var loc = Loc;
             // 鱼竿还在水里、或者停在蓄力抛竿（钓鱼被打断、鱼跑了没收竿）：先收好再走，
@@ -428,6 +506,7 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                     SettlePoolEntrance(ref wasSwimming, lastPos, path, i);
+                    KeepRunning();
                     var pos = Player.Position;
                     var delta = target - pos;
                     float len = delta.Length();
@@ -2546,21 +2625,8 @@ namespace BlindWhaleFarmer
                     var o = new Outcome();
                     foreach (var s in GoAdjacent(target, o))
                         yield return s;
-                    if (!o.Ok && !Blocked(out _) && !NextTo(target))
-                    {
-                        var diag = new List<Point>();
-                        foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
-                            if (Pathfinder.IsPassable(Loc, target.X + dx, target.Y + dy))
-                                diag.Add(new Point(target.X + dx, target.Y + dy));
-                        if (diag.Count > 0)
-                        {
-                            var o2 = new Outcome();
-                            foreach (var s in GoToAny(diag, o2, $"({target.X},{target.Y}) 斜角"))
-                                yield return s;
-                            if (o2.Ok)
-                                o = o2;
-                        }
-                    }
+                    foreach (var s in TryDiagonal(target, o))
+                        yield return s;
                     if (!o.Ok && !Blocked(out _) && !NextTo(target) && Pathfinder.IsPassable(Loc, target.X, target.Y))
                     {
                         var o3 = new Outcome();
@@ -2896,21 +2962,8 @@ namespace BlindWhaleFarmer
                     foreach (var s in GoAdjacent(target, o))
                         yield return s;
                     // 上下左右被灌木、栅栏堵死（比如任务要找的失物塞在灌木丛里）：游戏里站斜角也能伸手够到，换斜角试
-                    if (!o.Ok && !Blocked(out _) && !NextTo(target))
-                    {
-                        var diag = new List<Point>();
-                        foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
-                            if (Pathfinder.IsPassable(Loc, target.X + dx, target.Y + dy))
-                                diag.Add(new Point(target.X + dx, target.Y + dy));
-                        if (diag.Count > 0)
-                        {
-                            var o2 = new Outcome();
-                            foreach (var s in GoToAny(diag, o2, $"({target.X},{target.Y}) 斜角"))
-                                yield return s;
-                            if (o2.Ok)
-                                o = o2;
-                        }
-                    }
+                    foreach (var s in TryDiagonal(target, o))
+                        yield return s;
                 }
                 if (!o.Ok)
                 {
@@ -4530,15 +4583,7 @@ namespace BlindWhaleFarmer
             {
                 if (Player.Items[idx] == null || Player.Items[idx].QualifiedItemId != seedQid)
                 {
-                    int nextIdx = -1;
-                    for (int i = 0; i < Player.Items.Count; i++)
-                    {
-                        if (Player.Items[i] is { } it && it.QualifiedItemId == seedQid && ReservedChecker()(it) != PlayerReserved)
-                        {
-                            nextIdx = i;
-                            break;
-                        }
-                    }
+                    int nextIdx = FindUnreservedSlot(seedQid);
                     if (nextIdx < 0)
                     {
                         err = fertilizing ? "肥料用完了" : "种子用完了";
@@ -4671,15 +4716,7 @@ namespace BlindWhaleFarmer
             {
                 if (Player.Items[idx] == null || Player.Items[idx].QualifiedItemId != seedQid)
                 {
-                    int nextIdx = -1;
-                    for (int i = 0; i < Player.Items.Count; i++)
-                    {
-                        if (Player.Items[i] is { } it && it.QualifiedItemId == seedQid && ReservedChecker()(it) != PlayerReserved)
-                        {
-                            nextIdx = i;
-                            break;
-                        }
-                    }
+                    int nextIdx = FindUnreservedSlot(seedQid);
                     if (nextIdx < 0)
                     {
                         err = "种子用完了";
@@ -6985,15 +7022,8 @@ namespace BlindWhaleFarmer
                 bool inFest = Game1.CurrentEvent is { isFestival: true };
                 int shop = Array.FindIndex(ask.responses, r => r.responseKey is "Shop" or "Supplies" or "Buy" or "Purchase"
                     || (inFest && r.responseKey is "Yes" or "yes"));
-                if (shop >= 0)
-                {
-                    for (int t = 0; t < 60 && (ask.transitioning || ask.safetyTimer > 0); t++)
-                        yield return null;
-                    ask.selectedResponse = shop;
-                    ask.receiveLeftClick(0, 0);
-                    for (int t = 0; t < 60 && Game1.activeClickableMenu is not ShopMenu; t++)
-                        yield return null;
-                }
+                foreach (var s in ChooseResponse(ask, shop, () => Game1.activeClickableMenu is ShopMenu))
+                    yield return s;
             }
             foreach (var s in WaitTicks(10))
                 yield return s;

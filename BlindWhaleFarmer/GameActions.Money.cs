@@ -2,7 +2,6 @@ using System.Collections.Generic;
 using System.Linq;
 using StardewValley;
 using StardewValley.Tools;
-using SObject = StardewValley.Object;
 
 namespace BlindWhaleFarmer
 {

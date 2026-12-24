@@ -1,10 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Locations;
-using StardewValley.Monsters;
 
 namespace BlindWhaleFarmer
 {
@@ -106,10 +104,6 @@ namespace BlindWhaleFarmer
                 return true;
             return false;
         }
-
-        /// <summary>当前地图是否处于危险战斗环境（战斗区，或非农场地图上有活着的怪物）。</summary>
-        public static bool HasActiveDanger(GameLocation loc) =>
-            loc != null && (IsCombatZone(loc) || loc.characters.OfType<Monster>().Any());
 
         /// <summary>标准农场槽位（whichFarm == 0）是否被 SVE 官方大农场替换；没有替换返回 null。</summary>
         public static string SveStandardFarmOverrideName()

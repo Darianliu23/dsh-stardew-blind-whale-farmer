@@ -61,6 +61,20 @@ partial class Program
         Check(Plan(21, Loadout(null, Offer(3, 5, 2))).SequenceEqual(new[] { (3, 2) }), "补饵量受缺口和库存限制");
         Check(Plan(0, current, iridium, fiberglass).Length == 0, "零预算不买收费装备");
 
+        var wish = actions.GetMethod("PlanFishingWish", flags);
+        string Wish(int? budget, bool? buyRod, int? bait) => wish.Invoke(null, new object[] { budget, buyRod, bait }).ToString();
+        string Want(bool shop, bool rod, int count, bool tackle) =>
+            $"FishingWish {{ Shop = {shop}, Rod = {rod}, Bait = {count}, Tackle = {tackle} }}";
+        string stay = Want(false, false, 0, false);
+        Check(Wish(null, null, null) == stay, "什么都不传只装背包里的，不去鱼店");
+        Check(Wish(null, false, null) == stay, "只传 buy_rod=false 也不去鱼店");
+        Check(Wish(null, null, 0) == stay, "鱼饵目标 0 不去鱼店");
+        Check(Wish(0, null, 30) == stay && Wish(0, true, 30) == stay, "预算 0 只配现有装备");
+        Check(Wish(null, null, 30) == Want(true, false, 30, false), "只传鱼饵数量就只补鱼饵，不买竿和钓具");
+        Check(Wish(2000, null, null) == Want(true, true, 30, true), "传预算照旧升级鱼竿、补鱼饵和钓具");
+        Check(Wish(2000, false, 50) == Want(true, false, 50, true), "有预算但不买竿，仍补鱼饵和钓具");
+        Check(Wish(null, true, null) == Want(true, true, 30, true), "明说买竿就去鱼店");
+
         var args = schema.FirstOrDefault(t => t["function"]?["name"]?.GetValue<string>() == "prepare_fishing")?["function"]?["parameters"];
         Check(args?["required"] is JsonArray { Count: 0 } && args?["properties"] is JsonObject { Count: 4 } props
             && props["budget"]?["type"]?.GetValue<string>() == "integer"

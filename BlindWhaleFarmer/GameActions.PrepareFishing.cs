@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using StardewModdingAPI;
 using StardewValley;
 using StardewValley.Menus;
 using StardewValley.Tools;
@@ -15,6 +14,20 @@ namespace BlindWhaleFarmer
 
         internal sealed record FishingOffer(int Slot, int Price, int Count);
         internal sealed record FishingLoadout(FishingOffer Rod, FishingOffer Bait, FishingOffer[] Tackle);
+
+        internal readonly record struct FishingWish(bool Shop, bool Rod, int Bait, bool Tackle);
+
+        /// <summary>
+        /// 这次要不要去鱼店、要买什么。预算、买竿、鱼饵数量都没写就只装背包里现有的，不出门。
+        /// 只写了鱼饵数量就只补鱼饵；写了预算或明说买竿，才顺带升级鱼竿、补钓具。
+        /// </summary>
+        internal static FishingWish PlanFishingWish(int? budget, bool? buyRod, int? baitCount)
+        {
+            if (budget == 0 || !(budget > 0 || buyRod == true || baitCount > 0))
+                return default;
+            bool upgrade = budget > 0 || buyRod == true;
+            return new FishingWish(true, buyRod ?? upgrade, baitCount ?? DefaultFishingBaitCount, upgrade);
+        }
 
         /// <summary>按鱼竿、鱼饵、钓具的顺序用预算。候选鱼竿和钓具已分别按使用优先级排好。</summary>
         internal static FishingOffer[] PlanFishingPurchases(int budget, FishingLoadout current, IEnumerable<FishingLoadout> upgrades)
@@ -41,7 +54,7 @@ namespace BlindWhaleFarmer
             return plan.ToArray();
         }
 
-        public IEnumerable<object> PrepareFishing(int? budget, bool buyRod, int baitCount, bool confirm)
+        public IEnumerable<object> PrepareFishing(int? budget, bool? buyRod, int? baitCount, bool confirm)
         {
             const string shopId = "FishShop";
             if (budget < 0 || baitCount < 0 || baitCount > 999)
@@ -59,17 +72,30 @@ namespace BlindWhaleFarmer
             try
             {
                 var rod = BestFishingRod();
-                if (rod == null && !buyRod)
+                var wish = PlanFishingWish(budget, buyRod, baitCount);
+                if (rod == null && !wish.Rod)
                 {
-                    yield return ActionResult.Fail("背包里没有鱼竿，buy_rod=false 禁止买竿");
+                    yield return ActionResult.Fail("背包里没有鱼竿" + FishingRodInChestsNote()
+                        + "，这次也没让买竿。要去鱼店买就传 buy_rod=true");
                     yield break;
                 }
                 PrepareRodAttachments(rod);
-                int limit = Math.Min(budget ?? int.MaxValue, Math.Max(0, Player.Money));
-                if (limit == 0 || (!buyRod && FishingBaitShortage(rod, baitCount) == 0 && !FishingTackleMissing(rod)))
+                if (!wish.Shop)
                 {
-                    yield return rod == null ? ActionResult.Fail("背包里没有鱼竿，预算或余额为 0")
-                        : ActionResult.Success(FishingEquipmentSummary(rod) + (limit == 0 ? "。预算或余额为 0，本次没有采购" : "。背包里的装备已配好"));
+                    yield return ActionResult.Success(FishingEquipmentSummary(rod) + "。只装了背包里现有的，没去鱼店" + FishingBaitHint(rod));
+                    yield break;
+                }
+                int limit = Math.Min(budget ?? int.MaxValue, Math.Max(0, Player.Money));
+                if (limit == 0)
+                {
+                    yield return rod == null ? ActionResult.Fail("背包里没有鱼竿" + FishingRodInChestsNote() + "，身上也没钱买")
+                        : ActionResult.Success(FishingEquipmentSummary(rod) + "。身上没钱，本次没有采购");
+                    yield break;
+                }
+                // 已经在店里就直接看货架；还没去的先算算有没有东西要买，免得白跑
+                if (shop == null && rod != null && FishShopStaysHome(rod, wish, limit) is string stay)
+                {
+                    yield return ActionResult.Success(FishingEquipmentSummary(rod) + "。" + stay);
                     yield break;
                 }
 
@@ -120,18 +146,18 @@ namespace BlindWhaleFarmer
 
                 FishingLoadout Loadout(FishingRod target, FishingOffer upgrade)
                 {
-                    int missing = FishingBaitShortage(target, baitCount);
+                    int missing = FishingBaitShortage(target, wish.Bait);
                     var bait = missing == 0 ? null : offers
                         .Where(o => o.Item is SObject obj && obj.Category == SObject.baitCategory && target.canThisBeAttached(obj))
                         .OrderBy(o => o.Offer.Price).Select(o => o.Offer with { Count = Math.Min(missing, o.Offer.Count) }).FirstOrDefault();
-                    var tackle = !FishingTackleMissing(target) ? Array.Empty<FishingOffer>() : offers
+                    var tackle = !wish.Tackle || !FishingTackleMissing(target) ? Array.Empty<FishingOffer>() : offers
                         .Where(o => o.Item is SObject obj && obj.Category == SObject.tackleCategory && target.canThisBeAttached(obj))
                         .OrderByDescending(o => o.Item.QualifiedItemId == "(O)694") // 优先陷阱浮标，钱不够就挑便宜的
                         .ThenBy(o => o.Offer.Price).Select(o => o.Offer with { Count = 1 }).ToArray();
                     return new FishingLoadout(upgrade, bait, tackle);
                 }
 
-                var upgrades = buyRod && Player.freeSpotsInInventory() > 0
+                var upgrades = wish.Rod && Player.freeSpotsInInventory() > 0
                     ? offers.Where(o => o.Item is FishingRod option && (rod == null || RodScore(option) > RodScore(rod)))
                         .OrderByDescending(o => RodScore((FishingRod)o.Item)).ThenBy(o => o.Offer.Price)
                         .Select(o => Loadout((FishingRod)o.Item, o.Offer with { Count = 1 }))
@@ -198,6 +224,44 @@ namespace BlindWhaleFarmer
                 if (shop != null && Game1.activeClickableMenu == shop && shop.readyToClose())
                     shop.exitThisMenu(playSound: false);
             }
+        }
+
+        /// <summary>按鱼店今天的货单看要不要跑这一趟：有要买又买得起的返回 null，否则返回不去的原因。读不到货单就到店里再看。</summary>
+        private static string FishShopStaysHome(FishingRod rod, FishingWish wish, int limit)
+        {
+            Dictionary<ISalable, ItemStockInformation> stock;
+            try
+            {
+                stock = StardewValley.Internal.ShopBuilder.GetShopStock("FishShop");
+            }
+            catch
+            {
+                return null;
+            }
+            bool OnSale(Func<Item, bool> match) => stock.Any(p => p.Key is Item { IsRecipe: false } item
+                && p.Value.TradeItem == null && p.Value.Stock > 0 && p.Value.Price <= limit && match(item));
+
+            bool baitShort = FishingBaitShortage(rod, wish.Bait) > 0;
+            if (baitShort && OnSale(i => i is SObject { Category: SObject.baitCategory } o && rod.canThisBeAttached(o))
+                || wish.Tackle && FishingTackleMissing(rod) && OnSale(i => i is SObject { Category: SObject.tackleCategory } o && rod.canThisBeAttached(o))
+                || wish.Rod && OnSale(i => i is FishingRod option && RodScore(option) > RodScore(rod)))
+                return null;
+            return !baitShort ? "没有要买又买得起的，不用去鱼店"
+                : "鱼饵不够，但鱼店今天没有买得起的鱼饵" + (Player.FishingLevel < 2 ? "（普通鱼饵要钓鱼 2 级才卖）" : "") + "，没去鱼店" + FishingBaitHint(rod, canBuy: false);
+        }
+
+        /// <summary>箱子里有鱼竿时说在哪，免得以为丢了又去买一根。</summary>
+        private static string FishingRodInChestsNote() =>
+            Util.CountInChests(i => i is FishingRod) is int n and > 0 ? $"（箱子里有 {n} 根，用 list_chests 找到后 take_items 拿上）" : "";
+
+        /// <summary>只装现有装备时，竿能装饵、身上却一个都没有：说箱子里有没有，要买怎么传。</summary>
+        private static string FishingBaitHint(FishingRod rod, bool canBuy = true)
+        {
+            if (rod?.CanUseBait() != true || FishingBaitOwned(rod) > 0)
+                return "";
+            int inChests = Util.CountInChests(i => i is SObject o && o.Category == SObject.baitCategory && rod.canThisBeAttached(o));
+            return "。身上没有鱼饵" + (inChests > 0 ? $"，箱子里有 {inChests} 个，用 list_chests 找到后 take_items 拿上再调用一次"
+                : canBuy ? $"，要去鱼店买就传 bait_count={DefaultFishingBaitCount}" : "，箱子里也没有，可以先不用饵钓");
         }
 
         private static bool CanBuyFishingOffer(ShopMenu shop, Item item, int count)
@@ -279,6 +343,8 @@ namespace BlindWhaleFarmer
             string summary = $"当前鱼竿 {rod.DisplayName}";
             if (rod.CanUseBait())
                 summary += $"，已装鱼饵 {rod.GetBait()?.Stack ?? 0} 个（背包和鱼竿合计 {FishingBaitOwned(rod)} 个）";
+            else
+                summary += "（装不了鱼饵）";
             if (rod.CanUseTackle())
                 summary += "，钓具 " + (rod.GetTackle().FirstOrDefault(t => t != null)?.DisplayName ?? "未装");
             return summary;

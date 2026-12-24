@@ -5,7 +5,6 @@ using Microsoft.Xna.Framework;
 using StardewValley;
 using StardewValley.Locations;
 using StardewValley.Menus;
-using xLocation = xTile.Dimensions.Location;
 
 namespace BlindWhaleFarmer
 {

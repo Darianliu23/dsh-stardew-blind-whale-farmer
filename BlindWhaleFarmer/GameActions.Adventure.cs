@@ -335,6 +335,19 @@ namespace BlindWhaleFarmer
         private static bool IsHealer(Monster m) => m is ShadowShaman;
 
         /// <summary>
+        /// 打残了、正要逃去结蛹的蛆（Grub.behaviorAtGameTick）：约 2.5 秒后结蛹，再过 4.5 秒变成飞虫，比蛆难缠得多，要趁早补刀。
+        /// 没挨过打的蛆不会变。hard 的蛆掉一点血就会逃。
+        /// </summary>
+        private static bool GrubFleeing(Monster m) =>
+            m is Grub grub && !grub.pupating.Value && GrubFleesAt(grub.Health, grub.MaxHealth, grub.hard.Value);
+
+        internal static bool GrubFleesAt(int health, int maxHealth, bool hard) =>
+            health > 0 && (health <= maxHealth / 2 - 2 || (hard && health < maxHealth));
+
+        /// <summary>结了蛹的蛆：怎么打都是 0 伤害，只能等它变成飞虫再打。</summary>
+        private static bool Pupating(Monster m) => m is Grub { pupating.Value: true };
+
+        /// <summary>
         /// 岩石蟹（长得像石头的怪）缩在壳里、停着不动：这时武器只有 0 伤害（RockCrab.takeDamage），要用镐子敲（敲一下就醒，
         /// 走动时武器打得动；敲 5 下壳就碎）。竹节虫（isStickBug）不吃镐子，不算。
         /// </summary>
@@ -541,6 +554,17 @@ namespace BlindWhaleFarmer
             var walk = new Outcome();
             var noEffect = st.NoEffect;
             // 连着 8 下也不掉血就别打了（会飞的怪多半只是没砍中，放宽到 20 下；木乃伊倒地时等它起来）
+            void CountSwing(Monster m, int hpBefore)
+            {
+                st.Swings++;
+                if (m.Health <= 0 || !Loc.characters.Contains(m))
+                    st.Kills++;
+                else if (IsDownedMummy(m))
+                    st.MummyDowns++;
+                else
+                    NoteSwing(m, hpBefore);
+            }
+
             void NoteSwing(Monster m, int hpBefore)
             {
                 if (m.Health < hpBefore || (m is Mummy mummy && mummy.reviveTimer.Value > 0))
@@ -583,13 +607,14 @@ namespace BlindWhaleFarmer
                     unreachableReset = Game1.ticks;
                 }
                 var me = Player.TilePoint;
-                // 会加血的怪（暗影萨满）先打：不然它一直给自己和别的怪回血。打残了它会逃跑，所以盯上以后追出 radius 也要追到死
-                if (chasing != null && (chasing.Health <= 0 || !Loc.characters.Contains(chasing) || unreachable.Contains(chasing)
+                // 会加血的怪（暗影萨满）先打：不然它一直给自己和别的怪回血。打残了它会逃跑，所以盯上以后追出 radius 也要追到死。
+                // 打残的蛆也一样：放跑了就变飞虫
+                if (chasing != null && (chasing.Health <= 0 || Pupating(chasing) || !Loc.characters.Contains(chasing) || unreachable.Contains(chasing)
                                         || Util.Manhattan(chasing.TilePoint, me) > radius + 10))
                     chasing = null;
                 var target = chasing ?? LiveMonsters(Loc)
                     .Where(m => !unreachable.Contains(m) && !st.Immune.Contains(m) && !HiddenNow(m) && Util.Manhattan(m.TilePoint, me) <= radius)
-                    .OrderBy(m => IsHealer(m) ? 0 : ShellClosed(m) ? 2 : 1) // 缩壳的岩石蟹不动也不打人，放到最后
+                    .OrderBy(m => IsHealer(m) || GrubFleeing(m) ? 0 : Pupating(m) ? 3 : ShellClosed(m) ? 2 : 1) // 缩壳的岩石蟹不动也不打人，蛹打不动，放到最后
                     .ThenBy(m => Vector2.Distance(m.GetBoundingBox().Center.ToVector2(), Player.StandingPixel.ToVector2()))
                     .FirstOrDefault();
                 if (target == null)
@@ -606,8 +631,15 @@ namespace BlindWhaleFarmer
                     }
                     break;
                 }
-                if (IsHealer(target))
+                if (IsHealer(target) || GrubFleeing(target))
                     chasing = target;
+                if (Pupating(target))
+                {
+                    // 只剩蛹了：最多等 4.5 秒，它变成飞虫就接着打
+                    foreach (var s in WaitTicks(15))
+                        yield return s;
+                    continue;
+                }
 
                 if (CannotHurt(target))
                 {
@@ -634,13 +666,7 @@ namespace BlindWhaleFarmer
                     int hpBefore = target.Health;
                     foreach (var s in SwingAt(weaponIdx, target, swingDir))
                         yield return s;
-                    st.Swings++;
-                    if (target.Health <= 0 || !Loc.characters.Contains(target))
-                        st.Kills++;
-                    else if (IsDownedMummy(target))
-                        st.MummyDowns++;
-                    else
-                        NoteSwing(target, hpBefore);
+                    CountSwing(target, hpBefore);
                     continue;
                 }
 
@@ -656,13 +682,7 @@ namespace BlindWhaleFarmer
                     int hpBefore = target.Health;
                     foreach (var s in SwingAt(weaponIdx, target, DirToward(Player.StandingPixel, target.GetBoundingBox().Center)))
                         yield return s;
-                    st.Swings++;
-                    if (target.Health <= 0 || !Loc.characters.Contains(target))
-                        st.Kills++;
-                    else if (IsDownedMummy(target))
-                        st.MummyDowns++;
-                    else
-                        NoteSwing(target, hpBefore);
+                    CountSwing(target, hpBefore);
                     continue;
                 }
                 if ((path == null || path.Count < 2) && InDungeon)
@@ -1042,10 +1062,6 @@ namespace BlindWhaleFarmer
             bool generatedMine = (id is "40" or "42" or "343" or "450") && MineShaft.IsGeneratedLevel(location);
             return ClassifyMineStone(id, generatedMine);
         }
-
-        /// <summary>单点挖矿和炸点共用的评分入口。输入真实节点和地点，档位与偏好可独立调整。</summary>
-        internal static int ScoreMineNode(SObject node, GameLocation location, MineGoal goal) =>
-            ScoreMineNodeTier(GetMineNodeTier(node, location), goal);
 
         internal static int ScoreMineNodeTier(MineNodeTier tier, MineGoal goal)
         {
