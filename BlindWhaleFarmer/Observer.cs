@@ -2277,6 +2277,8 @@ namespace BlindWhaleFarmer
                     extra = " [宠物]";
                 else if (npc is Horse)
                     extra = " [马]";
+                else if (npc is StardewValley.Characters.TrashBear)
+                    extra = GameActions.TrashBearTag();
                 else if (npc.IsVillager)
                 {
                     bool isBday = npc.isBirthday();

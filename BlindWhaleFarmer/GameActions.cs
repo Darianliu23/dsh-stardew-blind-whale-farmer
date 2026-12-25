@@ -305,13 +305,25 @@ namespace BlindWhaleFarmer
         {
             if (o.Ok || Blocked(out _) || NextTo(target))
                 yield break;
-            var diag = new List<Point>();
-            foreach (var (dx, dy) in new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) })
-                if (Pathfinder.IsPassable(Loc, target.X + dx, target.Y + dy))
-                    diag.Add(new Point(target.X + dx, target.Y + dy));
+            var corners = new[] { (1, 1), (1, -1), (-1, 1), (-1, -1) }.Select(d => new Point(target.X + d.Item1, target.Y + d.Item2)).ToList();
+            var diag = corners.Where(p => Pathfinder.IsPassable(Loc, p.X, p.Y)).ToList();
+            var o2 = new Outcome();
+            // 矿洞里斜角也被石头、杂草占着，或者过去的路堵着：边走边清
+            if (InDungeon && (diag.Count == 0 || Pathfinder.FindPath(Loc, Player.TilePoint, diag, 20000) == null))
+            {
+                var clear = corners.Where(p => diag.Contains(p) || ClearableObstacle(p)).ToList();
+                if (clear.Count == 0)
+                    yield break;
+                foreach (var s in GoToAnyClearing(clear, o2, $"({target.X},{target.Y}) 斜角"))
+                    yield return s;
+                if (o2.Ok)
+                    o.Succeed(o2.Message);
+                else
+                    o.Fail(o2.Message, o2.InterruptedByThreat);
+                yield break;
+            }
             if (diag.Count == 0)
                 yield break;
-            var o2 = new Outcome();
             foreach (var s in GoToAny(diag, o2, $"({target.X},{target.Y}) 斜角"))
                 yield return s;
             if (o2.Ok)
@@ -2027,11 +2039,16 @@ namespace BlindWhaleFarmer
             var ladder = new Point((int)below.X, (int)below.Y - 1);
             foreach (var s in GoAdjacent(ladder, o))
                 yield return s;
+            // 要清完怪才出楼梯的层（怪物层、史莱姆层），下楼梯可能正好开在出口梯子脚下那一格（MineShaft.monsterDrop 用 tileBeneathLadder），
+            // 梯子嵌在墙里、只有这一格能正着站：和手动一样站斜角点
+            foreach (var s in TryDiagonal(ladder, o))
+                yield return s;
             if (!o.Ok)
             {
                 o.Fail($"走不到矿洞第 {mine.mineLevel} 层的出口梯子 ({ladder.X},{ladder.Y})：{o.Message}。先用 fight 清怪或 use_tool 敲开挡路石头，再 travel_to 出去");
                 yield break;
             }
+            Face(ladder);
             mine.checkAction(new xLocation(ladder.X, ladder.Y), Game1.viewport, Player);
             foreach (var s in WaitTicks(10))
                 yield return s;
@@ -2761,6 +2778,16 @@ namespace BlindWhaleFarmer
                         yield break;
                     }
                 }
+            }
+
+            // 垃圾熊不算村民：要的东西只画在头顶气泡里，查和交都走专门的流程（传坐标点它、手里不拿东西也算问它要什么）
+            if (IsTrashBearName(npcName)
+                || (string.IsNullOrWhiteSpace(npcName) && string.IsNullOrWhiteSpace(itemSpec) && TrashBearHere() is { } bearHere
+                    && x == bearHere.TilePoint.X && y == bearHere.TilePoint.Y))
+            {
+                foreach (var s in TrashBearAction(itemSpec))
+                    yield return s;
+                yield break;
             }
 
             // 冒险家公会的 Gil 不在人物列表里，要点他坐的那几格
@@ -4540,8 +4567,10 @@ namespace BlindWhaleFarmer
                 if (fertNote != null)
                     summary += $"（{fertNote}）";
                 string ruleHint = FertilizerStatusHint();
+                string gap = isSeed && rejection == null && deadInScope == 0
+                    ? SprinklerGapNote(loc, SprinklerCovered(loc).Select(v => v.ToPoint()).ToHashSet(), InRect) : null;
                 string reason = rejection ?? (deadInScope > 0 ? "可用空耕地为 0 格"
-                    : ruleHint != null ? "没有可用的空耕地" : "没有可用的空耕地（先用 till_area 开垦）");
+                    : ruleHint != null ? "没有可用的空耕地" : gap ?? "没有可用的空耕地（先用 till_area 开垦）");
                 if (ruleHint != null)
                     reason += "；" + ruleHint;
                 yield return ActionResult.Fail(summary + "；" + reason);
@@ -4568,7 +4597,9 @@ namespace BlindWhaleFarmer
                 (tiles, skippedOutsideSprinkler) = FilterPlantTilesBySprinkler(tiles, coveredPts, x1.HasValue);
                 if (tiles.Count == 0 && skippedOutsideSprinkler > 0)
                 {
-                    yield return ActionResult.Fail($"洒水器覆盖范围内已没有空耕地（范围外还有 {skippedOutsideSprinkler} 格空耕地未种，不往范围外乱种；要扩大请先放更多洒水器，或传 x1,y1,x2,y2 指定范围）");
+                    yield return ActionResult.Fail(SprinklerGapNote(loc, coveredPts, InRect) is string gapNote
+                        ? $"洒水器覆盖范围内没有空耕地。{gapNote}（范围外还有 {skippedOutsideSprinkler} 格空耕地，不往范围外乱种）"
+                        : $"洒水器覆盖范围内已没有空耕地（范围外还有 {skippedOutsideSprinkler} 格空耕地未种，不往范围外乱种；要扩大请先放更多洒水器，或传 x1,y1,x2,y2 指定范围）");
                     yield break;
                 }
             }
@@ -4675,6 +4706,8 @@ namespace BlindWhaleFarmer
                 msg += "；" + fHint;
             if (outsideEmptyLeft > 0)
                 msg += $"（另有 {outsideEmptyLeft} 格空耕地在洒水器范围外已忽略）";
+            if (isSeed && seedsLeft > 0 && emptyLeft.Count == 0 && SprinklerGapNote(loc, coveredPts, InRect) is string gapLeft)
+                msg += "；" + gapLeft;
             if (isSeed && coveredPts.Count == 0 && done > 0)
                 msg += NoSprinklerHint(loc);
             // 新种下的当天也要浇水才算长了一天：AI 常常早上浇完一轮、下午买了种子种下就不管了
@@ -5847,7 +5880,8 @@ namespace BlindWhaleFarmer
                 if (sprinklerOnly || (strictSprinklerRules && inSprinkler))
                 {
                     string req = SprinklerClutterTool(ch);
-                    if (req == "scythe") TryAddJob(p, ch, scythe, ch == '"' ? 12 : 6, "scythe");
+                    if (req == "scythe" && ch == 'w' && scythe < 0 && axe >= 0) TryAddJob(p, ch, axe, 6, "axe"); // 没带镰刀，杂草用斧头也砍得动
+                    else if (req == "scythe") TryAddJob(p, ch, scythe, ch == '"' ? 12 : 6, "scythe");
                     else if (req == "pickaxe") TryAddJob(p, ch, pick, 8, "pickaxe");
                     else if (req == "axe") TryAddJob(p, ch, axe, 2, "axe");
                     else if (ch is 'T' or 't') skippedTrees++;
@@ -9038,7 +9072,11 @@ namespace BlindWhaleFarmer
             try
             {
                 if (menu is ShippingMenu && autoMenuTicks == 240)
-                    reflection.GetMethod(menu, "okClicked").Invoke();
+                {
+                    // 有人已经手动点过 OK 就别再点，免得把退场动画重来一遍
+                    if (!reflection.GetField<bool>(menu, "outro").GetValue())
+                        reflection.GetMethod(menu, "okClicked").Invoke();
+                }
                 else if (menu is LevelUpMenu lvl && !lvl.isProfessionChooser && autoMenuTicks == 180)
                     lvl.okButtonClicked();
             }

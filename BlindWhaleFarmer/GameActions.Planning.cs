@@ -269,7 +269,7 @@ namespace BlindWhaleFarmer
             return needs;
         }
 
-        private static Func<Item, string> WholeStackReserveChecker()
+        internal static Func<Item, string> WholeStackReserveChecker()
         {
             var keepNames = SplitReservedNames(ReservedItems).Concat(SaveReservedNames()).ToArray();
             return item => WholeStackReserveProblem(item, keepNames);
@@ -669,7 +669,40 @@ namespace BlindWhaleFarmer
 
         internal static bool SprinklerClutter(GameLocation loc, Point p, bool force = false) =>
             loc.isTileOnMap(p.X, p.Y) && loc.doesTileHaveProperty(p.X, p.Y, "Diggable", "Back") != null && TillSiteAllowed(loc, p, force)
-            && SprinklerClutterTool(Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch) != null;
+            && (SprinklerClutterTool(Observer.ClassifyFeature(loc, new Vector2(p.X, p.Y)).ch) != null
+                || GreenRainBushAt(loc, p) != null && GreenRainBushTool() >= 0);
+
+        /// <summary>
+        /// 播种时洒水器范围里没空耕地了，但还有荒地或被杂草占掉的格子（杂草蔓延过来会把锄好的地变回荒地）：告诉 AI 清掉再锄就能接着种。
+        /// 以前只说“要扩大请先放更多洒水器”，AI 就不管那几格了。
+        /// </summary>
+        internal static string FormatSprinklerGapNote(int bare, int clutter, string tillBounds)
+        {
+            int total = bare + clutter;
+            if (total <= 0)
+                return null;
+            return $"洒水器范围里还有 {total} 格没锄的地" + (clutter > 0 ? $"（其中 {clutter} 格长了杂草或有杂物）" : "")
+                + $"：先 till_area {tillBounds}{(clutter > 0 ? "，它会先清干净再锄" : "")}，再接着种";
+        }
+
+        private static string SprinklerGapNote(GameLocation loc, HashSet<Point> covered, Func<Vector2, bool> inScope)
+        {
+            Point? door = loc is Farm ? MyCabinDoor() : null; // 联机的农场工人只管自己小屋门口的田
+            int bare = 0;
+            var open = new List<Point>();
+            foreach (var p in covered)
+            {
+                if (!inScope(p.ToVector2()) || door is Point d && Util.Manhattan(p, d) > OwnFieldRadius + 6)
+                    continue;
+                if (Tillable(loc, p))
+                    bare++;
+                else if (!SprinklerClutter(loc, p))
+                    continue;
+                open.Add(p);
+            }
+            return open.Count == 0 ? null : FormatSprinklerGapNote(bare, open.Count - bare,
+                $"{open.Min(p => p.X)},{open.Min(p => p.Y)},{open.Max(p => p.X)},{open.Max(p => p.Y)}");
+        }
 
         /// <summary>农场有洒水器且覆盖范围里有杂草/小杂物/草占着格子时，提示 AI 用 till_area 顺手清掉。</summary>
         internal static string FormatUncoveredBySprinklerHint(int uncoveredCrops, int uncoveredEmptyDirt, bool isRaining)

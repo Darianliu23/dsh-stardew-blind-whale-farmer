@@ -404,17 +404,22 @@ namespace BlindWhaleFarmer
 
         public static LibraryMuseum Museum => Game1.getLocationFromName("ArchaeologyHouse") as LibraryMuseum;
 
-        /// <summary>背包里还没捐过、可以捐给博物馆的物品（同一种只算一个）。</summary>
-        public static List<Item> MuseumDonatable()
+        /// <summary>背包里还没捐过、可以捐给博物馆的物品（同一种只算一个）。玩家要求保留的不算，skipped 收集因此跳过的名字。</summary>
+        public static List<Item> MuseumDonatable(List<string> skipped = null)
         {
             var museum = Museum;
             var list = new List<Item>();
             if (museum == null)
                 return list;
             var seen = new HashSet<string>();
+            var reserved = GameActions.WholeStackReserveChecker();
             foreach (var item in Game1.player.Items)
             {
-                if (item != null && museum.isItemSuitableForDonation(item) && seen.Add(item.QualifiedItemId))
+                if (item == null || !museum.isItemSuitableForDonation(item) || !seen.Add(item.QualifiedItemId))
+                    continue;
+                if (reserved(item) == GameActions.PlayerReserved)
+                    skipped?.Add(item.DisplayName);
+                else
                     list.Add(item);
             }
             return list;

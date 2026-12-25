@@ -675,6 +675,12 @@ partial class Program
         });
         Check(bsDiag.SequenceEqual(new[] { new Point(4, 15) }), "南侧正格不可站时退回南侧斜角 (4,15)");
 
+        // 怪物层清完怪，下楼梯会开在出口梯子脚下唯一能正着站的那格：travel_to 出矿洞要换斜角
+        string leaveSrc = gaSrc[gaSrc.IndexOf("IEnumerable<object> LeaveMine(")..];
+        leaveSrc = leaveSrc[..leaveSrc.IndexOf("IEnumerable<object> TakeExit(")];
+        Check(leaveSrc.IndexOf("GoAdjacent(ladder, o)") is > 0 and var adj && leaveSrc.IndexOf("TryDiagonal(ladder, o)") > adj,
+            "出口梯子脚下被下楼梯占住时，离开矿洞会换斜角站");
+
         // 花舞节舞伴：必须传 partner 或 none，不静默替玩家挑人
         var festProps = schema.First(t => t["function"]["name"].GetValue<string>() == "festival")["function"]["parameters"]["properties"];
         Check(festProps["partner"]?["type"]?.GetValue<string>() == "string", "festival schema 有 partner(string)");
@@ -879,6 +885,17 @@ partial class Program
         string racActive = (string)fmtRac.Invoke(null, new object[] { true, true, true, true, 1, 8, true, racReqs, 100 });
         Check(racActive.Contains("熏大海参") && racActive.Contains("1/1") && racActive.Contains("大蒜 x5") && racActive.Contains("2/5") && racActive.Contains("donate"),
             "浣熊活跃轮次列出所需风味物品与背包数量：" + racActive);
+
+        // 垃圾熊：认名字、为什么见不到、它要什么
+        bool Bear(string n) => (bool)tActions.GetMethod("IsTrashBearName", Any).Invoke(null, new object[] { n });
+        Check(Bear("垃圾熊") && Bear("垃圾清理熊") && Bear("TrashBear") && Bear("Trash Bear") && !Bear("熊") && !Bear("Raccoon") && !Bear("垃圾桶") && !Bear(null), "IsTrashBearName 认中英文名，不误伤别人");
+        string BearAway(int y, bool r, bool fe, int fed) => (string)tActions.GetMethod("TrashBearAwayReason", Any).Invoke(null, new object[] { y, r, fe, fed });
+        Check(BearAway(3, false, false, 0) == null && BearAway(2, false, false, 0).Contains("第 3 年") && BearAway(3, true, false, 1).Contains("下雨")
+            && BearAway(4, false, true, 1).Contains("过节") && BearAway(5, true, true, 4).Contains("都交过了"), "TrashBearAwayReason 年份、下雨、节日、交完");
+        string BearNeed(int fed, int have, string chests, string src) => (string)tActions.GetMethod("FormatTrashBearNeed", Any).Invoke(null, new object[] { fed, "鲤鱼", have, chests, src, "春" });
+        string bearHave = BearNeed(0, 2, null, null), bearChest = BearNeed(1, 0, "Farm(1,2) 3 个", "去钓"), bearNone = BearNeed(2, 0, null, "去钓");
+        Check(bearHave.Contains("第 1/4 样") && bearHave.Contains("春季") && bearHave.Contains("give_gift npc=垃圾熊 item=鲤鱼") && bearChest.Contains("take_items") && bearChest.Contains("Farm(1,2)")
+            && bearNone.Contains("第 3/4 样") && bearNone.Contains("去钓") && !bearNone.Contains("换季") && !bearNone.Contains("随季节"), "FormatTrashBearNeed 按背包、箱子、没有三种情况给下一步：" + bearNone);
 
         // 一起睡：sleep 参数、别名、双人床空位避让
         var sleepProps = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "sleep")?["function"]["parameters"]["properties"] as JsonObject;

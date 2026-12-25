@@ -209,6 +209,14 @@ partial class Program
             && covWinter.Contains("clear_area") && !covWinter.Contains("荒地") && !covWinter.Contains("空耕地") && !covWinter.Contains("plant_seeds"),
             "冬天户外杂物达 5 格只提示清杂物：" + covWinter);
 
+        // ── 播种时洒水器范围里没空耕地、但有荒地或长了杂草的格子 ──
+        Check(Call("FormatSprinklerGapNote", 0, 0, "1,1,1,1") == null, "洒水器范围里都锄好了不提示");
+        var gapWeeds = (string)Call("FormatSprinklerGapNote", 1, 3, "65,22,67,24");
+        Check(gapWeeds.Contains("4 格没锄") && gapWeeds.Contains("3 格长了杂草") && gapWeeds.Contains("till_area 65,22,67,24") && gapWeeds.Contains("先清干净"),
+            "长了杂草时提示 till_area 会先清再锄：" + gapWeeds);
+        var gapBare = (string)Call("FormatSprinklerGapNote", 2, 0, "65,22,66,22");
+        Check(gapBare.Contains("2 格没锄") && !gapBare.Contains("杂草") && !gapBare.Contains("清干净"), "只有荒地时不提杂草：" + gapBare);
+
         // ── 肥料分类与说明（核对 SDV 1.6 HoeDirt ID）──
         foreach (string id in new[] { "465", "(O)465", "466", "(O)466", "918", "(O)918" })
         {

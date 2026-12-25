@@ -7,6 +7,8 @@ partial class Program
 {
     static void TestScreenHistory(Assembly asm)
     {
+        bool Muted(string v) => (bool)asm.GetType("BlindWhaleFarmer.ModEntry").GetMethod("SmapiMutesShippingMenu", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { new Version(v) });
+        Check(Muted("4.0.0.0") && Muted("4.1.10.0") && !Muted("4.2.0.0") && !Muted("4.5.2.0"), "SMAPI 4.2.0 之前结算界面不发每帧更新，要另外自动确认");
         var type = asm.GetType("BlindWhaleFarmer.ScreenHistory");
         var history = Activator.CreateInstance(type, nonPublic: true);
         var hudChanged = type.GetMethod("HudChanged");

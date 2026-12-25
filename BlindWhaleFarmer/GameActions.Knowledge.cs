@@ -395,6 +395,12 @@ namespace BlindWhaleFarmer
         /// <summary>查询某个村民的喜好、生日、好感，以及背包里哪些东西适合送他；不传 npc 时从背包（可选含箱子）反查今天可送谁。不移动、不花时间。</summary>
         public IEnumerable<object> GiftInfo(string npcName = null, bool includeChests = false)
         {
+            if (IsTrashBearName(npcName))
+            {
+                foreach (var s in TrashBearAction(null))
+                    yield return s;
+                yield break;
+            }
             if (string.IsNullOrWhiteSpace(npcName))
             {
                 foreach (var s in ReverseGiftInfo(includeChests))
@@ -562,6 +568,12 @@ namespace BlindWhaleFarmer
         /// <summary>走到村民身边送礼（村民不在当前地点会自动过去）。送之前检查次数限制和喜好。</summary>
         public IEnumerable<object> GiveGift(string npcName, string itemSpec, bool force = false)
         {
+            if (IsTrashBearName(npcName))
+            {
+                foreach (var s in TrashBearAction(itemSpec))
+                    yield return s;
+                yield break;
+            }
             var npc = FindVillager(npcName);
             if (npc == null)
             {
@@ -823,13 +835,16 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail("找不到博物馆");
                 yield break;
             }
-            if (Knowledge.MuseumDonatable().Count == 0 && museum.getRewardsForPlayer(Player).Count == 0)
+            var kept = new List<string>();
+            bool nothingToDonate = Knowledge.MuseumDonatable(kept).Count == 0;
+            string keptNote = kept.Count > 0 ? $"。{string.Join("、", kept)} 是玩家要求保留的，没有捐（要捐先问玩家）" : "";
+            if (nothingToDonate && museum.getRewardsForPlayer(Player).Count == 0)
             {
-                var dup = Player.Items.Where(i => i != null && LibraryMuseum.IsItemSuitableForDonation(i.QualifiedItemId, checkDonatedItems: false))
+                var dup = Player.Items.Where(i => i != null && LibraryMuseum.IsItemSuitableForDonation(i.QualifiedItemId, checkDonatedItems: false) && !kept.Contains(i.DisplayName))
                     .Select(i => i.DisplayName).Distinct().ToList();
                 yield return ActionResult.Fail("背包里没有可以捐给博物馆的东西（矿物、古物，而且博物馆还没有的），也没有待领的奖励"
                     + (dup.Count > 0 ? $"。背包里的 {string.Join("、", dup.Take(10))} 博物馆已经有了（每种只收一件），可以卖掉或留着送人" : "")
-                    + $"。博物馆现在 {museum.museumPieces.Length}/{LibraryMuseum.totalArtifacts} 件");
+                    + keptNote + $"。博物馆现在 {museum.museumPieces.Length}/{LibraryMuseum.totalArtifacts} 件");
                 yield break;
             }
 
@@ -904,6 +919,7 @@ namespace BlindWhaleFarmer
                 msg += "；还有奖励因为背包满了没领，空出位置后再来";
             if (stop != null)
                 msg += "；" + stop;
+            msg += keptNote;
             yield return donated.Count > 0 || got.Count > 0 ? ActionResult.Success(msg) : ActionResult.Fail(msg);
         }
 

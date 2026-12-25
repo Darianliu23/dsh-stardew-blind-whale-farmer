@@ -100,6 +100,8 @@ namespace BlindWhaleFarmer
             };
 
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
+            if (SmapiMutesShippingMenu(typeof(Context).Assembly.GetName().Version))
+                helper.Events.Specialized.UnvalidatedUpdateTicked += (_, _) => ConfirmShippingOnOldSmapi();
             helper.Events.GameLoop.SaveLoaded += OnSaveLoaded;
             helper.Events.Display.MenuChanged += (_, e) =>
             {
@@ -670,6 +672,20 @@ namespace BlindWhaleFarmer
 
         /// <summary>标题画面前几帧的计数，记满 60 帧后不再写。</summary>
         private int startupTicks;
+
+        /// <summary>
+        /// SMAPI 4.2.0 之前，出货结算界面从打开到关掉都算“正在存档”，不发 UpdateTicked（4.2.0 起只在真正写存档时不发）：
+        /// 自动确认跑不到，AI 的请求也全排着队，画面一直停到有人手动点 OK。这种版本要改用 UnvalidatedUpdateTicked。
+        /// </summary>
+        internal static bool SmapiMutesShippingMenu(Version smapi) => smapi < new Version(4, 2);
+
+        /// <summary>旧版 SMAPI 上每帧调用，只点结算界面的 OK，存档过程中别的都不碰。</summary>
+        private void ConfirmShippingOnOldSmapi()
+        {
+            if (Context.ScreenId == 0 && Config.AutoConfirmNightMenus && Game1.activeClickableMenu is StardewValley.Menus.ShippingMenu
+                && (Agent.Running || (McpPlaying && !PlayerInControl) || MainThread.IsBusy))
+                Actions.AutoConfirmNightMenus();
+        }
 
         private void OnUpdateTicked(object sender, UpdateTickedEventArgs e)
         {
