@@ -108,6 +108,9 @@ namespace BlindWhaleFarmer
                     GameActions.SyncManualEquipState();
                     GameActions.RecordOpenQuests();
                 }
+                // 有人反馈任务日志自己弹出来：记下当时按着什么，好查是键盘、鼠标还是手柄
+                if (Context.ScreenId == 0 && e.NewMenu is StardewValley.Menus.QuestLog)
+                    Monitor.Log("任务日志打开了，当时按着：" + DescribeHeldInput(), LogLevel.Trace);
             };
             helper.Events.GameLoop.DayStarted += (_, _) =>
             {
@@ -590,6 +593,23 @@ namespace BlindWhaleFarmer
         }
 
         private const string PauseOptionKey = "pause-option";
+
+        /// <summary>当前按着的键盘键、鼠标键、手柄键，以及鼠标是不是停在时钟下面的任务图标上。</summary>
+        private static string DescribeHeldInput()
+        {
+            var mouse = Game1.input.GetMouseState();
+            var pad = Game1.input.GetGamePadState();
+            var held = Game1.input.GetKeyboardState().GetPressedKeys().Select(k => k.ToString()).ToList();
+            if (mouse.LeftButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed)
+                held.Add("鼠标左键");
+            if (mouse.RightButton == Microsoft.Xna.Framework.Input.ButtonState.Pressed)
+                held.Add("鼠标右键");
+            if (pad.IsConnected)
+                held.Add("手柄 " + pad.Buttons);
+            bool onIcon = Game1.dayTimeMoneyBox?.questButton?.containsPoint(Game1.getMouseX(true), Game1.getMouseY(true)) == true;
+            return (held.Count > 0 ? string.Join("、", held) : "没有") + (onIcon ? "；鼠标停在任务图标上" : "")
+                + $"；窗口{(Game1.game1.IsActive ? "在" : "不在")}前台；日志快捷键 {string.Join("/", Game1.options.journalButton.Select(b => b.ToString()))}";
+        }
 
         private void KeepRunningInBackground(bool playing)
         {

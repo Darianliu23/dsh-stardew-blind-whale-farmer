@@ -69,6 +69,26 @@ namespace BlindWhaleFarmer
             && IsInteractiveEventControl(Game1.eventUp, ev.isFestival, ev.playerControlSequence, ev.playerControlSequenceID, Player?.CanMove == true)
             && Game1.activeClickableMenu == null && !Game1.isWarping && !Game1.fadeToBlack;
 
+        /// <summary>暂停/背包菜单（E、Esc 打开的 GameMenu）和任务日志（F 或点时钟下面的图标打开的 QuestLog）：对 AI 干活没用，被谁按出来的都直接关掉继续。</summary>
+        private static bool IdleMenuOpen()
+            => Game1.activeClickableMenu is GameMenu or QuestLog && Game1.activeClickableMenu.readyToClose();
+
+        /// <summary>干等的时候开着这类界面：留两秒给人看一眼，还开着就关掉接着等。返回 true 表示这一帧接着等，不算被打断。</summary>
+        private static bool WaitOutIdleMenu(ref int openTicks)
+        {
+            if (!IdleMenuOpen())
+            {
+                openTicks = 0;
+                return false;
+            }
+            if (++openTicks > 120)
+            {
+                Game1.activeClickableMenu.exitThisMenu(playSound: false);
+                openTicks = 0;
+            }
+            return true;
+        }
+
         private static bool Blocked(out string why)
         {
             if (IsClientDisconnected())
@@ -81,9 +101,8 @@ namespace BlindWhaleFarmer
                 why = "当前玩家或地图尚未就绪（可能正在切换窗口、切图或已断开连接），请先 get_state 确认状态";
                 return true;
             }
-            // 暂停/背包菜单（E、Esc 打开的 GameMenu）对 AI 干活没用，被谁按出来的都直接关掉继续
-            if (Game1.activeClickableMenu is GameMenu pause && pause.readyToClose())
-                pause.exitThisMenu(playSound: false);
+            if (IdleMenuOpen())
+                Game1.activeClickableMenu.exitThisMenu(playSound: false);
             if (Game1.activeClickableMenu is ReadyCheckDialog ready)
             {
                 why = ReadyCheckHint(ready);
@@ -2137,9 +2156,14 @@ namespace BlindWhaleFarmer
                             yield break;
                         }
                         int startTime = Game1.timeOfDay;
-                        int closedDialogues = 0;
+                        int closedDialogues = 0, idleMenuTicks = 0;
                         for (int t = 0; t < 60 * 600 && Game1.timeOfDay < opensAt; t++)
                         {
+                            if (WaitOutIdleMenu(ref idleMenuTicks))
+                            {
+                                yield return null;
+                                continue;
+                            }
                             // 路过的村民搭话这类普通对话框：关掉接着等（最多 3 次）；剧情、要选答案的问题才停下交给 AI
                             if (!Game1.eventUp && Game1.activeClickableMenu is DialogueBox { isQuestion: false } chat && closedDialogues < 3)
                             {
@@ -8581,12 +8605,17 @@ namespace BlindWhaleFarmer
                     festStop = $"。{fest.Name}正在进行，{Util.TimeString(fest.End)} 结束，没有多等，要参加现在就去 {fest.Location}";
                 }
             }
-            int startDay = Game1.dayOfMonth;
+            int startDay = Game1.dayOfMonth, idleMenuTicks = 0;
             for (int i = 0; i < 60 * 600; i++)
             {
                 int now = Game1.timeOfDay / 100 * 60 + Game1.timeOfDay % 100;
                 if (now >= targetMin || Game1.dayOfMonth != startDay)
                     break;
+                if (WaitOutIdleMenu(ref idleMenuTicks))
+                {
+                    yield return null;
+                    continue;
+                }
                 // 剧情/对话期间时间是停的，继续等只会卡死（而且等待占着动作通道，dialogue 也发不进来）：立刻停下交给 AI 处理
                 // 剧情标记卡住（没有真的剧情）时不算被打断，接着等，模组几秒内会解开它
                 if ((Game1.eventUp && Game1.CurrentEvent != null) || Game1.activeClickableMenu != null)

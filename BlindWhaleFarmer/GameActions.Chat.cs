@@ -309,8 +309,14 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             seconds = Math.Clamp(seconds, 5, 300);
+            int idleMenuTicks = 0;
             for (int i = 0; i < seconds * 60 && incomingChat.Count == 0; i++)
             {
+                if (WaitOutIdleMenu(ref idleMenuTicks))
+                {
+                    yield return null;
+                    continue;
+                }
                 if (!HasOtherOnlinePlayers())
                 {
                     yield return ActionResult.Success("其他玩家已下线，停止等待聊天，可以自己继续玩");
