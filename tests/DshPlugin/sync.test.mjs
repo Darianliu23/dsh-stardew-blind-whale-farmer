@@ -13,7 +13,9 @@ process.env.DSH_STARDEW_BACKUP = (await import('node:path')).join(tmpdir(), `bwf
   const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version
   fs.writeFileSync(process.env.DSH_STARDEW_BACKUP, JSON.stringify({ version, settings: {} }))
 }
-const plugin = await import('../../lib/index.js')
+const real = await import('../../lib/index.js')
+// 自动装模组默认是开的，会找到本机真实的游戏目录往 Mods 里装：测试里一律关掉（安装逻辑由 install.test.mjs 用临时目录测）
+const plugin = { ...real, apply: (ctx, config) => real.apply(ctx, { ...config, autoInstallMod: false }) }
 
 function fakeGame() {
   const state = { revision: '', posts: [], thoughts: [] }
