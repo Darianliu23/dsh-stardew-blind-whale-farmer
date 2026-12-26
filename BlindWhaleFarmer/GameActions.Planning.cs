@@ -313,6 +313,91 @@ namespace BlindWhaleFarmer
             };
         }
 
+        private static (List<(int slot, int take)> plan, int reserved, string error) PlanSale(
+            Item selected, string itemSpec, int? count, bool force, Func<Item, bool> accepts)
+            => PlanProtectedSale(Player.Items.ToArray(), selected, itemSpec, count, force, accepts, ReserveNeeds(), WholeStackReserveChecker());
+
+        /// <summary>商店和出货箱共用。先给每项交付留出数量，再从指定格或品质的余量里卖。全程不改背包。</summary>
+        internal static (List<(int slot, int take)> plan, int reserved, string error) PlanProtectedSale(
+            Item[] bag, Item selected, string itemSpec, int? count, bool force, Func<Item, bool> accepts,
+            IReadOnlyList<(Func<Item, bool> match, int count, string why)> needs, Func<Item, string> wholeStack)
+        {
+            bool bySlot = int.TryParse(Util.StripQuality(itemSpec), out int slot);
+            if (bySlot && (slot < 0 || slot >= bag.Length || !ReferenceEquals(bag[slot], selected)))
+                return (new(), 0, $"背包第 {slot} 格的物品已经变化，请重新确认");
+            int quality = Util.QualityFromSpec(itemSpec);
+            // 不同原料的果酒、果酱会共用一个物品 ID。
+            var group = Enumerable.Range(0, bag.Length).Where(i => bag[i] is { } item
+                && item.QualifiedItemId == selected.QualifiedItemId
+                && (item as SObject)?.preservedParentSheetIndex.Value == (selected as SObject)?.preservedParentSheetIndex.Value).ToArray();
+            int[] free = new int[bag.Length];
+            var blocked = new string[bag.Length];
+            foreach (int i in group)
+            {
+                // force 只放开普通任务和收集包，玩家点名保留和任务专用物品始终不卖。
+                blocked[i] = wholeStack(bag[i]);
+                if (blocked[i] == null)
+                    free[i] = bag[i].Stack;
+            }
+
+            if (!force)
+                ReserveForDeliveries(bag, group, needs, free, blocked);
+
+            var stacks = new List<(int slot, int quality, int stack)>();
+            int reserved = 0;
+            string reason = null;
+            foreach (int i in group)
+            {
+                var item = bag[i];
+                if ((bySlot && slot != i) || (quality >= 0 && quality != item.Quality) || !accepts(item))
+                    continue;
+                int available = free[i];
+                reserved += item.Stack - available;
+                reason ??= blocked[i];
+                if (available > 0)
+                    stacks.Add((i, item.Quality, available));
+            }
+            var plan = PlanSell(stacks, count);
+            if (plan.Count > 0)
+                return (plan, reserved, null);
+            string why = reason == null ? "没有符合指定格子、品质且可以出售的物品"
+                : $"{reason}，已保留，不能卖或出货" + (reason == PlayerReserved || reason == "任务物品" ? "" : "。" + ForceHint);
+            return (plan, reserved, $"{itemSpec}：{why}");
+        }
+
+        private static void ReserveForDeliveries(Item[] bag, int[] group,
+            IReadOnlyList<(Func<Item, bool> match, int count, string why)> needs, int[] free, string[] blocked)
+        {
+            // 先分配可用格较少的需求。交付时优先保住一整叠够数的，且同一份不能算给两项需求。
+            var requests = needs
+                .Select(n => (n.count, n.why, slots: group.Where(i => free[i] > 0 && n.match(bag[i])).ToArray()))
+                .Where(r => r.slots.Length > 0).OrderBy(r => r.slots.Length).ThenByDescending(r => r.count).ToList();
+            foreach (var request in requests)
+            {
+                int left = request.count;
+                foreach (int i in request.slots.OrderByDescending(i => free[i] >= request.count)
+                    .ThenByDescending(i => bag[i].Stack <= request.count).ThenByDescending(i => bag[i].Quality))
+                {
+                    if (left == 0)
+                        break;
+                    int keep = Math.Min(left, free[i]);
+                    free[i] -= keep;
+                    left -= keep;
+                    if (keep > 0)
+                        blocked[i] ??= request.why;
+                }
+            }
+
+            // 背包已标【留着】的格子，即便另一格足量也不跟着卖。
+            foreach (var request in requests)
+                foreach (int i in request.slots)
+                    if (bag[i].Stack <= request.count)
+                    {
+                        free[i] = 0;
+                        blocked[i] ??= request.why;
+                    }
+        }
+
         /// <summary>
         /// 任务和特别订单要留几个这件东西（不算收集包；任务专用物品算无穷多）。交收集包时用：任务要的那份留着，只交多出来的。
         /// </summary>

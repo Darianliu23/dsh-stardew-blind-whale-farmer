@@ -567,13 +567,18 @@ namespace BlindWhaleFarmer
 
         private async Task<string> CallTool(string name, JsonObject args)
         {
+            // 必须在检查玩家接管状态之前取版本，后续异步准备期间也可能按下 F7。
+            int version = mod.MainThread.ActionVersion;
             if (ControlTools.Contains(name))
             {
+                bool playerInControl = mod.PlayerInControl;
                 string done;
                 try
                 {
                     done = await mod.MainThread.Invoke(() => name switch
                     {
+                        "toggle_ai" when IsTrue(args?["on"]) && (playerInControl || version != mod.MainThread.ActionVersion)
+                            => "失败：玩家已接管或控制权已变更，不能启动内置 AI",
                         "toggle_ai" => ToggleAi(args?["on"]),
                         "list_saves" => ListSaves(),
                         _ => LoadSave(args?["save"]?.ToString(), args?["host"])
@@ -669,7 +674,7 @@ namespace BlindWhaleFarmer
                     if (!Tools.ReadOnlyTools.Contains(name))
                         mod.NoteAiPlayedCurrentSave();
                     mod.Hud.SetAction($"[MCP] {name} {argText}");
-                    var exec = mod.Tools.Execute(name, argText);
+                    var exec = mod.Tools.ExecuteForVersion(name, argText, version);
                     // 不走 SSE 的客户端常见 60 秒就超时，超时后动作在游戏里接着跑、结果却丢了：
                     // 快到时先回一句“还在执行”和进度，做完的结果存起来，下次 get_state 放在最前面
                     if (!streamedCall.Value && await Task.WhenAny(exec, Task.Delay(EarlyReplyMs)).ConfigureAwait(false) != exec)

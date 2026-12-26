@@ -80,6 +80,11 @@ namespace BlindWhaleFarmer
         {
             if (Running)
                 return;
+            if (mod.PlayerInControl)
+            {
+                mod.Hud.SetStatus($"玩家正在接管，先按 {mod.Config.TakeOverKey} 交还给 AI");
+                return;
+            }
             if (string.IsNullOrWhiteSpace(DeepSeekClient.ResolveApiKey(mod.Config)))
             {
                 mod.Hud.SetStatus("没有配置 API Key：请在 Mods/BlindWhaleFarmer/config.json 里填写 ApiKey");
@@ -542,11 +547,13 @@ namespace BlindWhaleFarmer
                     var stepQueries = new List<QueryEntry>();
                     foreach (var call in reply.ToolCalls.Take(Math.Max(1, mod.Config.MaxActionsPerStep)))
                     {
-                        if (ct.IsCancellationRequested)
+                        // Stop 先取消令牌再切换版本。先读版本可覆盖令牌检查到动作入队之间的停止。
+                        int version = mod.MainThread.ActionVersion;
+                        if (ct.IsCancellationRequested || mod.PlayerInControl)
                             break;
                         string args = OneLine(call.Arguments ?? "{}", 200);
                         mod.Hud.SetAction($"{call.Name} {args}");
-                        string result = await mod.Tools.Execute(call.Name, call.Arguments).ConfigureAwait(false);
+                        string result = await mod.Tools.ExecuteForVersion(call.Name, call.Arguments, version).ConfigureAwait(false);
                         AddLog($"[{mod.CurrentStamp}] {call.Name}({args}) → {OneLine(result, 400)}");
                         mod.Hud.SetAction($"{call.Name} → {OneLine(result, 80)}");
 

@@ -409,6 +409,24 @@ partial class Program
         Check(tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "move_to" }) is string && tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "sleep" }) == null
               && SleepForced(null, minuteSession), "时长到了：只放行 sleep，而且不用传 force");
         Check(!SleepForced(null, null) && SleepForced(true, null), "没有游玩计时：sleep 照 force 参数来");
+        foreach (bool pollDuringNight in new[] { false, true })
+        {
+            tSession.GetMethod("Reset").Invoke(minuteSession, null);
+            PlayedMinutes(59.9);
+            bool allowedBefore = tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "sleep" }) == null;
+            PlayedMinutes(60.1);
+            if (pollDuringNight)
+                tSession.GetMethod("Status").Invoke(minuteSession, null);
+            tSession.GetMethod("OnDayStarted").Invoke(minuteSession, null);
+            Check(allowedBefore && (bool)tSession.GetProperty("Ended").GetValue(minuteSession)
+                && tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "sleep" }) is string,
+                $"过夜期间达到分钟上限，醒来后不允许再睡（夜间轮询={pollDuringNight}）");
+        }
+        tSession.GetMethod("Reset").Invoke(minuteSession, null);
+        PlayedMinutes(30);
+        tSession.GetMethod("OnDayStarted").Invoke(minuteSession, null);
+        Check(tSession.GetMethod("Gate").Invoke(minuteSession, new object[] { "water_crops" }) == null,
+            "过夜时尚未达到时长上限，第二天可以正常浇水");
         var defaultCfg = Activator.CreateInstance(tConfig);
         Check((int)tConfig.GetProperty("SessionDays").GetValue(defaultCfg) == 3
               && (int)tConfig.GetProperty("SessionMinutes").GetValue(defaultCfg) == 60,

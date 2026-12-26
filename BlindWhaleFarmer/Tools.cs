@@ -155,7 +155,7 @@ namespace BlindWhaleFarmer
                 P("radius", "integer", "只采身边几格以内的（可省略=整张地图）", false),
                 P("max", "integer", "最多采几样（1~60），默认 30", false));
 
-            Add("ship_items","把物品放进农场的出货箱（每晚自动结算成钱）。不在农场会自动走回农场。任务、特别订单、收集包要交的东西会拒绝（背包里标了【留着】）。", 180,
+            Add("ship_items","把物品放进农场的出货箱（每晚自动结算成钱）。不在农场会自动走回农场。只出任务、特别订单、收集包需要量以外的部分。指定品质或格号时只出该品质或该格。玩家要求保留的物品不能出货。", 180,
                 j => () => a.ShipItems(Str(j, "item"), OptInt(j, "count"), OptBool(j, "force") ?? false),
                 P("item", "string", "物品名称或背包序号"), P("count", "integer", "数量，默认全部", false),
                 P("force", "boolean", "要交的东西也照样出货（一般不要用）", false));
@@ -246,7 +246,7 @@ namespace BlindWhaleFarmer
                 P("force", "boolean", "强制购买（如会做也要买、或买已读能力书送人）", false));
 
             Add("sell", "在已打开的商店里出售背包物品（立即得钱，价格和出货箱一样）。同名的东西不管分在几格（普通、银星、金星各一格）都会一起卖，便宜的品质先卖；"
-                + "写了品质（“沙丁鱼 金星”）或背包序号就只卖那一档或那一格。标了【留着】的格子不会跟着卖掉。", 20,
+                + "写了品质（“沙丁鱼 金星”）或背包序号就只卖那一档或那一格。跳过【留着】的格子，只卖超出交付需要的部分。", 20,
                 j => () => a.Sell(Str(j, "item"), OptBool(j, "all") == true ? null : OptInt(j, "count"), OptBool(j, "force") ?? false),
                 P("item", "string", "物品名称或背包序号"), P("count", "integer", "最多卖几个，不写就是全部", false),
                 P("all", "boolean", "true = 卖光所有同名的（不写 count 本来就是这样，写了 count 又想卖光时用）", false),
@@ -638,17 +638,22 @@ namespace BlindWhaleFarmer
         /// <summary>世界就绪检查（默认走 SMAPI Context.IsWorldReady，离线单测可注入）。</summary>
         internal Func<bool> IsWorldReadyCheck { get; set; }
 
-        public async Task<string> Execute(string name, string arguments)
+        public Task<string> Execute(string name, string arguments)
+            => ExecuteForVersion(name, arguments, main.ActionVersion);
+
+        internal async Task<string> ExecuteForVersion(string name, string arguments, int version)
         {
+            if (version != main.ActionVersion)
+                return MainThread.StaleAction;
             string inventoryNote = null;
-            string result = await ExecuteCore(name, arguments, note => inventoryNote = note).ConfigureAwait(false);
+            string result = await ExecuteCore(name, arguments, note => inventoryNote = note, version).ConfigureAwait(false);
             // 玩家说了“玩半小时”：每个动作后面写还剩几分钟，免得 AI 做完一件事就停下汇报
-            if (Session != null && name is not ("play_for" or "update_notes" or "reserve_items" or "get_state") && Session.GoalReminder() is string goal)
+            if (version == main.ActionVersion && Session != null && name is not ("play_for" or "update_notes" or "reserve_items" or "get_state") && Session.GoalReminder() is string goal)
                 result += "\n" + goal;
             return inventoryNote == null ? result : result + "\n这次拿到了：" + inventoryNote;
         }
 
-        private async Task<string> ExecuteCore(string name, string arguments, Action<string> reportInventory)
+        private async Task<string> ExecuteCore(string name, string arguments, Action<string> reportInventory, int version)
         {
             JsonObject args;
             string jsonFixed = null;
@@ -663,7 +668,7 @@ namespace BlindWhaleFarmer
 
             // 中止当前动作：不排队（动作通道正被占着），也不受游玩时长限制
             if (name == "cancel_action")
-                return await main.CancelForTool().ConfigureAwait(false);
+                return await main.CancelForVersion(version).ConfigureAwait(false);
 
             // 内置 AI 按需查状态：只读、不排队、不打断、不受游玩时长限制
             if (name == "get_state")
@@ -729,7 +734,7 @@ namespace BlindWhaleFarmer
             (int time, int day, float stamina)? before = null;
             try
             {
-                if (StardewModdingAPI.Context.IsWorldReady)
+                if (IsWorldReadyCheck?.Invoke() ?? StardewModdingAPI.Context.IsWorldReady)
                 {
                     locBefore = await main.Invoke(() => StardewValley.Game1.currentLocation?.NameOrUniqueName).ConfigureAwait(false);
                     before = await main.Invoke(() => (StardewValley.Game1.timeOfDay, (int)StardewValley.Game1.stats.DaysPlayed, StardewValley.Game1.player.Stamina)).ConfigureAwait(false);
@@ -759,10 +764,12 @@ namespace BlindWhaleFarmer
             }
             int maxSeconds = name == "interact" && OptBool(args, "all") == true ? 600
                 : name == "place_item" && OptStr(args, "building") != null ? 240 : spec.MaxSeconds;
-            var completed = await main.RunAction(factory, maxSeconds, InterfaceTools.Contains(name), interruptOnDamage, name,
+            var completed = await main.RunPreparedAction(version, factory, maxSeconds, InterfaceTools.Contains(name), interruptOnDamage, name,
                 !InterfaceTools.Contains(name) && !NoChatInterrupt.Contains(name), stopOnScene, trackInventory, afterAction).ConfigureAwait(false);
             reportInventory(completed.InventoryNote);
             string result = completed.Message;
+            if (version != main.ActionVersion)
+                return result;
             if (name == "prepare_field" && !fieldPreview && result.StartsWith("失败") && !result.Contains("plan_id=")
                 && MainThread.Progress is string fieldStep && fieldStep.StartsWith("plan "))
                 result += "\n开田停在：" + fieldStep;

@@ -562,8 +562,7 @@ partial class Program
         var whereSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.NpcWhere.cs"));
         Check(gaSrc.Contains("ApproachVillager(villager, near)") && whereSrc.Contains("wait < 5 * 60") && whereSrc.Contains("c.Name == internalName") && whereSrc.Contains("attempt < 3") && whereSrc.Contains("{NpcScheduleHint(last)}"), "interact 找人：到了新地图先等 5 秒、按名字找，等不到再追（最多 3 趟），追不到给日程提示");
         Check(tidySrc.Contains("今天还要用的话先 take_items 拿回来"), "tidy_backpack 把农具存起来时提醒拿回来");
-        var shipSrc = gaSrc.Substring(gaSrc.IndexOf("public IEnumerable<object> ShipItems"), 1800);
-        Check(shipSrc.Contains("改出没标的那格"), "ship_items 点名的格标了【留着】、同名另一格没标时，改出没标的那格");
+        TestSaleReserves(tActions);
 
         // 新攻略也要写明只覆盖原版
         var guideDir = System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "guide");

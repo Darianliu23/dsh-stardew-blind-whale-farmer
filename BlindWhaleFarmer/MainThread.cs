@@ -60,6 +60,11 @@ namespace BlindWhaleFarmer
         private readonly IMonitor monitor;
         private readonly ConcurrentQueue<Action> queue = new();
 
+        // 请求进入时记下版本；接管后即使马上交还，正在异步准备和已入队的旧请求也不能起步。
+        private int actionVersion;
+        internal int ActionVersion => Volatile.Read(ref actionVersion);
+        internal const string StaleAction = "失败：玩家接管、AI 停止或窗口切换后，旧动作已取消";
+        private int currentVersion;
         private IEnumerator<object> current;
         private Func<IEnumerable<object>> currentFactory;
         private volatile TaskCompletionSource<ActionCompletion> currentTcs;
@@ -251,12 +256,24 @@ namespace BlindWhaleFarmer
         public Task<ActionCompletion> RunAction(Func<IEnumerable<object>> factory, int maxSeconds, bool preemptWhenStuck = false,
             bool interruptOnDamage = false, string name = null, bool interruptOnChat = false, bool stopOnScene = false,
             bool trackInventory = true, Action afterAction = null)
+            => RunPreparedAction(ActionVersion, factory, maxSeconds, preemptWhenStuck, interruptOnDamage, name,
+                interruptOnChat, stopOnScene, trackInventory, afterAction);
+
+        internal Task<ActionCompletion> RunPreparedAction(int version, Func<IEnumerable<object>> factory, int maxSeconds,
+            bool preemptWhenStuck, bool interruptOnDamage, string name, bool interruptOnChat, bool stopOnScene,
+            bool trackInventory, Action afterAction)
         {
             var disconnectToken = CallerDisconnectToken.Value;
             var deliveryRegistrar = CallerDeliveryRegistrar.Value;
             var tcs = new TaskCompletionSource<ActionCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Enqueue(() =>
             {
+                // 先拦旧请求，避免打断新动作或并入新一轮的 sleep。
+                if (version != ActionVersion)
+                {
+                    tcs.SetResult(new ActionCompletion(StaleAction));
+                    return;
+                }
                 if (IsIdleRunning)
                     CancelIdle(haltPlayer: true);
                 if (IsBusy && preemptWhenStuck && Safe(() => Game1.eventUp || Game1.activeClickableMenu != null))
@@ -280,6 +297,7 @@ namespace BlindWhaleFarmer
                         + "它做完后结果会出现在 get_state 最前面；可以用 get_state 看情况，过一会儿再试，或者 cancel_action 让它停下"));
                     return;
                 }
+                currentVersion = version;
                 currentFactory = factory;
                 currentAfterAction = afterAction;
                 currentTrackInventory = trackInventory;
@@ -340,6 +358,13 @@ namespace BlindWhaleFarmer
         {
             while (queue.TryDequeue(out var action))
                 action();
+
+            // 后台停止可能恰好发生在出队之后、currentTcs 赋值之前。
+            if (IsBusy && currentVersion != ActionVersion)
+            {
+                Finish(StaleAction);
+                return;
+            }
 
             // 正在吃星之果实：谁都先别动，打断了体力上限就加不上（见 Stardrop）
             if (worldReady && (IsBusy || idleCurrent != null) && Safe(Stardrop.Holding, false))
@@ -458,10 +483,11 @@ namespace BlindWhaleFarmer
             }
         }
 
-        /// <summary>从任意线程中止正在跑的动作（在主线程下一帧执行）；那时已经换成别的动作就不动它。</summary>
+        /// <summary>使旧请求失效，并在主线程下一帧中止当前动作；那时已换成别的动作就不动它。</summary>
         public void CancelCurrent(string reason)
         {
             var tcs = currentTcs;
+            Interlocked.Increment(ref actionVersion);
             if (tcs == null)
                 return;
             queue.Enqueue(() =>
@@ -499,10 +525,18 @@ namespace BlindWhaleFarmer
 
         /// <summary>中止正在执行的动作（cancel_action）：返回中止了什么、跑了多久。</summary>
         public Task<string> CancelForTool()
+            => CancelForVersion(ActionVersion);
+
+        internal Task<string> CancelForVersion(int version)
         {
             var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Enqueue(() =>
             {
+                if (version != ActionVersion)
+                {
+                    tcs.SetResult(StaleAction);
+                    return;
+                }
                 if (!IsBusy)
                 {
                     tcs.SetResult("成功：现在没有正在执行的动作，不用中止");
@@ -553,7 +587,9 @@ namespace BlindWhaleFarmer
                 {
                     try
                     {
-                        currentAfterAction?.Invoke();
+                        // 玩家已接管时仍要清理协程，但不能再自动换装或领取任务奖励。
+                        if (currentVersion == ActionVersion)
+                            currentAfterAction?.Invoke();
                     }
                     catch (Exception ex)
                     {

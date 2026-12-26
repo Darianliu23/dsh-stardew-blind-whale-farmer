@@ -54,6 +54,52 @@ partial class Program
         Task RunNamed(string name, Func<IEnumerable<object>> factory) =>
             (Task)runAction.Invoke(main, new object[] { factory, 10, false, false, name, false, false, false, null });
 
+        // F7 在排队之后、第一次 Tick 之前到达。即使马上交还，只有新一轮动作能开始。
+        void TakeOver() => tMain.GetMethod("CancelCurrent").Invoke(main, new object[] { "玩家按 F7 接管了游戏" });
+        string MessageOf(Task task) => (string)tCompletion.GetProperty("Message").GetValue(task.GetType().GetProperty("Result").GetValue(task));
+        int starts = 0;
+        IEnumerable<object> PendingAction()
+        {
+            starts++;
+            yield return okResult;
+        }
+        var beforeTakeover = RunNamed("sleep", PendingAction);
+        TakeOver();
+        var afterHandback = RunNamed("sleep", PendingAction);
+        tick.Invoke(main, new object[] { true });
+        Check(beforeTakeover.IsCompletedSuccessfully && MessageOf(beforeTakeover).StartsWith("失败：")
+            && afterHandback.IsCompletedSuccessfully && MessageOf(afterHandback).StartsWith("成功：") && starts == 1,
+            "接管时已排队的动作不能起步或并入，交还后的新请求正常完成");
+
+        // 还有一类请求正等待主线程读取现场，接管时甚至没有调用 RunAction。
+        var tTools = asm.GetType("BlindWhaleFarmer.Tools");
+        var tools = Activator.CreateInstance(tTools, new object[] { main, null, null });
+        tTools.GetProperty("IsWorldReadyCheck", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(tools, (Func<bool>)(() => true));
+        var preparing = (Task<string>)tTools.GetMethod("Execute").Invoke(tools, new object[] { "move_to", "{\"x\":5,\"y\":6}" });
+        Check(!preparing.IsCompleted, "模拟 F7 前，move_to 仍在等主线程读取现场");
+        TakeOver();
+        for (int i = 0; i < 100 && !preparing.IsCompleted; i++)
+        {
+            tick.Invoke(main, new object[] { false });
+            await Task.Delay(5);
+        }
+        Check(preparing.IsCompletedSuccessfully && preparing.Result.StartsWith("失败：") && preparing.Result.Contains("接管"),
+            "异步准备中的旧动作在交还后仍因接管被拒绝，不进入世界就绪检查");
+
+        bool postAction = false;
+        var running = (Task)runAction.Invoke(main, new object[]
+        {
+            (Func<IEnumerable<object>>)TwoTickCoroutine, 10, false, false, "move_to", false, false, false,
+            (Action)(() => postAction = true)
+        });
+        tick.Invoke(main, new object[] { true });
+        TakeOver();
+        tick.Invoke(main, new object[] { true });
+        Check(running.IsCompletedSuccessfully && MessageOf(running).Contains("玩家按 F7 接管"),
+            "接管时正在执行的动作立即停止并保留中止原因");
+        Check(!postAction, "玩家接管后不执行自动换装或领奖等后处理");
+
         var t1 = RunNamed("sleep", TwoTickCoroutine);
         tick.Invoke(main, new object[] { true }); // dequeue & start t1 (yield null)
         var t2 = RunNamed("sleep", TwoTickCoroutine);

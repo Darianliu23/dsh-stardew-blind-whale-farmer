@@ -188,7 +188,11 @@ namespace BlindWhaleFarmer
             lock (sync)
             {
                 if (startedUtc.HasValue)
+                {
+                    // 夜间结算时可能没有客户端轮询。到点的这一觉已经存了档，别让 AI 早上再睡一天。
+                    UpdateMinutes();
                     daysCompleted++;
+                }
                 // 游戏日目标按日期数：睡一觉日期 +1；读档那次 DayStarted 只定起点不算
                 if (goalDays > 0)
                 {

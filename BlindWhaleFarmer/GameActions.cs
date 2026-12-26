@@ -6168,21 +6168,12 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"背包里没有“{itemSpec}”" + Util.NotFoundHint(itemSpec));
                 yield break;
             }
-            if (ReservedChecker()(Player.Items[idx]) is string reservedWhy && (!force || reservedWhy == PlayerReserved))
+            var item = Player.Items[idx];
+            // 路上可能拾取、整理物品或者更新保留清单。到场后按原来的物品重新核算。
+            var preview = PlanSale(item, itemSpec, count, force, it => it.canBeShipped());
+            if (preview.error != null)
             {
-                // 点名的那格标了【留着】，但同名的格里有没标的（比如铱星沙丁鱼留给收集包，金星沙丁鱼是多的）：改出没标的那格，和 sell 一样
-                var spare = reservedWhy == PlayerReserved ? null
-                    : Player.Items.FirstOrDefault(i => i != null && i.QualifiedItemId == Player.Items[idx].QualifiedItemId && ReservedChecker()(i) == null && i.canBeShipped());
-                if (spare == null)
-                {
-                    yield return ActionResult.Fail($"{Player.Items[idx].DisplayName} 是{reservedWhy}的，{(reservedWhy == PlayerReserved ? "不能出货" : "卖了就交不了，先留着（交完再卖多的）。" + ForceHint)}");
-                    yield break;
-                }
-                idx = Player.Items.IndexOf(spare);
-            }
-            if (!Player.Items[idx].canBeShipped())
-            {
-                yield return ActionResult.Fail($"{Player.Items[idx].DisplayName} 不能出货");
+                yield return ActionResult.Fail(preview.error);
                 yield break;
             }
             var o = new Outcome();
@@ -6218,31 +6209,15 @@ namespace BlindWhaleFarmer
                 }
             }
 
-            idx = Util.FindItemIndex(itemSpec);
-            if (idx < 0)
+            var (plan, reservedLeft, error) = PlanSale(item, itemSpec, count, force, it => it.canBeShipped());
+            if (error != null)
             {
-                yield return ActionResult.Fail($"背包里没有“{itemSpec}”了" + Util.NotFoundHint(itemSpec));
+                yield return ActionResult.Fail(error);
                 yield break;
-            }
-            var item = Player.Items[idx];
-            // 同名的东西常按品质分在几格：和 sell 一样一起算（写了品质或背包序号就只出那一档/那一格；标了【留着】的格子不跟着出）
-            bool byIndex = int.TryParse(itemSpec.Trim(), out _);
-            int wantQuality = Util.QualityFromSpec(itemSpec);
-            var stacks = new List<(int slot, int quality, int stack)>();
-            for (int i = 0; i < Player.Items.Count; i++)
-            {
-                var it = Player.Items[i];
-                if (it == null || it.QualifiedItemId != item.QualifiedItemId || !it.canBeShipped())
-                    continue;
-                if ((byIndex && i != idx) || (wantQuality >= 0 && it.Quality != wantQuality))
-                    continue;
-                if (i != idx && ReservedChecker()(it) is string)
-                    continue;
-                stacks.Add((i, it.Quality, it.Stack));
             }
             string name = Util.ItemDisplayName(item);
             int shipped = 0, price = 0;
-            foreach (var (slot, take) in PlanSell(stacks, count))
+            foreach (var (slot, take) in plan)
             {
                 var it = Player.Items[slot];
                 price += Utility.getSellToStorePriceOfItem(it, false) * take;
@@ -6261,7 +6236,8 @@ namespace BlindWhaleFarmer
             }
             foreach (var s in WaitTicks(10))
                 yield return s;
-            yield return ActionResult.Success($"已把 {shipped} 个 {name} 放进出货箱（预计今晚结算约 {price}g）");
+            string left = reservedLeft > 0 ? $"；另有 {reservedLeft} 个已保留，未出货" : "";
+            yield return ActionResult.Success($"已把 {shipped} 个 {name} 放进出货箱（预计今晚结算约 {price}g）{left}");
         }
 
         /// <summary>扔进垃圾桶（和背包界面里拖到垃圾桶一样，升级过垃圾桶会退一点钱）：背包满了又不在箱子旁边时腾位置用。</summary>
@@ -7427,61 +7403,17 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var item = Player.Items[idx];
-            if (ReservedChecker()(item) == PlayerReserved)
-            {
-                yield return ActionResult.Fail($"{item.DisplayName} 是玩家要求保留的，不能卖");
-                yield break;
-            }
-            // 先看这家店收不收：JojaMart 不收鱼，以前先报“标了【留着】”，看上去像是留着的标记在拦，其实是店不收（真机）
-            if (!shop.highlightItemToSell(item) || shop.currency != 0)
+            if (shop.currency != 0 || !shop.highlightItemToSell(item))
             {
                 yield return ActionResult.Fail($"这家店不收 {item.DisplayName}（大部分作物可以放进农场出货箱）");
                 yield break;
             }
-            // 收集包、任务要交的东西（背包里标了【留着】）也不卖：真机 sell 海星把标着【留着：社区中心“海鱼”要交】的一格卖了。
-            // 点名的那一格也一样拦；要卖就传 force=true。同名的格子里有没标的，会跳过标了的、卖没标的
-            if (!force && ReservedChecker()(item) is string reservedWhy)
+            var (plan, reservedLeft, error) = PlanSale(item, itemSpec, count, force, it => shop.highlightItemToSell(it));
+            if (error != null)
             {
-                var free = Player.Items.Where(i => i != null && i.QualifiedItemId == item.QualifiedItemId && ReservedChecker()(i) == null && shop.highlightItemToSell(i)).ToList();
-                if (free.Count == 0)
-                {
-                    yield return ActionResult.Fail($"{item.DisplayName} 是{reservedWhy}的，卖了就交不了，先留着（交完再卖多的）。{ForceHint}");
-                    yield break;
-                }
-                // 点名的是标了的那格，但同名的格里有没标的：改卖没标的那格
-                idx = Player.Items.IndexOf(free[0]);
-                item = free[0];
-            }
-            if (!shop.highlightItemToSell(item))
-            {
-                yield return ActionResult.Fail($"这家店不收 {item.DisplayName}（大部分作物可以放进农场出货箱）");
+                yield return ActionResult.Fail(error);
                 yield break;
             }
-            // 同一种东西常常按品质分在好几格（比如 1 个普通沙丁鱼 + 1 个银星沙丁鱼），以前一次只卖第一格，
-            // 所以写 count:99 也只卖掉 1 个（真机 WorkBuddy 的反馈）。现在把背包里所有同名的格子一起算：
-            // 写了品质（“沙丁鱼 金星”）或者写的是背包序号，只卖那一档/那一格；其余按 count 卖（不写 count 就是全部），便宜的品质先卖
-            bool byIndex = int.TryParse(itemSpec.Trim(), out _);
-            int wantQuality = Util.QualityFromSpec(itemSpec);
-            var stacks = new List<(int slot, int quality, int stack)>();
-            int reservedLeft = 0;
-            for (int i = 0; i < Player.Items.Count; i++)
-            {
-                var it = Player.Items[i];
-                if (it == null || it.QualifiedItemId != item.QualifiedItemId || !shop.highlightItemToSell(it))
-                    continue;
-                if (byIndex && i != idx)
-                    continue;
-                if (wantQuality >= 0 && it.Quality != wantQuality)
-                    continue;
-                // 玩家要求保留的、社区中心和任务要交的不跟着一起卖掉（force 才卖）
-                if (!force && ReservedChecker()(it) is string)
-                {
-                    reservedLeft += it.Stack;
-                    continue;
-                }
-                stacks.Add((i, it.Quality, it.Stack));
-            }
-            var plan = PlanSell(stacks, count);
             string name = Util.ItemDisplayName(item);
             int total = 0, price = 0;
             var parts = new List<string>();
@@ -7500,7 +7432,7 @@ namespace BlindWhaleFarmer
             Game1.playSound("sell");
             yield return null;
             string detail = parts.Count > 1 ? $"（{string.Join("、", parts)}）" : "";
-            string left = reservedLeft > 0 ? $"；还有 {reservedLeft} 个标了【留着】的没卖" : "";
+            string left = reservedLeft > 0 ? $"；另有 {reservedLeft} 个已保留，未出售" : "";
             yield return ActionResult.Success($"卖出 {total} 个 {name}{detail}，得到 {price}g，现在有 {Player.Money}g{left}");
         }
 

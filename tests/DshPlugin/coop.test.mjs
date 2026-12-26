@@ -76,6 +76,16 @@ test('已经联机了：什么都不做', async () => {
   assert.equal(pc.starts.length + pc.posts.length, 0)
 })
 
+test('玩家在别人农场做客：不当成 AI，不换端口也不开新窗口', async () => {
+  for (const [port, role] of [[P, 'none'], [P, 'player'], [P + 1, 'player'], [19000, 'none']]) {
+    const guest = { role, screen: 'world', main: false, player: '小明', farm: '朋友' }
+    const pc = fakePc({ windows: { [port]: guest }, configured: port, running: true })
+    assert.match(await launchCoop(pc.options), /^失败：.*别人.*主机/)
+    assert.deepEqual(pc.posts, [])
+    assert.deepEqual(pc.starts, [])
+  }
+})
+
 test('玩家还没读档：等两分钟就先返回，说清楚在哪个窗口读档', async () => {
   const pc = fakePc({ joinState: { state: 'waiting', message: '在等你在自己的窗口里读档' } })
   const text = await launchCoop(pc.options)
