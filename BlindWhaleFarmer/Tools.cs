@@ -770,9 +770,14 @@ namespace BlindWhaleFarmer
             {
                 if (completed.Joined)
                     return result;
-                // 睡前顺手收纳了战利品就说一声
+                // 睡前顺手收纳了战利品、夜里出过事（女巫、陨石……）就说一声
                 string slept = null;
-                try { slept = StardewModdingAPI.Context.IsWorldReady ? await main.Invoke(GameActions.TakeStoredLootNote).ConfigureAwait(false) : null; } catch { }
+                try
+                {
+                    if (StardewModdingAPI.Context.IsWorldReady)
+                        slept = await main.Invoke(() => string.Join("\n", new[] { GameActions.TakeStoredLootNote(), GameActions.LastNightNote() }.Where(s => s != null)) is { Length: > 0 } s ? s : null).ConfigureAwait(false);
+                }
+                catch { }
                 return slept == null ? result : result + "\n" + slept;
             }
             if (completed.Joined)

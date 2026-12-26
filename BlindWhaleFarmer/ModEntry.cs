@@ -710,6 +710,7 @@ namespace BlindWhaleFarmer
             bool ready = Context.IsWorldReady;
             if (ready)
                 CurrentStamp = Util.Stamp();
+            GameActions.WatchNightEvent();
             Coop?.Tick(ready, e.Ticks);
 
             // 玩家接管时 AI 可能还在发（会被拒绝的）请求，不算在玩：不冻结时间、不后台运行

@@ -897,6 +897,17 @@ partial class Program
         Check(bearHave.Contains("第 1/4 样") && bearHave.Contains("春季") && bearHave.Contains("give_gift npc=垃圾熊 item=鲤鱼") && bearChest.Contains("take_items") && bearChest.Contains("Farm(1,2)")
             && bearNone.Contains("第 3/4 样") && bearNone.Contains("去钓") && !bearNone.Contains("换季") && !bearNone.Contains("随季节"), "FormatTrashBearNeed 按背包、箱子、没有三种情况给下一步：" + bearNone);
 
+        // 夜间事件：陨石按镐子给下一步、女巫的蛋、修好的地方
+        string Meteor(int pick) => (string)tActions.GetMethod("MeteoriteNote", Any).Invoke(null, new object[] { new Microsoft.Xna.Framework.Point(60, 20), pick });
+        Check(Meteor(3).Contains("use_tool tool=pickaxe x=60 y=20") && Meteor(4).Contains("镐子够用") && Meteor(2).Contains("upgrade_tool") && !Meteor(2).Contains("use_tool") && Meteor(-1).Contains("没带镐子"),
+            "MeteoriteNote 金镐以上才让去敲：" + Meteor(2));
+        string WitchEgg(bool golden) => (string)tActions.GetMethod("WitchEggNote", Any).Invoke(null, new object[] { "大鸡舍（Farm 56,18）", golden, new Microsoft.Xna.Framework.Point(6, 4) });
+        Check(WitchEgg(false).Contains("虚空蛋") && WitchEgg(false).Contains("(6,4)") && WitchEgg(true).Contains("金蛋") && !WitchEgg(true).Contains("虚空"), "WitchEggNote 分虚空蛋和金蛋：" + WitchEgg(false));
+        string WorldChange(int which) => (string)tActions.GetMethod("WorldChangeNote", Any).Invoke(null, new object[] { which });
+        Check(Enumerable.Range(0, 16).All(i => WorldChange(i) != null) && WorldChange(16) == null && WorldChange(1).Contains("温室") && WorldChange(3).Contains("矿车") && WorldChange(7).Contains("沙漠") && WorldChange(13).Contains("姜岛"),
+            "WorldChangeNote 每种修好的地方都有说明，不认识的不说");
+        Check(tActions.GetMethod("LastNightNote", Any).Invoke(null, null) == null, "没有夜间事件时 LastNightNote 返回空");
+
         // 一起睡：sleep 参数、别名、双人床空位避让
         var sleepProps = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "sleep")?["function"]["parameters"]["properties"] as JsonObject;
         Check(sleepProps != null && sleepProps["with"] != null && sleepProps["location"] != null, "sleep schema 注册了 with 和 location 参数");

@@ -1098,6 +1098,8 @@ namespace BlindWhaleFarmer
                     sb.AppendLine($"今日：生日 {(birthdays.Count > 0 ? string.Join("、", birthdays) : "无")}；节日 {(string.IsNullOrEmpty(fest?.ToString()) ? "无" : fest.ToString())}");
                 else
                     sb.AppendLine(TodayLine(birthdays, fest?.ToString()));
+                if (GameActions.LastNightNote() is string night)
+                    sb.AppendLine(night);
             });
 
             if (compactBasic)
