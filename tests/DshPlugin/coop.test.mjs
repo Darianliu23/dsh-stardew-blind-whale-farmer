@@ -86,6 +86,22 @@ test('玩家在别人农场做客：不当成 AI，不换端口也不开新窗�
   }
 })
 
+test('手动开的两个窗口已经在同一个农场：算已经联机；农场不同、没在当主机就不算', async () => {
+  const ai = { role: 'none', screen: 'world', main: false, player: '大肥鱼', farm: '白饭' }
+  const host = { role: 'none', screen: 'world', main: true, hosting: true, player: '小明', farm: '白饭' }
+  for (const [guest, other, expected] of [
+    [ai, host, /^成功：已经联机了.*大肥鱼.*白饭农场/],
+    [ai, { ...host, farm: '朋友' }, /^失败：.*别人/],
+    [ai, { ...host, hosting: false }, /^失败：.*别人/],
+    [{ ...ai, farm: '' }, { ...host, farm: '' }, /^失败：.*别人/],
+    [{ ...ai, role: 'player' }, host, /^失败：.*别人/],
+  ]) {
+    const pc = fakePc({ windows: { [P]: guest, 18081: other }, running: true })
+    assert.match(await launchCoop(pc.options), expected)
+    assert.equal(pc.starts.length + pc.posts.length, 0)
+  }
+})
+
 test('玩家还没读档：等两分钟就先返回，说清楚在哪个窗口读档', async () => {
   const pc = fakePc({ joinState: { state: 'waiting', message: '在等你在自己的窗口里读档' } })
   const text = await launchCoop(pc.options)

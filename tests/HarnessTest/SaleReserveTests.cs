@@ -60,6 +60,9 @@ partial class Program
             "任务交付保留一整叠够数的物品，另一格已标留着也不卖");
         Check(Sell(new[] { Crop(6, 2), Crop(6) }, "防风草", needs: delivery.Concat(goldBundle).ToArray())
             .left.SequenceEqual(new[] { 5, 5 }), "品质收集包与普通任务不能共用同一份保留量");
+        var broken = new (Func<Item, bool>, int, string)[] { (_ => throw new InvalidOperationException("取不到标签"), 5, "收集包") };
+        Check(Sell(new[] { Crop(7) }, "防风草", needs: broken.Concat(delivery).ToArray()).left.SequenceEqual(new[] { 5 }),
+            "某项需求取不到物品标签时跳过它，其他需求照样留货，出售不报错");
         var questStack = new OfflineNamedObject { ItemId = "24", Name = "Parsnip", Stack = 2 };
         questStack.questItem.Value = true;
         Check(Sell(new[] { Crop(3), questStack }, "防风草", force: true).left.SequenceEqual(new[] { 0, 2 }),

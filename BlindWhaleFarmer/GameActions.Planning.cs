@@ -368,9 +368,22 @@ namespace BlindWhaleFarmer
         private static void ReserveForDeliveries(Item[] bag, int[] group,
             IReadOnlyList<(Func<Item, bool> match, int count, string why)> needs, int[] free, string[] blocked)
         {
+            static bool Matches(Func<Item, bool> match, Item item)
+            {
+                try
+                {
+                    return match(item);
+                }
+                catch
+                {
+                    // 个别物品取不到标签，跳过
+                    return false;
+                }
+            }
+
             // 先分配可用格较少的需求。交付时优先保住一整叠够数的，且同一份不能算给两项需求。
             var requests = needs
-                .Select(n => (n.count, n.why, slots: group.Where(i => free[i] > 0 && n.match(bag[i])).ToArray()))
+                .Select(n => (n.count, n.why, slots: group.Where(i => free[i] > 0 && Matches(n.match, bag[i])).ToArray()))
                 .Where(r => r.slots.Length > 0).OrderBy(r => r.slots.Length).ThenByDescending(r => r.count).ToList();
             foreach (var request in requests)
             {

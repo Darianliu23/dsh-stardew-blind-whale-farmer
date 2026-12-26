@@ -402,6 +402,47 @@ test('玩家的停下消息已被下一轮消费，上一轮的自动续玩应�
   }
 })
 
+test('自动续玩：系统插进来的回合没碰游戏时，等它结束再接着玩；玩家发话或按停止就不续', async () => {
+  const { server, port } = await fakeGame()
+  // 每项：插进来的回合里发生什么 → 最后应该发几条“接着玩”
+  const system = { source: { kind: 'time-context' } }
+  const cases = [
+    ['一个系统回合', 1, (ev) => { ev('user/message', system); ev('turn/start', {}); ev('turn/end', { reason: { kind: 'completed' } }) }],
+    ['连着两个系统回合', 1, (ev) => {
+      for (let i = 0; i < 2; i++) { ev('turn/start', {}); ev('user/message', system); ev('turn/end', { reason: { kind: 'completed' } }) }
+    }],
+    ['系统回合里玩家说停下', 0, (ev) => {
+      ev('turn/start', {}); ev('user/message', { source: { kind: 'user' } }); ev('turn/end', { reason: { kind: 'completed' } })
+    }],
+    ['系统回合被按了停止', 0, (ev) => { ev('turn/start', {}); ev('turn/end', { reason: { kind: 'aborted' } }) }],
+  ]
+  // 插进来的时候，续玩可能还在查游戏状态（0 毫秒），也可能在等空闲（300 毫秒）
+  const runs = cases.flatMap(([label, count, act]) => [0, 300].map((delay) => ({ label: label + ' ' + delay, count, act, delay })))
+  try {
+    await Promise.all(runs.map(async (run) => {
+      const { agent, service } = fakeAgents()
+      const f = fakeCtx({ agents: service })
+      try {
+        plugin.apply(f.ctx, { port, keepAwake: true })
+        playTurn(f.emit, { last: [{ type: 'text', text: '浇完了' }] })
+        if (run.delay) await wait(run.delay)
+        const ev = (type, data) => f.emit('session/event', { id: 's1' }, { type, data })
+        run.act(ev)
+        await wait(2500)
+        assert.equal(agent.sent.length, run.count, run.label)
+        // 发过、或者决定不发以后就办完了，后面再来系统回合也不补发
+        run.act(ev)
+        await wait(2500)
+        assert.equal(agent.sent.length, run.count, run.label + '（再来一次）')
+      } finally {
+        f.dispose()
+      }
+    }))
+  } finally {
+    server.close()
+  }
+})
+
 test('自动续玩：新回合、玩家消息、卸载都会作废尚未返回的状态查询', async (t) => {
   let resolveStatus
   // 首次设置同步走普通回复。每个回合的查询留到事件发生之后才回复。
