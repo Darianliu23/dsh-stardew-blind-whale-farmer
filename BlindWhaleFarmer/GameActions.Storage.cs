@@ -260,6 +260,15 @@ namespace BlindWhaleFarmer
                     && chest.SpecialChestType is Chest.SpecialChestTypes.None or Chest.SpecialChestTypes.BigChest or Chest.SpecialChestTypes.JunimoChest
                 : item != null && ChestIds.Contains(item.QualifiedItemId);
 
+        /// <summary>指定坐标可存入屋里的冰箱，即使它没有 playerChest 标记。出货箱和漏斗不能当仓库。</summary>
+        internal static string StoreChestProblem(Chest chest, Chest fridge)
+        {
+            if (IsStorageChest(chest) || (ReferenceEquals(chest, fridge) && !chest.giftbox.Value
+                && chest.SpecialChestType == Chest.SpecialChestTypes.None))
+                return null;
+            return NotStorageChestReason(chest);
+        }
+
         private static IEnumerable<IGrouping<GameLocation, (GameLocation loc, Point tile, Chest chest)>> StorageChests()
             => AllChests().Where(c => IsStorageChest(c.chest) && c.chest != c.loc.GetFridge()).GroupBy(c => c.loc);
 
@@ -710,6 +719,11 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(error);
                 yield break;
             }
+            if (StoreChestProblem(chest, Loc.GetFridge()) is string problem)
+            {
+                yield return ActionResult.Fail($"({tile.X},{tile.Y}) 不是存东西的箱子：" + problem);
+                yield break;
+            }
             var startLoc = Loc;
             var o = new Outcome();
             foreach (var s in GoAdjacent(tile, o))
@@ -727,6 +741,11 @@ namespace BlindWhaleFarmer
             if (Loc != startLoc || !IsChestStillPresent(Loc, tile, chest))
             {
                 yield return ActionResult.Fail($"到场后地图变化或 ({tile.X},{tile.Y}) 的箱子已不可用，请先 get_state 确认状态");
+                yield break;
+            }
+            if (StoreChestProblem(chest, Loc.GetFridge()) is string problemAfter)
+            {
+                yield return ActionResult.Fail($"到场后 ({tile.X},{tile.Y}) 不能存东西：" + problemAfter);
                 yield break;
             }
             var (toStore, maxCounts) = PlanStoreItems(items);

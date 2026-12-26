@@ -148,5 +148,21 @@ partial class Program
             "物品超过上限时截断并提示“还有 N 件没列，可传 npc 单独查”");
         Check(itemLines[0].Contains("村民8（今天生日）") && itemLines[0].Contains("等 8 人"),
             "每件物品列的人数有上限且生日村民排首位");
+
+        // give_gift 与按名字、坐标 interact 在递出手持物前共用的保留检查。
+        var giftProblem = tActions.GetMethod("ReservedGiftProblem", Any);
+        var protect = tActions.GetMethod("WholeStackReserveProblem", Any);
+        var diamond = new OfflineNamedObject { ItemId = "72", Name = "Diamond", Stack = 1 };
+        var amethyst = new OfflineNamedObject { ItemId = "66", Name = "Amethyst", Stack = 1 };
+        Func<Item, string> reserved = it => (string)protect.Invoke(null, new object[] { it, new[] { "Diamond" } });
+        string Problem(Item held, Func<Item, bool> accepts) =>
+            (string)giftProblem.Invoke(null, new object[] { held, reserved, accepts });
+        Check(Problem(diamond, _ => false)?.Contains("不能送人") == true && diamond.Stack == 1,
+            "普通交互不能送出玩家保留的钻石");
+        Check(Problem(diamond, it => ReferenceEquals(it, diamond)) == null
+            && Problem(diamond, it => ReferenceEquals(it, amethyst)) != null,
+            "只在当前收礼人确实接受手持物交任务时放行保留品");
+        Check(Problem(amethyst, _ => false) == null && Problem(null, _ => false) == null,
+            "未保留的礼物、空手交谈不受影响");
     }
 }

@@ -27,7 +27,25 @@ partial class Program
             Check((bool)canPause.Invoke(null, new object[] { true, true, false }), "AI 当联机主机且无其他玩家在线时允许闲置暂停");
             Check(!(bool)canPause.Invoke(null, new object[] { true, true, true }), "有其他玩家在线时不闲置暂停");
             Check(!(bool)canPause.Invoke(null, new object[] { true, false, false }), "农场工人客机不闲置暂停");
+            Check(!(bool)canPause.Invoke(null, new object[] { false, true, true }), "其他玩家已上线时，即便联机标志尚未同步也不暂停");
         }
+
+        // 普通 HTTP 先回复，之后客户端没再轮询。超时那帧动作仍忙，等它真正结束才暂停一次。
+        var nextPause = tModEntry.GetMethod("NextMcpIdlePause", flags);
+        bool armed = false;
+        bool Pause(bool playing, bool busy, bool eligible = true)
+        {
+            var state = ((bool armed, bool pause))nextPause.Invoke(null, new object[] { armed, playing, eligible, busy });
+            armed = state.armed;
+            return state.pause;
+        }
+        Check(!Pause(true, true) && !Pause(false, true) && !Pause(false, true) && Pause(false, false) && !Pause(false, false),
+            "MCP 超时跨过长动作，忙时不暂停，完成后仅暂停一次");
+        Check(!Pause(false, true) && !Pause(false, false), "没收到 MCP 请求时，普通动作结束不自动暂停");
+        Check(!Pause(true, true) && !Pause(false, true) && !Pause(true, false) && Pause(false, false),
+            "等待暂停时客户端恢复活动，等下一次闲置再暂停");
+        Check(!Pause(true, true) && !Pause(false, true) && !Pause(false, true, eligible: false) && !Pause(false, false),
+            "接管、换档或其他玩家加入后，旧的待暂停请求作废");
 
         var diffPlayers = tActions.GetMethod("DiffOnlinePlayers", flags);
         Check(diffPlayers != null, "GameActions.DiffOnlinePlayers 存在");

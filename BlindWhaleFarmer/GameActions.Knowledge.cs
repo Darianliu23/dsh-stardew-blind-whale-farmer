@@ -502,6 +502,12 @@ namespace BlindWhaleFarmer
             return null;
         }
 
+        /// <summary>give_gift 和 interact 共用：玩家点名保留的东西只能交给实际接收任务物品的人。</summary>
+        internal static string ReservedGiftProblem(Item item, Func<Item, string> reserved, Func<Item, bool> isDelivery)
+            => item != null && reserved(item) == PlayerReserved && !isDelivery(item)
+                ? $"{item.DisplayName} 是玩家要求保留的，不能送人，换别的礼物"
+                : null;
+
         /// <summary>把这件东西交给他能不能完成某个任务或特别订单（按游戏自己的判断，只探测不交）。</summary>
         private static bool IsQuestDelivery(NPC npc, Item item) =>
             Player.questLog.Any(q => !q.completed.Value && Safe(() => q.OnItemOfferedToNpc(npc, item, probe: true)))
@@ -600,9 +606,9 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             // 玩家在设置里要留着的东西不送（交任务例外：任务要的照样交）
-            if (ReservedChecker()(Player.Items[idx]) == PlayerReserved && !IsQuestDelivery(npc, Player.Items[idx]))
+            if (ReservedGiftProblem(Player.Items[idx], WholeStackReserveChecker(), it => IsQuestDelivery(npc, it)) is string giftProblem)
             {
-                yield return ActionResult.Fail($"{Player.Items[idx].DisplayName} 是玩家要求保留的，不能送人，换别的礼物");
+                yield return ActionResult.Fail(giftProblem);
                 yield break;
             }
             // 他身上有说句话就能交的任务（钓够了鱼之类）：先交任务。拿着东西过去游戏会当成送礼，任务反而没交

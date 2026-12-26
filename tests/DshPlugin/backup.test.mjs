@@ -93,6 +93,45 @@ test('同一版本、或者现在已经有改过的设置：不恢复', () => {
   assert.equal(plugin.currentConfig({ port: 18081 }).forageRadius, 1)
 })
 
+test('写回失败后整个进程重启：保留备份并重试，写回成功后允许玩家主动重置', async () => {
+  const settings = { reservedItems: '草莓种子', forageRadius: 5 }
+  writeBackup('0.0.1', settings)
+  // 每次用新的模块实例，只保留磁盘文件，丢掉内存里的恢复状态。
+  const first = await import('../../lib/index.js?boot=first')
+  const second = await import('../../lib/index.js?boot=second')
+  const third = await import('../../lib/index.js?boot=third')
+  const noGame = () => ({})
+  first.restoreFromBackup(fakeCtx({ fail: '写回失败' }).ctx, {}, silent, noGame, fast)
+  first.saveBackup({}, silent)
+  await tick()
+  const retry = fakeCtx()
+  assert.deepEqual(second.restoreFromBackup(retry.ctx, {}, silent, noGame, fast), settings)
+  second.saveBackup({}, silent)
+  await tick()
+  assert.deepEqual(readBackup().settings, settings)
+  assert.deepEqual(retry.updates, [['bwf', settings]])
+  // DSH 写回成功后，玩家在下次启动前把设置改回默认，不能又恢复。
+  assert.equal(third.restoreFromBackup(fakeCtx().ctx, {}, silent, noGame, fast), null)
+  third.saveBackup({}, silent)
+  assert.deepEqual(readBackup().settings, {})
+})
+
+test('写回仍在等待设置服务时重启，玩家已修改的设置优先', async () => {
+  const settings = { reservedItems: '草莓种子', forageRadius: 5 }
+  writeBackup('0.0.1', settings)
+  const first = await import('../../lib/index.js?boot=waiting')
+  const second = await import('../../lib/index.js?boot=edited')
+  const noGame = () => ({})
+  first.restoreFromBackup(fakeCtx({ noService: true }).ctx, {}, silent, noGame, fast)
+  first.saveBackup({}, silent)
+  const edited = { forageRadius: 2 }
+  const next = fakeCtx()
+  assert.equal(second.restoreFromBackup(next.ctx, edited, silent, noGame, fast), null)
+  second.saveBackup(edited, silent)
+  assert.deepEqual(next.updates, [])
+  assert.deepEqual(readBackup().settings, edited)
+})
+
 test('没有备份、模组 config.json 里也都是默认值：什么都不做', () => {
   reset()
   rmSync(process.env.DSH_STARDEW_BACKUP, { force: true })

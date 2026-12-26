@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.Xna.Framework;
+using Chest = StardewValley.Objects.Chest;
 
 partial class Program
 {
@@ -222,6 +223,23 @@ partial class Program
         Check(TypeLabel("(BC)BigChest", StardewValley.Objects.Chest.SpecialChestTypes.BigChest, 70) == "大箱子（70 格）", "大箱子标签");
         Check(TypeLabel("(BC)BigStoneChest", StardewValley.Objects.Chest.SpecialChestTypes.BigChest, 70) == "大石箱（70 格）", "大石箱标签");
         Check(TypeLabel("(BC)216", StardewValley.Objects.Chest.SpecialChestTypes.None, 36, true) == "冰箱", "冰箱标签");
+
+        string StoreProblem(Chest chest, Chest fridge = null) => (string)Call("StoreChestProblem", chest, fridge);
+        var target = new Chest();
+        target.playerChest.Value = true;
+        Check(StoreProblem(target) == null, "指定坐标能存入普通箱子");
+        target.SpecialChestType = Chest.SpecialChestTypes.MiniShippingBin;
+        Check(StoreProblem(target)?.Contains("ship_items") == true,
+            "到达时同一个箱子变成迷你出货箱也要拒绝存放并提示 ship_items");
+        target.SpecialChestType = Chest.SpecialChestTypes.AutoLoader;
+        Check(StoreProblem(target)?.Contains("漏斗") == true, "指定坐标不能把物品存入漏斗");
+        target.SpecialChestType = Chest.SpecialChestTypes.JunimoChest;
+        Check(StoreProblem(target) == null, "指定坐标可存入祝尼魔箱");
+        var roomFridge = new Chest();
+        roomFridge.playerChest.Value = false;
+        roomFridge.fridge.Value = true;
+        Check(StoreProblem(roomFridge, roomFridge) == null && StoreProblem(roomFridge) != null,
+            "地图自带冰箱即使没有玩家箱标记也能存放，其他非玩家箱子仍受限");
 
         var summary = (string)Call("FormatStorageChestSummary", new object[] { new[] { "普通箱子（36 格，可用大箱子升级）", "普通箱子（36 格，可用大箱子升级）", "大箱子（70 格）" } });
         Check(summary == "（普通箱子（36 格，可用大箱子升级）×2、大箱子（70 格））", "储藏区箱子类型汇总：" + summary);

@@ -356,8 +356,8 @@ namespace BlindWhaleFarmer
         {
             var startLoc = Loc;
             var o = new Outcome();
-            // 不指定箱子时只放普通箱子：迷你出货箱放进去过夜就卖掉，漏斗会把东西塞进旁边的机器
-            var chests = (onlyChest == null ? StoreChests(Loc) : PlayerChests(Loc).Where(c => c.tile == onlyChest.Value)).ToList();
+            // 即使指定了箱子也只用储物箱：迷你出货箱放进去过夜就卖掉，漏斗会把东西塞进旁边的机器
+            var chests = (onlyChest == null ? StoreChests(Loc) : StoreChests(Loc).Where(c => c.tile == onlyChest.Value)).ToList();
             var perChest = new Dictionary<Chest, List<string>>();
             var tiles = chests.ToDictionary(c => c.chest, c => c.tile);
             var unreachable = new HashSet<Chest>();
@@ -408,7 +408,7 @@ namespace BlindWhaleFarmer
                         abort?.Fail("存东西途中地图发生变化，已停止");
                         yield break;
                     }
-                    if (!IsChestStillPresent(Loc, tiles[next], next))
+                    if (!IsChestStillPresent(Loc, tiles[next], next) || !IsStorageChest(next))
                     {
                         unreachable.Add(next);
                         changed = true;

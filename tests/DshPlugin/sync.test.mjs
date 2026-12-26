@@ -213,7 +213,7 @@ test('预设服务比插件晚出现也能注册；关掉开关就不注册；�
 })
 
 /** 假的游戏 MCP 服务器：initialize 返回“规则 + 攻略 + MCP 说明”，tools/list 两个工具，tools/call 记下参数。 */
-function fakeGameMcp() {
+function fakeGameMcp({ resultOverride, rpcError, hang } = {}) {
   const calls = []
   const server = createServer((req, res) => {
     let body = ''
@@ -233,7 +233,9 @@ function fakeGameMcp() {
       else if (msg.method === 'tools/call') {
         // 和真的模组一样：工具调用用 SSE 回复，先发心跳注释，再发结果事件
         calls.push(msg.params)
-        result = { content: [{ type: 'text', text: `成功：${msg.params.name} ${JSON.stringify(msg.params.arguments)}` }], isError: false }
+        if (hang) return
+        if (rpcError) return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: rpcError }))
+        result = resultOverride ?? { content: [{ type: 'text', text: `成功：${msg.params.name} ${JSON.stringify(msg.params.arguments)}` }], isError: false }
         res.setHeader('content-type', 'text/event-stream; charset=utf-8')
         res.write(': start\n\n: keep-alive\n\n')
         return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n\n`)
@@ -307,10 +309,33 @@ test('SSE 解析：跳过心跳注释，取出结果；没有结果时报错', (
 test('入口工具：游戏没开时给出看得懂的提示', async () => {
   const reg = fakeToolRegistry()
   const { ctx, dispose } = fakeCtx({ tools: reg })
-  plugin.apply(ctx, { port: 1, gatewayEnabled: true })
-  const text = await reg.tools.get('stardew').execute({ action: 'get_state' }, {})
-  assert.ok(text.startsWith('失败：连不上游戏'), text)
-  dispose()
+  try {
+    plugin.apply(ctx, { port: 1, gatewayEnabled: true })
+    await assert.rejects(reg.tools.get('stardew').execute({ action: 'get_state' }, {}), /失败：连不上游戏/)
+  } finally {
+    dispose()
+  }
+})
+
+test('入口工具：MCP 错误、纯文字失败、协议错误、空回复和超时都要向 DSH 报错', async () => {
+  for (const [options, expected] of [
+    [{ resultOverride: { isError: true, content: [{ type: 'text', text: '目标不可达' }] } }, /目标不可达/],
+    [{ resultOverride: { isError: false, content: [{ type: 'text', text: '失败：参数不对' }] } }, /失败：参数不对/],
+    [{ rpcError: { code: -32602, message: '没有这个工具' } }, /没有这个工具/],
+    [{ resultOverride: { content: [] } }, /没有返回内容/],
+    [{ hang: true }, /已放弃等待/],
+  ]) {
+    const { server, port } = await fakeGameMcp(options)
+    const reg = fakeToolRegistry()
+    const f = fakeCtx({ tools: reg })
+    try {
+      plugin.apply(f.ctx, { port, gatewayEnabled: true, toolTimeoutMinutes: options.hang ? 0.001 : 16 })
+      await assert.rejects(reg.tools.get('stardew').execute({ action: 'move_to' }, {}), expected)
+    } finally {
+      f.dispose()
+      server.close()
+    }
+  }
 })
 
 /** 假的会话：followup 记下收到的消息；status 可以改。 */
@@ -332,6 +357,77 @@ function playTurn(emit, { tool = 'mcp__stardew__water_crops', args = '{}', ok = 
 
 // 2026-11-01 DSH 会话日志里真实出现的坏回复
 const BROKEN = [{ type: 'reasoning', text: ' ' }, { type: 'text', text: '</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>' }]
+
+test('入口工具收到 MCP 失败时，连续续玩次数不能清零', async () => {
+  const { server, port } = await fakeGameMcp({ resultOverride: { isError: true, content: [{ type: 'text', text: '失败：目标不可达' }] } })
+  const { agent, service } = fakeAgents()
+  const reg = fakeToolRegistry()
+  const f = fakeCtx({ agents: service, tools: reg })
+  try {
+    plugin.apply(f.ctx, { port, gatewayEnabled: true, autoContinueMax: 1 })
+    const args = { action: 'move_to', args: { x: 5, y: 5 } }
+    for (let round = 0; round < 2; round++) {
+      // DSH 把正常返回值标为成功，只有抛错才会设置 isError。
+      const outcome = await reg.tools.get('stardew').execute(args, {}).then(
+        (text) => ({ ok: true, text }), (err) => ({ ok: false, text: err.message }),
+      )
+      assert.match(outcome.text, /目标不可达/)
+      playTurn(f.emit, { tool: 'stardew', args, ok: outcome.ok, resultContent: [{ type: 'text', text: outcome.text }] })
+      await wait(1800)
+      assert.equal(agent.sent.length, 1)
+    }
+  } finally {
+    f.dispose()
+    server.close()
+  }
+})
+
+test('玩家的停下消息已被下一轮消费，上一轮的自动续玩应作废', async () => {
+  const { server, port } = await fakeGame()
+  const { agent, service } = fakeAgents()
+  const f = fakeCtx({ agents: service })
+  const ev = (type, data) => f.emit('session/event', { id: 's1' }, { type, data })
+  try {
+    plugin.apply(f.ctx, { port, keepAwake: true })
+    playTurn(f.emit, { last: [{ type: 'text', text: '浇完了' }] })
+    await wait(200)
+    ev('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '停下' }] })
+    ev('turn/start', { turn: 2 })
+    ev('turn/end', { reason: { kind: 'completed' } })
+    await wait(1700)
+    assert.equal(agent.sent.length, 0)
+  } finally {
+    f.dispose()
+    server.close()
+  }
+})
+
+test('自动续玩：新回合、玩家消息、卸载都会作废尚未返回的状态查询', async (t) => {
+  let resolveStatus
+  // 首次设置同步走普通回复。每个回合的查询留到事件发生之后才回复。
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (resolveStatus) return resolveStatus
+    return { ok: true, json: async () => ({}) }
+  })
+  const attempts = []
+  for (const event of ['turn/start', 'user/message', 'dispose']) {
+    const { agent, service } = fakeAgents()
+    const f = fakeCtx({ agents: service })
+    attempts.push({ event, agent, f })
+    plugin.apply(f.ctx, { port: 1, showThoughtInGame: false })
+    await wait(0)
+    let reply
+    resolveStatus = new Promise((resolve) => { reply = resolve })
+    playTurn(f.emit, {})
+    if (event === 'dispose') f.dispose()
+    else f.emit('session/event', { id: 's1' }, { type: event, data: { source: { kind: 'user' } } })
+    reply({ json: async () => ({ goal: { days: 4, pending: true } }) })
+    resolveStatus = null
+  }
+  await wait(1700)
+  for (const { f, event } of attempts) if (event !== 'dispose') f.dispose()
+  for (const { agent, event } of attempts) assert.equal(agent.sent.length, 0, event)
+})
 
 test('自动续玩：玩游戏的会话里模型回复坏了，等空闲后发“接着玩”', async () => {
   const { agent, service } = fakeAgents()
@@ -382,8 +478,10 @@ test('自动续玩：连续坏掉超过上限就停；中间有一次游戏动�
   try {
     plugin.apply(f.ctx, { port: 1, autoContinueMax: 2 })
     // 每轮的游戏动作都失败：只续 2 次
-    for (let i = 0; i < 3; i++) playTurn(f.emit, { ok: false, last: BROKEN })
-    await wait(1700)
+    for (let i = 0; i < 3; i++) {
+      playTurn(f.emit, { ok: false, last: BROKEN })
+      await wait(1700)
+    }
     assert.equal(agent.sent.length, 2)
     assert.ok(f.logs.some((l) => l.includes('不再自动续玩')))
     // 一次成功的游戏动作之后又能续了
@@ -521,9 +619,8 @@ test('按时长续玩：游戏动作一直失败时也受次数上限管', async
     plugin.apply(f.ctx, { port, autoContinueMax: 2 })
     for (let i = 0; i < 3; i++) {
       playTurn(f.emit, { ok: false, last: [{ type: 'text', text: '没浇成' }] })
-      await wait(100)
+      await wait(1800)
     }
-    await wait(1900)
     assert.equal(agent.sent.length, 2)
     assert.ok(f.logs.some((l) => l.includes('不再自动续玩')))
   } finally {
@@ -897,9 +994,8 @@ test('保持唤醒：连续没有成功游戏动作达到 autoContinueMax 就停
     plugin.apply(f.ctx, { port, autoContinueMax: 2 })
     for (let i = 0; i < 3; i++) {
       playTurn(f.emit, { ok: false, last: [{ type: 'text', text: '失败了。' }] })
-      await wait(100)
+      await wait(1800)
     }
-    await wait(1800)
     assert.equal(agent.sent.length, 2)
     assert.ok(f.logs.some((l) => l.includes('不再自动续玩')))
 

@@ -906,6 +906,37 @@ partial class Program
         Check(Enumerable.Range(0, 16).All(i => WorldChange(i) != null) && WorldChange(16) == null && WorldChange(1).Contains("温室") && WorldChange(3).Contains("矿车") && WorldChange(7).Contains("沙漠") && WorldChange(13).Contains("姜岛"),
             "WorldChangeNote 每种修好的地方都有说明，不认识的不说");
         Check(tActions.GetMethod("LastNightNote", Any).Invoke(null, null) == null, "没有夜间事件时 LastNightNote 返回空");
+        // 同档同日敲掉陨石后不存档重读。复用同一条提示，查询的应当是新世界里的陨石。
+        {
+            var at = new Vector2(5, 4);
+            GameLocation MorningFarm()
+            {
+                var loc = MakeLocation("Farm", true, 10, 10);
+                loc.resourceClumps.Add(new StardewValley.TerrainFeatures.ResourceClump(
+                    StardewValley.TerrainFeatures.ResourceClump.meteoriteIndex, 2, 2, at));
+                return loc;
+            }
+            var report = (Func<GameLocation, Farmer, string>)tActions.GetMethod("MeteoriteReport", Any).Invoke(null, new object[] { at });
+            var oldFarm = MorningFarm();
+            Check(report(oldFarm, null)?.Contains("Farm (5,4)") == true, "早晨显示陨石坐标");
+            oldFarm.resourceClumps.Clear();
+            Check(report(oldFarm, null) == null, "敲掉陨石后当天提示消失");
+            var noteField = tActions.GetField("nightNote", Any);
+            var originalNote = noteField.GetValue(null);
+            try
+            {
+                noteField.SetValue(null, (123UL, 3, report));
+                tActions.GetMethod("ResetNightWatch", Any).Invoke(null, null);
+                var saved = ((ulong save, int day, Func<GameLocation, Farmer, string> text)?)noteField.GetValue(null);
+                Check(saved is { } note && note.save == 123UL && note.day == 3
+                    && note.text(MorningFarm(), null)?.Contains("Farm (5,4)") == true && note.text(oldFarm, null) == null,
+                    "同档同日重新加载，保留已播完的提示并按新农场恢复陨石");
+            }
+            finally
+            {
+                noteField.SetValue(null, originalNote);
+            }
+        }
 
         // 一起睡：sleep 参数、别名、双人床空位避让
         var sleepProps = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "sleep")?["function"]["parameters"]["properties"] as JsonObject;

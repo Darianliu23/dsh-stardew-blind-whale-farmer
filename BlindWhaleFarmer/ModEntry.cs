@@ -35,7 +35,7 @@ namespace BlindWhaleFarmer
         private bool timeFrozenByUs;
         /// <summary>Game1.paused 是不是我们打开的：MCP 客户端停下后整个游戏暂停，等玩家按键或 AI 回来。</summary>
         private bool pausedByUs;
-        private bool mcpWasPlaying;
+        private bool mcpPauseArmed;
         private bool agentWasRunning;
         private bool agentPausePending;
 
@@ -143,6 +143,8 @@ namespace BlindWhaleFarmer
             {
                 if (Context.ScreenId != 0)
                     return;
+                ResetIdlePauseTracking();
+                GameActions.ResetNightWatch();
                 MainThread.CancelIdle(haltPlayer: false);
                 MainThread.ResetInventory();
                 Observer.ResetScreenHistory();
@@ -245,7 +247,7 @@ namespace BlindWhaleFarmer
             MainThread.CancelIdle(haltPlayer: true);
             MainThread.CancelCurrent("开始联机：AI 要换到另一个窗口，这里还给玩家");
             PlayerInControl = false;
-            mcpWasPlaying = false;
+            ResetIdlePauseTracking();
             if (pausedByUs)
                 SetIdlePaused(false);
             SetTimeFrozen(false);
@@ -321,6 +323,8 @@ namespace BlindWhaleFarmer
         {
             if (Context.ScreenId != 0)
                 return;
+            ResetIdlePauseTracking();
+            GameActions.ResetNightWatch();
             MainThread.CancelIdle(haltPlayer: false);
             MainThread.ResetInventory(worldReady: true);
             Observer.ResetScreenHistory();
@@ -799,7 +803,23 @@ namespace BlindWhaleFarmer
 
         /// <summary>纯逻辑：AI 闲置停止时是否允许暂停游戏（单人用 Game1.paused，AI 当主机且无其他玩家在线时用 netWorldState.IsPaused）。</summary>
         internal static bool CanIdlePause(bool isMultiplayer, bool isMasterGame, bool hasOtherOnlinePlayers) =>
-            !isMultiplayer || (isMasterGame && !hasOtherOnlinePlayers);
+            !hasOtherOnlinePlayers && (!isMultiplayer || isMasterGame);
+
+        private void ResetIdlePauseTracking()
+        {
+            mcpPauseArmed = agentWasRunning = agentPausePending = false;
+        }
+
+        // 普通 HTTP 请求可能先回复、动作继续跑。超时那一帧若还忙，保留暂停请求到动作完成。
+        // 重新收到请求就继续等；切换控制权、换档或有其他玩家时作废，不能事后补暂停。
+        internal static (bool armed, bool pause) NextMcpIdlePause(bool armed, bool playing, bool eligible, bool busy)
+        {
+            if (!eligible)
+                return (false, false);
+            if (playing || busy)
+                return (playing || armed, false);
+            return (false, armed);
+        }
 
         /// <summary>
         /// MCP 客户端停下（超过 McpIdleSeconds 没有调用：模型出错结束了回合、断开、或者想太久）时暂停游戏。
@@ -810,22 +830,23 @@ namespace BlindWhaleFarmer
         {
             // 内置 AI 自己停下（连续请求失败、出错、玩够时间）也算“AI 停了”；玩家按键让它停的不算，人就在电脑前
             // 停下的那一帧手上的动作可能还在收尾（MainThread.IsBusy），所以先记着，等能暂停时再暂停
-            if (agentWasRunning && !Agent.Running && Agent.StoppedOnItsOwn)
+            bool running = Agent.Running;
+            if (agentWasRunning && !running && Agent.StoppedOnItsOwn)
                 agentPausePending = true;
-            agentWasRunning = Agent.Running;
-            if (Agent.Running || mcpPlaying || PlayerInControl || !ready)
-                agentPausePending = false;
-            bool agentStopped = agentPausePending;
-            bool stopped = (mcpWasPlaying && !mcpPlaying && !Agent.Running) || agentStopped;
-            mcpWasPlaying = mcpPlaying;
+            agentWasRunning = running;
             bool hasOthers = ready && GameActions.HasOtherOnlinePlayers();
-            if (pausedByUs && (!ready || mcpPlaying || Agent.Running || hasOthers))
+            if (pausedByUs && (!ready || mcpPlaying || running || PlayerInControl || hasOthers))
                 SetIdlePaused(false);
-            else if (stopped && ready && Config.PauseWhenAiStops && !PlayerInControl
+            bool eligible = ready && Config.PauseWhenAiStops && !PlayerInControl && !running
                 && CanIdlePause(Context.IsMultiplayer, Game1.IsMasterGame, hasOthers)
-                && !Game1.paused && !Game1.HostPaused && !MainThread.IsBusy)
+                && !Game1.paused && !Game1.HostPaused;
+            if (!eligible || mcpPlaying)
+                agentPausePending = false;
+            bool busy = MainThread.IsBusy;
+            (mcpPauseArmed, bool pauseMcp) = NextMcpIdlePause(mcpPauseArmed, mcpPlaying, eligible, busy);
+            if (pauseMcp || (agentPausePending && !busy))
             {
-                SetIdlePaused(true, agentStopped ? "内置 AI 停下了" : $"MCP 客户端 {Config.McpIdleSeconds} 秒没有动作");
+                SetIdlePaused(true, agentPausePending ? "内置 AI 停下了" : $"MCP 客户端 {Config.McpIdleSeconds} 秒没有动作");
                 agentPausePending = false;
             }
         }
@@ -837,7 +858,7 @@ namespace BlindWhaleFarmer
         private void SetPlayerInControl(bool inControl)
         {
             PlayerInControl = inControl;
-            mcpWasPlaying = false;
+            ResetIdlePauseTracking();
             if (inControl)
             {
                 MainThread.CancelIdle(haltPlayer: true);

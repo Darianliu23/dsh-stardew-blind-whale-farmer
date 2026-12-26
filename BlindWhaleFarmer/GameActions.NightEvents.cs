@@ -18,8 +18,15 @@ namespace BlindWhaleFarmer
         private static FarmEvent watchedNightEvent;
         /// <summary>没关在棚里的那只动物：“野兽”事件要在它被删掉之前先记下名字。</summary>
         private static (long id, string name) nightPrey;
-        /// <summary>昨晚的事：哪个存档、哪天有效、怎么说（每次现查，东西处理掉了就返回 null）。</summary>
-        private static (ulong save, int day, Func<string> text)? nightNote;
+        /// <summary>只记坐标、房间名等值。读档后同一天仍可提示，但必须查询刚载入的农场和玩家。</summary>
+        private static (ulong save, int day, Func<GameLocation, Farmer, string> text)? nightNote;
+
+        internal static void ResetNightWatch()
+        {
+            // 中途回标题时丢弃还在播放的事件，已播完的提示仍按存档和日期判断。
+            watchedNightEvent = null;
+            nightPrey = default;
+        }
 
         /// <summary>每帧调用：夜间事件一播完就记下来。</summary>
         internal static void WatchNightEvent()
@@ -48,7 +55,7 @@ namespace BlindWhaleFarmer
         {
             if (nightNote is not { } note || note.save != Game1.uniqueIDForThisGame || note.day != Game1.Date.TotalDays)
                 return null;
-            try { return note.text() is string s ? "🌙 昨晚：" + s : null; }
+            try { return note.text(Util.TryGetFarm(), Player) is string s ? "🌙 昨晚：" + s : null; }
             catch { return null; }
         }
 
@@ -65,32 +72,32 @@ namespace BlindWhaleFarmer
             return Util.TryGetFarm().animals.TryGetValue(id, out var animal) ? (id, $"{animal.displayName}（{animal.displayType}）") : default;
         }
 
-        private static Func<string> DescribeNightEvent(FarmEvent e)
+        private static Func<GameLocation, Farmer, string> DescribeNightEvent(FarmEvent e)
         {
-            var farm = Util.TryGetFarm();
             switch (e)
             {
                 case WitchEvent witch:
                 {
                     var building = NightField<Building>(witch, "targetBuilding");
-                    string where = $"{BuildingDisplayName(building)}（Farm {building.tileX.Value},{building.tileY.Value}）";
                     if (building.buildingType.Value == "Slime Hutch")
-                        return () => $"女巫飞过{where}，把里面的史莱姆都变成了黑色";
-                    string egg = witch.goldenWitch ? "(O)928" : "(O)305";
-                    var indoors = building.GetIndoors();
-                    return () => indoors.objects.Pairs.Where(p => p.Value.QualifiedItemId == egg && p.Value.IsSpawnedObject).Select(p => p.Key.ToPoint()).ToList() is { Count: > 0 } eggs
-                        ? WitchEggNote(where, witch.goldenWitch, eggs[0]) : null;
+                    {
+                        string where = $"{BuildingDisplayName(building)}（Farm {building.tileX.Value},{building.tileY.Value}）";
+                        return (_, _) => $"女巫飞过{where}，把里面的史莱姆都变成了黑色";
+                    }
+                    string room = building.GetIndoors()?.NameOrUniqueName;
+                    bool golden = witch.goldenWitch;
+                    return (farm, _) => FindWitchEgg(farm, room, golden);
                 }
                 case FairyEvent fairy:
                 {
                     var crop = NightField<Vector2>(fairy, "targetCrop").ToPoint();
-                    return () => farm.terrainFeatures.Pairs.Any(p => Math.Abs(p.Key.X - crop.X) <= 2 && Math.Abs(p.Key.Y - crop.Y) <= 2 && p.Value is HoeDirt dirt && dirt.readyForHarvest())
+                    return (farm, _) => farm.terrainFeatures.Pairs.Any(p => Math.Abs(p.Key.X - crop.X) <= 2 && Math.Abs(p.Key.Y - crop.Y) <= 2 && p.Value is HoeDirt dirt && dirt.readyForHarvest())
                         ? $"农作物仙子来过，Farm ({crop.X},{crop.Y}) 周围 5x5 格的作物一夜长熟了，去 harvest_crops 收" : null;
                 }
                 case QiPlaneEvent:
-                    return () => "齐先生的飞机撒下了神秘盒：从今天起砍树、挖矿、打怪、钓鱼时偶尔会得到神秘盒，拿去找克林特用 crack_geodes 打开";
+                    return (_, _) => "齐先生的飞机撒下了神秘盒：从今天起砍树、挖矿、打怪、钓鱼时偶尔会得到神秘盒，拿去找克林特用 crack_geodes 打开";
                 case WorldChangeEvent change:
-                    return WorldChangeNote(change.whichEvent.Value) is string world ? () => world : null;
+                    return WorldChangeNote(change.whichEvent.Value) is string world ? (_, _) => world : null;
                 case SoundInTheNightEvent sound:
                 {
                     int kind = NightSoundKind(sound);
@@ -99,23 +106,45 @@ namespace BlindWhaleFarmer
                     var prey = nightPrey;
                     return kind switch
                     {
-                        SoundInTheNightEvent.meteorite => () => farm.resourceClumps.Any(c => c.parentSheetIndex.Value == ResourceClump.meteoriteIndex && c.Tile == tile)
-                            ? MeteoriteNote(at, Player.Items.OfType<StardewValley.Tools.Pickaxe>().Select(p => p.UpgradeLevel).DefaultIfEmpty(-1).Max()) : null,
-                        SoundInTheNightEvent.cropCircle => () => farm.objects.TryGetValue(tile, out var o) && o.QualifiedItemId == "(BC)96"
+                        SoundInTheNightEvent.meteorite => MeteoriteReport(tile),
+                        SoundInTheNightEvent.cropCircle => (farm, _) => farm.objects.TryGetValue(tile, out var o) && o.QualifiedItemId == "(BC)96"
                             ? $"有怪声，农场 Farm ({at.X},{at.Y}) 多了一个奇怪的胶囊。这个存档只会来一次，别敲它，放着过些天它会自己打开（里面的东西会跑掉），之后剩个空胶囊能当摆设" : null,
-                        SoundInTheNightEvent.owl => () => farm.objects.TryGetValue(tile, out var o) && o.QualifiedItemId == "(BC)95"
+                        SoundInTheNightEvent.owl => (farm, _) => farm.objects.TryGetValue(tile, out var o) && o.QualifiedItemId == "(BC)95"
                             ? $"农场 Farm ({at.X},{at.Y}) 落下一尊石头猫头鹰。只是摆设，挡路就用 use_tool 镐子敲下来收着" : null,
                         // 联机的农场工人也可能看到这段，但动物不会真的少（只有主机会改），所以要看它是不是真没了
-                        SoundInTheNightEvent.dogs => () => prey.name != null && !farm.animals.ContainsKey(prey.id) && Utility.getAnimal(prey.id) == null
+                        SoundInTheNightEvent.dogs => (farm, _) => prey.name != null && !farm.animals.ContainsKey(prey.id) && Utility.getAnimal(prey.id) == null
                             ? $"{prey.name}被野兽叼走了：昨晚它被关在棚外面。以后傍晚先等动物都进棚，再 care_animals door=close 关门" : null,
-                        SoundInTheNightEvent.earthquake => () => "地震把通往铁路的山体滑坡震开了：现在可以从山区（Mountain）北边去铁路（Railroad）和温泉",
-                        SoundInTheNightEvent.raccoonStump => () => "暴风把煤矿森林北边的大树吹倒了：备好 100 块硬木用 raccoon action=fix 修大树桩，浣熊一家会搬进来",
+                        SoundInTheNightEvent.earthquake => (_, _) => "地震把通往铁路的山体滑坡震开了：现在可以从山区（Mountain）北边去铁路（Railroad）和温泉",
+                        SoundInTheNightEvent.raccoonStump => (_, _) => "暴风把煤矿森林北边的大树吹倒了：备好 100 块硬木用 raccoon action=fix 修大树桩，浣熊一家会搬进来",
                         _ => null
                     };
                 }
                 default:
                     return null; // 生孩子、动物产崽会弹起名或提问的界面，sleep 已经交给 AI 了
             }
+        }
+
+        private static Func<GameLocation, Farmer, string> MeteoriteReport(Vector2 tile) =>
+            (farm, player) => farm.resourceClumps.Any(c => c.parentSheetIndex.Value == ResourceClump.meteoriteIndex && c.Tile == tile)
+                ? MeteoriteNote(tile.ToPoint(), player?.Items.OfType<StardewValley.Tools.Pickaxe>().Select(p => p.UpgradeLevel).DefaultIfEmpty(-1).Max() ?? -1) : null;
+
+        private static string FindWitchEgg(GameLocation farm, string room, bool golden)
+        {
+            if (string.IsNullOrEmpty(room))
+                return null;
+            string egg = golden ? "(O)928" : "(O)305";
+            foreach (var building in farm.buildings)
+            {
+                if (building.GetIndoors() is not { } indoors || indoors.NameOrUniqueName != room)
+                    continue;
+                foreach (var p in indoors.objects.Pairs)
+                {
+                    if (p.Value.QualifiedItemId == egg && p.Value.IsSpawnedObject)
+                        return WitchEggNote($"{BuildingDisplayName(building)}（Farm {building.tileX.Value},{building.tileY.Value}）", golden, p.Key.ToPoint());
+                }
+                break;
+            }
+            return null;
         }
 
         internal static string WitchEggNote(string where, bool golden, Point egg) => golden

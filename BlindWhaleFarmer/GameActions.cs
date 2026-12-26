@@ -3135,13 +3135,18 @@ namespace BlindWhaleFarmer
             bool woodsStatueUnlockedBefore = woodsStatueTarget != null && woodsStatueTarget.hasUnlockedStatue.Value;
             bool woodsStatueFoundBefore = woodsStatueTarget != null && woodsStatueTarget.localPlayerHasFoundStardrop();
 
-            bool ok;
-            if (npc != null)
-                ok = npc.checkAction(Player, Loc);
-            else
+            // 走到后按实际收礼人和手持物复核，避免指定坐标或路上换格时送走玩家保留的东西。
+            var who = npc ?? (autoMachine == null ? Loc.isCharacterAtTile(v) : null);
+            if (who is NPC recipient && Player.ActiveObject is { } offered
+                && ReservedGiftProblem(offered, WholeStackReserveChecker(), it => IsQuestDelivery(recipient, it)) is string giftProblem)
             {
-                var who = autoMachine == null ? Loc.isCharacterAtTile(v) : null;
-                ok = who != null && who.checkAction(Player, Loc);
+                PutAwayHeldItem();
+                yield return ActionResult.Fail(giftProblem);
+                yield break;
+            }
+            bool ok = who != null && who.checkAction(Player, Loc);
+            if (npc == null)
+            {
                 // 游戏里家具只有按右键才打开（电视选台、坐椅子），左键是把桌上的东西拿走；
                 // checkAction 认不出这是右键，所以家具在这里直接按右键处理
                 var furniture = ok || autoMachine != null ? null : furnitureTarget;
