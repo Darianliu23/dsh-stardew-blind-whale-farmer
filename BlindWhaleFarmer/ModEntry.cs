@@ -98,6 +98,7 @@ namespace BlindWhaleFarmer
                 Config.CompanionMode = mode;
                 Helper.WriteConfig(Config);
             };
+            GameActions.IsPlayerInControl = () => PlayerInControl;
 
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             if (SmapiMutesShippingMenu(typeof(Context).Assembly.GetName().Version))

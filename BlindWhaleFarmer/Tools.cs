@@ -79,7 +79,7 @@ namespace BlindWhaleFarmer
             Add("use_tool", "走到目标格旁边并对它使用工具。工具可写：axe/hoe/pickaxe/watering_can/scythe/weapon，或背包序号。可以砍树、敲石头、锄地、浇水、给水壶灌水（对水面使用水壶）、打怪。目标被清除后会自动停止。铱镰刀挥一次可成片收割范围内成熟作物（也会割掉范围内的草），平时收作物直接用 harvest_crops，不用自己一格一格挥。", 120,
                 j => () => a.UseTool(Str(j, "tool"), Int(j, "x"), Int(j, "y"), OptInt(j, "times") ?? 1),
                 P("tool", "string", "工具"), P("x", "integer", "目标 x"), P("y", "integer", "目标 y"),
-                P("times", "integer", "最多使用几次（砍大树约需10次），默认1", false));
+                P("times", "integer", "最多使用几次（砍树连树桩约15次），默认1", false));
 
             Add("interact", "走到目标旁边并按“动作键”：和村民聊天、开门、捡采集品、收获作物、收取机器产物、调节长笛块/鼓块音高、读邮箱、看告示板。传 npc 名字可以自动追着村民走。传 item 可以送礼或投料；只给 item 会在当前地点和农场找空闲的普通机器投料。", 120,
                 j => () => a.Interact(OptInt(j, "x"), OptInt(j, "y"), OptStr(j, "npc"), OptStr(j, "item"), OptInt(j, "times") ?? 1, OptBool(j, "all") ?? false, OptStr(j, "machine")),

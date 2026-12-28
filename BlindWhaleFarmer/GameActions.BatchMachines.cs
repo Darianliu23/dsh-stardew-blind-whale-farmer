@@ -275,7 +275,7 @@ namespace BlindWhaleFarmer
                         reasons.Add(before);
                         continue;
                     }
-                    foreach (var step in GoAdjacent(tile, outcome))
+                    foreach (var step in GoAdjacentOrDiagonal(tile, outcome))
                         yield return step;
                     if (!outcome.Ok || Loc.NameOrUniqueName != location.NameOrUniqueName)
                     {

@@ -183,7 +183,7 @@ namespace BlindWhaleFarmer
             }
 
             var o = new Outcome();
-            foreach (var s in GoAdjacent(target, o))
+            foreach (var s in GoAdjacentOrDiagonal(target, o))
                 yield return s;
             if (!o.Ok)
             {
@@ -726,7 +726,7 @@ namespace BlindWhaleFarmer
             }
             var startLoc = Loc;
             var o = new Outcome();
-            foreach (var s in GoAdjacent(tile, o))
+            foreach (var s in GoAdjacentOrDiagonal(tile, o))
                 yield return s;
             if (!o.Ok)
             {
@@ -891,7 +891,7 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var o = new Outcome();
-            foreach (var s in GoAdjacent(tile, o))
+            foreach (var s in GoAdjacentOrDiagonal(tile, o))
                 yield return s;
             if (!o.Ok)
             {

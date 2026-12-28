@@ -33,7 +33,7 @@ namespace BlindWhaleFarmer
 
         public const string Legend =
             "@你 .可走 #不可走 ~水 D出口/门 N村民 a动物 p宠物/马 M怪物 B建筑 $出货箱 " +
-            "o石头/矿 w杂草 /树枝 *可捡的采集品 ?远古斑点(用锄头挖) X物品/机器/箱子 &机器有产物可收取 R大型障碍(大树桩/大石头) " +
+            "o石头/矿 w杂草 /树枝 *可捡的采集品 ?远古斑点/野生姜(用锄头挖) X物品/机器/箱子 &机器有产物可收取 R大型障碍(大树桩/大石头) " +
             "T树 t小树苗 S树桩 F果树 b灌木 \"草 _地板/小路 =空耕地(干) :空耕地(已浇水) v作物(需浇水) c作物(已浇水/不需浇水) !作物可收获 d枯死作物 f家具 L矿洞下楼梯 H矿洞竖井";
 
         /// <summary>
@@ -2444,6 +2444,40 @@ namespace BlindWhaleFarmer
             }
         }
 
+        /// <summary>纯逻辑：判断作物是否为姜岛野生姜（Crop.forageCrop &amp;&amp; whichForageCrop == "2"，对照 Crop.cs:37,472、HoeDirt.cs:471,760）。</summary>
+        internal static bool IsGingerCrop(bool isForageCrop, string whichForageCrop) =>
+            isForageCrop && whichForageCrop == Crop.forageCrop_gingerID;
+
+        internal static bool IsGingerCrop(Crop crop) =>
+            crop != null && IsGingerCrop(crop.forageCrop.Value, crop.whichForageCrop.Value);
+
+        /// <summary>纯逻辑：格式化本地点野生姜坐标行（姜岛西/岛北自然刷出，不能用手收，必须用锄头挖）。</summary>
+        internal static string FormatWildGingerLine(IReadOnlyList<Point> tiles, Point pt)
+        {
+            if (tiles == null || tiles.Count == 0)
+                return null;
+            string coords = Util.Coords(tiles.OrderBy(p => Util.Manhattan(p, pt)), 30);
+            return $"野生姜 {tiles.Count} 处（不能用手收，必须用锄头 use_tool tool=hoe 或 clear_area 挖取）：{coords}";
+        }
+
+        /// <summary>纯逻辑：耕地（HoeDirt）在附近物体、文字地图与 TileName 中的分类。野生姜必须用锄头挖；采集作物（姜/大葱）不用 indexOfHarvest 以免显示“?”。</summary>
+        internal static (char ch, string name, string hint) ClassifyHoeDirt(
+            bool hasCrop, bool isWatered, string cropName, bool isDead, bool isGinger, bool isReadyForHarvest, bool needsWater)
+        {
+            if (!hasCrop)
+                return isWatered ? (':', "空耕地(湿)", "") : ('=', "空耕地(干)", "");
+            string label = string.IsNullOrEmpty(cropName) ? "未知作物" : cropName;
+            if (isDead)
+                return ('d', "枯死的" + label, "镰刀");
+            if (isGinger)
+                return ('?', "野生姜", "锄头（use_tool tool=hoe 或 clear_area 挖取）");
+            if (isReadyForHarvest)
+                return ('!', label + "(可收获)", "interact 或 harvest_crops");
+            if (needsWater)
+                return ('v', label + "(需浇水)", "水壶");
+            return ('c', label, "");
+        }
+
         internal static string CropDisplayName(Crop crop)
         {
             if (crop == null)
@@ -2559,6 +2593,7 @@ namespace BlindWhaleFarmer
             var ready = new List<Point>();
             var dead = new List<Point>();
             var emptyDirt = new List<Point>();
+            var wildGinger = new List<Point>();
             var cropInfos = new List<CropTileInfo>();
             var fruitTreesReady = new List<Point>();
             var potTeaBushes = new List<(Point Tile, int Age, bool Ready)>();
@@ -2592,6 +2627,11 @@ namespace BlindWhaleFarmer
                 if (hd.crop.dead.Value)
                 {
                     dead.Add(p);
+                    continue;
+                }
+                if (IsGingerCrop(hd.crop))
+                {
+                    wildGinger.Add(p);
                     continue;
                 }
                 string name = CropDisplayName(hd.crop);
@@ -2646,13 +2686,15 @@ namespace BlindWhaleFarmer
                 }
             }
 
-            int total = cropInfos.Count + dead.Count + potTeaBushes.Count + groundTeaBushes.Count;
+            int total = cropInfos.Count + dead.Count + potTeaBushes.Count + groundTeaBushes.Count + wildGinger.Count;
             if (total == 0 && emptyDirt.Count == 0 && fruitTreesReady.Count == 0)
             {
                 sb.AppendLine("无");
                 return;
             }
             Func<List<Point>, string> near = l => Util.Coords(l.OrderBy(p => Util.Manhattan(p, pt)), 30);
+            if (FormatWildGingerLine(wildGinger, pt) is string gingerLine)
+                sb.AppendLine(gingerLine);
             if (ready.Count > 0)
                 sb.AppendLine($"可收获 {ready.Count} 株：{near(ready)}");
             if (fruitTreesReady.Count > 0)
@@ -2825,17 +2867,17 @@ namespace BlindWhaleFarmer
                 switch (tf)
                 {
                     case HoeDirt hd:
-                        if (hd.crop == null)
-                            return hd.isWatered() ? (':', "空耕地(湿)", "") : ('=', "空耕地(干)", "");
-                        string cropName = Util.ObjectName(hd.crop.indexOfHarvest.Value);
-                        if (hd.crop.dead.Value)
-                            return ('d', "枯死的" + cropName, "镰刀");
-                        if (hd.readyForHarvest())
-                            return ('!', cropName + "(可收获)", "interact 或 harvest_crops");
-                        if (NeedsWater(hd))
-                            return ('v', cropName + "(需浇水)", "水壶");
-                        return ('c', cropName, "");
+                        return ClassifyHoeDirt(
+                            hasCrop: hd.crop != null,
+                            isWatered: hd.isWatered(),
+                            cropName: hd.crop != null ? CropDisplayName(hd.crop) : null,
+                            isDead: hd.crop != null && hd.crop.dead.Value,
+                            isGinger: IsGingerCrop(hd.crop),
+                            isReadyForHarvest: hd.crop != null && hd.readyForHarvest(),
+                            needsWater: hd.crop != null && NeedsWater(hd));
                     case Tree tree:
+                        if (IsTreeDestroyed(tree.destroy.Value, tree.health.Value))
+                            return ('\0', null, null);
                         if (tree.stump.Value)
                             return ('S', "树桩", "斧头");
                         if (tree.growthStage.Value >= 5)
@@ -2846,6 +2888,8 @@ namespace BlindWhaleFarmer
                         }
                         return ('t', WildTreeName(tree) + "小树苗", "斧头/镰刀");
                     case FruitTree ft:
+                        if (IsTreeDestroyed(ft.destroy, ft.health.Value))
+                            return ('\0', null, null);
                         string fruitName = "";
                         try
                         {
@@ -2937,6 +2981,9 @@ namespace BlindWhaleFarmer
             return sb.ToString().TrimEnd();
         }
 
+        /// <summary>树桩在树干还在倒下动画期间被砍掉时，游戏把 health 设为 -100f 并留到倒下结束才从 terrainFeatures 移除（Tree.cs:750,1081,1518；FruitTree.cs:256,822）。</summary>
+        internal static bool IsTreeDestroyed(bool destroy, float health) => destroy || health <= -99f;
+
         /// <summary>野树品种名。游戏数据（Data/WildTrees）里没有显示名，按 Tree.cs 里的类型编号对：1 橡树 2 枫树 3 松树 6/9 棕榈 7 蘑菇树 8 桃花心木 10/11/12 绿雨树 13 神秘树；冬天的 4/5 游戏本身会当成 1/2。</summary>
         internal static string WildTreeName(Tree tree)
         {
@@ -2983,8 +3030,10 @@ namespace BlindWhaleFarmer
                 var p = new Point((int)pair.Key.X, (int)pair.Key.Y);
                 if (Math.Abs(p.X - pt.X) > r || Math.Abs(p.Y - pt.Y) > r)
                     continue;
-                if (pair.Value is HoeDirt || pair.Value is Flooring || pair.Value is Grass)
-                    continue; // 作物单独列出；草和地板太多，只在地图上显示
+                if (pair.Value is Flooring || pair.Value is Grass)
+                    continue; // 草和地板太多，只在地图上显示
+                if (pair.Value is HoeDirt nhd && !IsGingerCrop(nhd.crop))
+                    continue; // 普通作物在“作物”段单独列出；野生姜需用锄头挖，也列在附近物体里
                 var (_, name, hint) = ClassifyFeature(loc, pair.Key);
                 if (name != null)
                     Add(name, hint, p);
@@ -3049,13 +3098,12 @@ namespace BlindWhaleFarmer
                     continue;
                 Add("座位 " + MapSeatLabel(seat.seatType.Value), "interact 可坐", p);
             }
-            int debris = loc.debris.Count(d => d.item != null || d.itemId.Value != null);
-            if (debris > 0)
-            {
-                var stuck = loc.debris.Where(d => (d.item != null || d.itemId.Value != null) && !GameActions.CanAccept(d)).Select(GameActions.DebrisName).Distinct().ToList();
-                sb.AppendLine($"地上有 {debris} 堆掉落物（走近会自动捡起）"
-                    + (stuck.Count > 0 ? $"；背包满了，其中 {string.Join("、", stuck.Take(5))} 捡不起来，先腾位置" : ""));
-            }
+            var debrisItems = loc.debris
+                .Where(d => d.item != null || d.itemId.Value != null)
+                .Select(d => (name: GameActions.DebrisName(d), tile: GameActions.DebrisTile(d), canAccept: GameActions.CanAccept(d)))
+                .ToList();
+            if (FormatDebrisLine(debrisItems, pt) is string debrisLine)
+                sb.AppendLine(debrisLine);
 
             // 可交互的地图格（商店柜台、告示板、邮箱等）
             for (int x = pt.X - r; x <= pt.X + r; x++)
@@ -3090,6 +3138,23 @@ namespace BlindWhaleFarmer
                     hint: hints.TryGetValue(g.Key, out var h) ? h : "",
                     coords: Util.Coords(g.Value.OrderBy(p => Util.Manhattan(p, pt)), 12)));
             sb.AppendLine(FormatNearbyGroupLines(ordered));
+        }
+
+        /// <summary>纯逻辑：格式化当前地图上的掉落物摘要，带名称与坐标（按距离排序，最多列 maxShown 堆），背包放不下时附提醒。</summary>
+        internal static string FormatDebrisLine(
+            IReadOnlyList<(string name, Point tile, bool canAccept)> items,
+            Point playerTile,
+            int maxShown = 6)
+        {
+            if (items == null || items.Count == 0)
+                return null;
+            int limit = Math.Max(1, maxShown);
+            var ordered = items.OrderBy(d => Util.Manhattan(d.tile, playerTile)).ToList();
+            var shown = ordered.Take(limit).Select(d => $"{d.name}({d.tile.X},{d.tile.Y})");
+            string list = string.Join("、", shown) + (ordered.Count > limit ? $"…等共 {ordered.Count} 堆" : "");
+            var stuck = ordered.Where(d => !d.canAccept).Select(d => d.name).Distinct().ToList();
+            return $"地上有 {ordered.Count} 堆掉落物（走近会自动捡起）：{list}"
+                + (stuck.Count > 0 ? $"；背包满了，其中 {string.Join("、", stuck.Take(5))} 捡不起来，先腾位置" : "");
         }
 
         private void AppendMap(StringBuilder sb, GameLocation loc, Point pt)
@@ -3265,7 +3330,10 @@ namespace BlindWhaleFarmer
                 }
                 bool urgent = order.questState.Value == SpecialOrderStatus.InProgress && order.IsTimedQuest() && order.GetDaysLeft() <= 1;
                 string next = urgent ? "。快到期，先用 special_orders 查剩余目标和投递位置" : "";
-                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{objPart}{next}");
+                string specialHint = order.questState.Value == SpecialOrderStatus.InProgress
+                    && GameActions.OrderSpecialGuideHint(order.questKey.Value, order.specialRule.Value) is string sHint
+                    ? $"（{sHint}）" : "";
+                sb.AppendLine($"- 特别订单 {order.GetName()}{GameActions.SpecialOrderLabels(order)}{status}{objPart}{specialHint}{next}");
             }
             if (hasOverdue)
                 sb.AppendLine("有任务拖了很久：今天没急事的话，优先推进一步（缺材料就先查怎么拿，比如 get_guide）");

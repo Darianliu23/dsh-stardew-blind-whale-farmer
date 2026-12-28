@@ -240,11 +240,23 @@ namespace BlindWhaleFarmer
                 + (minutes > 0 ? $"约剩 {minutes} 分钟（游戏时间）" : overnight ? "等待过夜结算" : "等待完成")
         };
 
+        internal static string FormatMachineListLine(string position, string stateText, bool reachable) =>
+            reachable ? $"- {position} {stateText}" : $"- {position} {stateText}（走不到）";
+
+        private static bool IsMachineTileReachable(FarmMachine entry, ref Pathfinder.ReachableTiles currentReachable)
+        {
+            if (entry.Location != Loc)
+                return Pathfinder.HasAdjacentOrDiagonalStandTile(entry.Location, entry.Tile);
+            currentReachable ??= Pathfinder.ComputeReachableTiles(Loc, Player.TilePoint);
+            return currentReachable.CanReachAdjacentOrDiagonal(entry.Tile);
+        }
+
         public IEnumerable<object> ListMachines(string itemSpec)
         {
             string spec = itemSpec?.Trim();
             var lines = new List<string>();
             int totalReady = 0;
+            Pathfinder.ReachableTiles currentReachable = null;
             foreach (var group in EnumerateFarmMachines())
             {
                 var machine = group.First().Object;
@@ -257,7 +269,8 @@ namespace BlindWhaleFarmer
                 {
                     if (entry.State == MachineState.Ready)
                         totalReady++;
-                    lines.Add($"- {entry.Position} {MachineStateText(entry.State, entry.Object.heldObject.Value?.DisplayName, entry.Object.MinutesUntilReady, entry.Data.OnlyCompleteOvernight)}");
+                    string stateText = MachineStateText(entry.State, entry.Object.heldObject.Value?.DisplayName, entry.Object.MinutesUntilReady, entry.Data.OnlyCompleteOvernight);
+                    lines.Add(FormatMachineListLine(entry.Position, stateText, IsMachineTileReachable(entry, ref currentReachable)));
                 }
             }
             if (totalReady > 0)
@@ -398,7 +411,7 @@ namespace BlindWhaleFarmer
                     break;
                 }
 
-                foreach (var s in GoAdjacent(tile, o))
+                foreach (var s in GoAdjacentOrDiagonal(tile, o))
                     yield return s;
                 if (!o.Ok)
                 {
@@ -508,7 +521,18 @@ namespace BlindWhaleFarmer
             }
 
             var me = Player.TilePoint;
-            var current = EnumerateMachines(Loc).OrderBy(m => Util.Manhattan(m.Tile, me)).FirstOrDefault(Accepts);
+            bool foundUnreachableIdle = false;
+            Pathfinder.ReachableTiles currentReachable = null;
+            var current = EnumerateMachines(Loc).OrderBy(m => Util.Manhattan(m.Tile, me)).FirstOrDefault(m =>
+            {
+                if (!Accepts(m))
+                    return false;
+                currentReachable ??= Pathfinder.ComputeReachableTiles(Loc, me);
+                if (currentReachable.CanReachAdjacentOrDiagonal(m.Tile))
+                    return true;
+                foundUnreachableIdle = true;
+                return false;
+            });
             if (current != null)
             {
                 why = null;
@@ -523,6 +547,12 @@ namespace BlindWhaleFarmer
                 .GroupBy(m => m.Location.NameOrUniqueName);
             foreach (var location in farms)
             {
+                var reachableMachines = location.Where(m => Pathfinder.HasAdjacentOrDiagonalStandTile(m.Location, m.Tile)).ToList();
+                if (reachableMachines.Count == 0)
+                {
+                    foundUnreachableIdle = true;
+                    continue;
+                }
                 foundIdle = true;
                 var route = Exits.PlanRoute(Loc, location.Key);
                 if (route is not { Count: > 0 })
@@ -536,7 +566,7 @@ namespace BlindWhaleFarmer
                     var warps = exit.Building?.GetIndoors()?.warps;
                     from = warps is { Count: > 0 } ? new Point(warps[0].X, warps[0].Y - 1) : exit.TargetTile;
                 }
-                foreach (var machine in location)
+                foreach (var machine in reachableMachines)
                 {
                     int steps = distance + Util.Manhattan(from, machine.Tile);
                     if (steps < bestDistance)
@@ -559,6 +589,7 @@ namespace BlindWhaleFarmer
             }
             why = closest != null ? null
                 : foundIdle ? "有空闲机器能接收，但找不到通往它所在地点的路线"
+                : foundUnreachableIdle ? "有空闲机器能接收，但四周（含斜角）都被挡住走不到"
                 : busy ? "能接收这种原料的机器都在加工或等收产物"
                 : !hasOrdinaryMachine ? "当前地点和农场上没有可自动投料的普通机器"
                 : $"当前地点和农场上没有普通机器接受“{item.DisplayName}”（也可能是原料或辅料数量不够）";

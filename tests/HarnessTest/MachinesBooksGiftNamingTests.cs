@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
 using SObject = StardewValley.Object;
 
 partial class Program
@@ -190,6 +191,40 @@ partial class Program
         var useItemSchema = schema.FirstOrDefault(t => t["function"]["name"].GetValue<string>() == "use_item");
         string useItemDesc = useItemSchema?["function"]?["description"]?.GetValue<string>() ?? "";
         Check(useItemDesc.Contains("回程魔杖"), "use_item 工具说明包含回程魔杖");
+
+        var tUtil = asm.GetType("BlindWhaleFarmer.Util");
+        var isWandAlias = tUtil.GetMethod("IsWandAlias", Any);
+        Check(isWandAlias != null, "Util.IsWandAlias 存在");
+        foreach (string alias in new[] { "回程魔杖", "回城魔杖", "回城法杖", "回程法杖", "回城权杖", "回程权杖", "wand", "ReturnScepter", "Return Scepter", "return_scepter", "(T)ReturnScepter" })
+            Check((bool)isWandAlias.Invoke(null, new object[] { alias }), $"Util.IsWandAlias 识别“{alias}”");
+        foreach (string nonAlias in new[] { "", " ", "斧头", "传送图腾：农场", "银河剑" })
+            Check(!(bool)isWandAlias.Invoke(null, new object[] { nonAlias }), $"Util.IsWandAlias 不误认“{nonAlias}”");
+
+        var wandBlock = tActions.GetMethod("WandBlockReason", Any);
+        Check(wandBlock != null, "GameActions.WandBlockReason 存在");
+        Check(wandBlock.Invoke(null, new object[] { "回程魔杖", false, false, false, false, false, false, false, true }) == null, "正常状态下回程魔杖可用");
+        Check(((string)wandBlock.Invoke(null, new object[] { "回程魔杖", false, false, false, false, false, false, true, true })).Contains("桥上"), "站在桥上拒绝并说明原因");
+        Check(((string)wandBlock.Invoke(null, new object[] { "回程魔杖", false, false, false, false, true, false, false, true })).Contains("水里"), "水里/泳衣拒绝并说明原因");
+        Check(((string)wandBlock.Invoke(null, new object[] { "回程魔杖", true, false, false, false, false, false, false, true })).Contains("剧情"), "剧情/节日拒绝并说明原因");
+        Check(((string)wandBlock.Invoke(null, new object[] { "回程魔杖", false, false, false, true, false, false, false, true })).Contains("切图"), "全局淡出中拒绝并说明原因");
+
+        var formatWand = tActions.GetMethod("FormatWandResult", Any);
+        Check(formatWand != null, "GameActions.FormatWandResult 存在");
+        var wOkMap = ((bool ok, string msg))formatWand.Invoke(null, new object[] { "回程魔杖", "返回农场", "IslandWest", "Farm", "农场", true, new Point(40, 50), new Point(64, 15), (Point?)new Point(64, 15) });
+        Check(wOkMap.ok && wOkMap.msg.Contains("现在在 农场（Farm）"), "从姜岛传回农场判定成功：" + wOkMap.msg);
+        var wOkSame = ((bool ok, string msg))formatWand.Invoke(null, new object[] { "回程魔杖", "返回农场", "Farm", "Farm", "农场", true, new Point(10, 40), new Point(64, 15), (Point?)new Point(64, 15) });
+        Check(wOkSame.ok && wOkSame.msg.Contains("已回到农舍门口"), "农场内传回农舍门口判定成功：" + wOkSame.msg);
+        var wFail = ((bool ok, string msg))formatWand.Invoke(null, new object[] { "回程魔杖", "返回农场", "Town", "Town", "鹈鹕镇", false, new Point(20, 20), new Point(20, 20), (Point?)new Point(64, 15) });
+        Check(!wFail.ok && wFail.msg.Contains("没有传送回农场") && wFail.msg.Contains("Town"), "未传送到农场时如实报失败而非误报成功：" + wFail.msg);
+
+        string useSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Use.cs"));
+        string actionsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
+        string utilSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Util.cs"));
+        Check(useSrc.Contains("StandUpIfSitting()") && useSrc.Contains("Game1.globalFade") && useSrc.Contains("FormatWandResult(") && useSrc.Contains("WandBlockReason("),
+            "GameActions.Use.cs 完整接入起身、全局淡出等待、校验与具体拒用原因");
+        Check(actionsSrc.Contains("if (Player.Items[idx] is Wand)") && actionsSrc.Contains("UseItem(idx.ToString())"),
+            "GameActions.UseTool 对回程魔杖直接委托给 UseItem，避免先寻路或提前返回");
+        Check(utilSrc.Contains("IsWandAlias(spec)"), "Util 物品/工具查找接入回程魔杖别名");
 
         // ── 7. list_machines 加工中也写产物；蟹笼没饵时说清原因 ──
         var stateType = tActions.GetNestedType("MachineState", BindingFlags.NonPublic);

@@ -99,5 +99,34 @@ partial class Program
         var tillDesc = schema.First(t => t["function"]["name"].GetValue<string>() == "till_area")["function"]["description"].GetValue<string>();
         Check(!tillDesc.Contains("树桩、小树苗") && tillDesc.Contains("不动树、树苗和果树"),
             "till_area 工具说明不再说清树苗：" + tillDesc);
+
+        // ── 6. 砍树后继续清理树桩（避免倒树变树桩即停下留下一排树桩） ──
+        bool IsDestroyed(bool destroy, float health) => (bool)Call(observer, "IsTreeDestroyed", destroy, health);
+        Check(IsDestroyed(true, 10f), "destroy=true 视为树已清除");
+        Check(IsDestroyed(false, -100f) && IsDestroyed(false, -99f), "树干尚在倒下但树桩已砍掉（health<=-99）视为已清除");
+        Check(!IsDestroyed(false, 5f) && !IsDestroyed(false, 10f) && !IsDestroyed(false, 0f), "存活的大树/树桩不视为已清除");
+
+        bool ContClear(char jobCh, char curCh, string beforeName, string curName)
+            => (bool)Call(actions, "ShouldContinueClearAreaHits", jobCh, curCh, beforeName, curName);
+        Check(ContClear('T', 'T', "橡树", "橡树"), "clear_area 砍大树未倒继续挥斧");
+        Check(ContClear('T', 'S', "橡树", "树桩"), "clear_area 砍倒大树变成树桩后继续砍树桩");
+        Check(!ContClear('T', '\0', "橡树", null), "clear_area 大树与树桩都清掉后停止");
+        Check(ContClear('S', 'S', "树桩", "树桩"), "clear_area 砍原有树桩未清完继续");
+        Check(!ContClear('S', '\0', "树桩", null), "clear_area 原有树桩清完后停止");
+        Check(!ContClear('o', '\0', "石头", null) && ContClear('o', 'o', "石头", "石头"), "clear_area 普通石头逻辑不变");
+        Check(!ContClear('t', '\0', "橡树小树苗", null), "clear_area 小树苗清完即停");
+
+        bool ContUse(bool isAxe, char beforeCh, string beforeName, char curCh, string curName)
+            => (bool)Call(actions, "ShouldContinueUseToolHits", isAxe, beforeCh, beforeName, curCh, curName);
+        Check(ContUse(true, 'T', "橡树", 'T', "橡树"), "use_tool 斧头砍大树未倒继续");
+        Check(ContUse(true, 'T', "橡树", 'S', "树桩"), "use_tool 斧头砍倒大树变树桩后在 times 内继续砍树桩");
+        Check(!ContUse(true, 'T', "橡树", '\0', null), "use_tool 斧头把树和树桩都砍完后立即停止");
+        Check(!ContUse(true, 'X', "树液采集器", 'T', "橡树"), "use_tool 斧头敲掉采集器后立即停止，不顺手砍树");
+        Check(!ContUse(false, 'T', "橡树", 'S', "树桩"), "use_tool 非斧头不延续砍树桩");
+        Check(ContUse(true, '\0', null, '\0', null), "use_tool 空地不由此拦截");
+        Check(!ContUse(true, 'S', "树桩", '\0', null) && ContUse(true, 'S', "树桩", 'S', "树桩"), "use_tool 单独砍树桩逻辑正常");
+
+        var useTimesDesc = schema.First(t => t["function"]["name"].GetValue<string>() == "use_tool")["function"]["parameters"]["properties"]["times"]["description"].GetValue<string>();
+        Check(useTimesDesc.Contains("树桩") && useTimesDesc.Contains("15"), "use_tool times 说明包含砍树连树桩约15次：" + useTimesDesc);
     }
 }

@@ -107,12 +107,14 @@ namespace BlindWhaleFarmer
         private static readonly Dictionary<string, List<Exit>> TileExitCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, (xTile.Map Map, int[,] Grid, long DoorMask, int GateCount)> AreaCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, List<string[]>> DoorActionCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, (List<Exit> route, int cost)> RouteCache = new(StringComparer.OrdinalIgnoreCase);
 
         public static void ClearCache()
         {
             TileExitCache.Clear();
             AreaCache.Clear();
             DoorActionCache.Clear();
+            RouteCache.Clear();
             HeartEvents.ClearCache();
         }
 
@@ -147,6 +149,178 @@ namespace BlindWhaleFarmer
             if (normalRoute.Any(e => e.Kind == ExitKind.Bus))
                 return true;
             return obeliskRoute.Count < normalRoute.Count;
+        }
+
+        internal static bool ShouldPreferObeliskRouteByCost(IReadOnlyList<Exit> obeliskRoute, IReadOnlyList<Exit> normalRoute, int obeliskCost, int normalCost)
+        {
+            if (obeliskRoute == null || obeliskRoute.Count == 0 || !obeliskRoute.Any(e => e.Kind == ExitKind.Obelisk))
+                return false;
+            if (normalRoute == null || normalRoute.Count == 0)
+                return true;
+            if (normalRoute.Any(e => e.Kind == ExitKind.Bus))
+                return true;
+            return obeliskCost < normalCost;
+        }
+
+        /// <summary>跨图加权选路的常量与纯代价函数（单位：等效步行格数）。</summary>
+        internal const int HopBaseCost = 8;
+        internal const int MinecartBaseCost = 12;
+        internal const int PaidBusPenalty = 400;
+        internal const int FriendshipDoorPenalty = 20;
+        internal const int UnknownLegSteps = 40;
+        /// <summary>骑着马时坐矿车被迫下马并把马留在半路：加极大惩罚，确保只要不坐矿车走得到就不选矿车；只有不坐矿车完全到不了时才回退坐矿车。</summary>
+        internal const int RidingMinecartPenalty = 1_000_000;
+
+        /// <summary>纯逻辑：单个出口的切换代价（不含图内步行格数）。免费矿车约 12 格；收费矿车按票价加惩罚；巴士/船高惩罚，不因新算法变爱坐。</summary>
+        internal static int ExitTransitionCost(ExitKind kind, int price, bool requiresFriendship) => kind switch
+        {
+            ExitKind.Minecart => MinecartBaseCost + (price > 0 ? Math.Min(600, price * 2) : 0),
+            ExitKind.Bus => PaidBusPenalty + Math.Max(0, price),
+            ExitKind.Obelisk => 10,
+            _ => HopBaseCost + (requiresFriendship ? FriendshipDoorPenalty : 0)
+        };
+
+        /// <summary>纯逻辑：计入是否骑马的出口切换代价。骑马时不为了省路坐矿车（仅在无非矿车路线时才选用）。</summary>
+        internal static int ExitTransitionCostForRider(ExitKind kind, int price, bool requiresFriendship, bool ridingHorse) =>
+            ExitTransitionCost(kind, price, requiresFriendship)
+            + (ridingHorse && kind == ExitKind.Minecart ? RidingMinecartPenalty : 0);
+
+        /// <summary>纯逻辑：构造跨图路线缓存键（显式包含是否骑马，上下马后不会命中旧路线）。</summary>
+        internal static string BuildRouteCacheKey(
+            string fromName, Point startTile, string targetName, Point? targetTile,
+            string avoidLocation, bool includeObelisks, bool ridingHorse,
+            uint daysPlayed, int timeOfDay, int money, int playerMailCount, int hostMailCount, int tickBucket) =>
+            $"{fromName}|{startTile.X},{startTile.Y}|{targetName}|{targetTile?.X},{targetTile?.Y}|{avoidLocation ?? ""}|{includeObelisks}|{ridingHorse}|{daysPlayed}|{timeOfDay}|{money}|{playerMailCount}|{hostMailCount}|{tickBucket}";
+
+        /// <summary>纯逻辑：同图内两点步行格数估算；坐标未知（如未加载或落点为 Zero）时退回保守估值 UnknownLegSteps。</summary>
+        internal static int EstimateLegSteps(Point fromTile, Point toTile, bool hasValidCoords = true) =>
+            !hasValidCoords || fromTile == Point.Zero || toTile == Point.Zero
+                ? UnknownLegSteps
+                : Util.Manhattan(fromTile, toTile);
+
+        /// <summary>计算穿过出口后在目标地图上的实际落点（建筑门取室内首条 warp 上方一格，火山按层规则换算）。</summary>
+        internal static Point ExitArrivalPoint(string fromName, GameLocation destination, Exit exit)
+        {
+            if (exit == null)
+                return Point.Zero;
+            if (exit.Kind == ExitKind.BuildingDoor)
+            {
+                var ind = exit.Building?.GetIndoors() ?? destination;
+                if (ind?.warps is { Count: > 0 })
+                    return new Point(ind.warps[0].X, ind.warps[0].Y - 1);
+                return Point.Zero;
+            }
+            if (exit.TargetTile == Point.Zero && exit.Target != null && exit.Target.Equals("BoatTunnel", StringComparison.OrdinalIgnoreCase))
+                return new Point(6, 12);
+            return RouteArrivalTile(fromName, destination, exit.TargetTile);
+        }
+
+        internal readonly record struct RouteEdge(
+            string Target,
+            int TargetArea,
+            Point ExitTile,
+            Point ArrivalTile,
+            ExitKind Kind,
+            int Price,
+            bool RequiresFriendship,
+            int EdgeIndex);
+
+        /// <summary>
+        /// 纯图论 Dijkstra 最短路径：按“图内步行格数 + 出口切换代价 + 终段到目标格步数”选总路程最短的路径。
+        /// 节点包含落点坐标，避免同一张图的不同入口（如镇西步行入口 vs 镇东矿车站）互相覆盖。
+        /// </summary>
+        internal static (List<int> edgeIndices, int totalCost) PlanWeightedRoute(
+            string startLocation,
+            int startArea,
+            Point startTile,
+            string targetLocation,
+            int targetArea,
+            Point? targetTile,
+            Func<string, int, Point, IEnumerable<RouteEdge>> getEdges,
+            int maxDepth = 24) =>
+            PlanWeightedRouteForRider(startLocation, startArea, startTile, targetLocation, targetArea, targetTile, getEdges, ridingHorse: false, maxDepth: maxDepth);
+
+        internal static (List<int> edgeIndices, int totalCost) PlanWeightedRouteForRider(
+            string startLocation,
+            int startArea,
+            Point startTile,
+            string targetLocation,
+            int targetArea,
+            Point? targetTile,
+            Func<string, int, Point, IEnumerable<RouteEdge>> getEdges,
+            bool ridingHorse,
+            int maxDepth = 24)
+        {
+            const string GoalMarker = "\0__GOAL__";
+            var startKey = (Name: startLocation, Area: startArea, Tile: startTile);
+            var goalKey = (Name: GoalMarker, Area: 0, Tile: Point.Zero);
+            var comparer = new RouteNodeComparer();
+            var bestCost = new Dictionary<(string Name, int Area, Point Tile), int>(comparer)
+            {
+                [startKey] = 0
+            };
+            var prev = new Dictionary<(string Name, int Area, Point Tile), ((string Name, int Area, Point Tile) Parent, int EdgeIndex)>(comparer);
+            var pq = new PriorityQueue<((string Name, int Area, Point Tile) Node, int Depth), int>();
+            pq.Enqueue((startKey, 0), 0);
+
+            while (pq.TryDequeue(out var item, out int cost))
+            {
+                var (node, depth) = item;
+                if (!bestCost.TryGetValue(node, out int known) || cost > known)
+                    continue;
+                if (node.Name == GoalMarker)
+                {
+                    var result = new List<int>();
+                    var cur = node;
+                    while (prev.TryGetValue(cur, out var step))
+                    {
+                        if (step.EdgeIndex >= 0)
+                            result.Add(step.EdgeIndex);
+                        cur = step.Parent;
+                    }
+                    result.Reverse();
+                    return (result, cost);
+                }
+                if (depth >= maxDepth)
+                    continue;
+
+                foreach (var edge in getEdges(node.Name, node.Area, node.Tile))
+                {
+                    int walkSteps = EstimateLegSteps(node.Tile, edge.ExitTile);
+                    int transCost = ExitTransitionCostForRider(edge.Kind, edge.Price, edge.RequiresFriendship, ridingHorse);
+                    int nextCost = cost + walkSteps + transCost;
+                    var nextNode = (Name: edge.Target, Area: edge.TargetArea, Tile: edge.ArrivalTile);
+                    if (!bestCost.TryGetValue(nextNode, out int prevBest) || nextCost < prevBest)
+                    {
+                        bestCost[nextNode] = nextCost;
+                        prev[nextNode] = (node, edge.EdgeIndex);
+                        pq.Enqueue((nextNode, depth + 1), nextCost);
+                    }
+                    if (edge.Target.Equals(targetLocation, StringComparison.OrdinalIgnoreCase) && IsTargetAreaMatch(edge.TargetArea, targetArea))
+                    {
+                        int finalWalk = targetTile.HasValue
+                            ? EstimateLegSteps(edge.ArrivalTile, targetTile.Value)
+                            : 0;
+                        int total = nextCost + finalWalk;
+                        if (!bestCost.TryGetValue(goalKey, out int goalBest) || total < goalBest)
+                        {
+                            bestCost[goalKey] = total;
+                            prev[goalKey] = (nextNode, -1);
+                            pq.Enqueue((goalKey, depth + 1), total);
+                        }
+                    }
+                }
+            }
+            return (null, int.MaxValue);
+        }
+
+        private sealed class RouteNodeComparer : IEqualityComparer<(string Name, int Area, Point Tile)>
+        {
+            public bool Equals((string Name, int Area, Point Tile) x, (string Name, int Area, Point Tile) y) =>
+                x.Area == y.Area && x.Tile == y.Tile && string.Equals(x.Name, y.Name, StringComparison.OrdinalIgnoreCase);
+
+            public int GetHashCode((string Name, int Area, Point Tile) obj) =>
+                HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name ?? ""), obj.Area, obj.Tile);
         }
 
         public static List<Exit> Get(GameLocation loc, bool includeObelisks = false)
@@ -535,8 +709,55 @@ namespace BlindWhaleFarmer
                         list.Add(touchExit);
                 }
             }
+            // 原版巴士站、小镇、矿场采石场的矿车没有 Action="MinecartTransport"，由各自 Location.checkAction 按图块编号 958/1080/1081 触发
+            if (!list.Any(e => e.Kind == ExitKind.Minecart) && FindVanillaMinecartTile(loc, out Point cartTile, out string excludeId))
+                list.AddRange(MinecartExits($"MinecartTransport Default {excludeId}", cartTile.X, cartTile.Y));
             TileExitCache[key] = list;
             return list;
+        }
+
+        /// <summary>纯逻辑：判断原版地点（BusStop / Town / Mountain）的图块编号是否为矿车交互格（对照 BusStop/Town/Mountain.checkAction）。</summary>
+        internal static string VanillaMinecartExcludeId(string locationName, int outdoorsTileIndex, int landscapeTileIndex)
+        {
+            static bool IsCartTile(int idx) => idx is 958 or 1080 or 1081;
+            if (string.Equals(locationName, "BusStop", StringComparison.OrdinalIgnoreCase) && IsCartTile(outdoorsTileIndex))
+                return "Bus";
+            if (string.Equals(locationName, "Town", StringComparison.OrdinalIgnoreCase) && IsCartTile(landscapeTileIndex))
+                return "Town";
+            if (string.Equals(locationName, "Mountain", StringComparison.OrdinalIgnoreCase) && IsCartTile(outdoorsTileIndex))
+                return "Quarry";
+            return null;
+        }
+
+        private static bool FindVanillaMinecartTile(GameLocation loc, out Point tile, out string excludeId)
+        {
+            tile = Point.Zero;
+            excludeId = null;
+            if (loc is not (StardewValley.Locations.BusStop or StardewValley.Locations.Town or StardewValley.Locations.Mountain))
+                return false;
+            int w = Pathfinder.MapWidth(loc), h = Pathfinder.MapHeight(loc);
+            var candidates = new List<(Point pt, string excl)>();
+            for (int x = 0; x < w; x++)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    int outIdx = loc.getTileIndexAt(x, y, "Buildings", "outdoors");
+                    int landIdx = loc.getTileIndexAt(x, y, "Buildings", "Landscape");
+                    if (VanillaMinecartExcludeId(loc.Name, outIdx, landIdx) is string ex)
+                        candidates.Add((new Point(x, y), ex));
+                }
+            }
+            if (candidates.Count == 0)
+                return false;
+            // 矿车图形常占上下 2~3 格，挑有相邻可站格且最靠下（前侧）的一格作为交互目标
+            var best = candidates
+                .OrderByDescending(c => Pathfinder.Dirs.Any(d => StaticTerrainPassable(loc, c.pt.X + d.X, c.pt.Y + d.Y)) ? 1 : 0)
+                .ThenByDescending(c => c.pt.Y)
+                .ThenBy(c => c.pt.X)
+                .First();
+            tile = best.pt;
+            excludeId = best.excl;
+            return true;
         }
 
         internal static Exit ParseTouchWarp(string touch, int x, int y, Func<string, bool> locationExists = null)
@@ -666,9 +887,9 @@ namespace BlindWhaleFarmer
             }
         }
 
-        /// <summary>矿车现在能不能坐：线路开通了（锅炉房收集包/Joja 矿车项目）、这一站的条件满足、钱够。骑着马的话坐之前先下马（马留在原地，第二天自己回家）。</summary>
+        /// <summary>矿车现在能不能坐：线路开通了（锅炉房收集包/Joja 矿车项目）、这一站的条件满足、钱够、非节日中。骑着马的话坐之前先下马（马留在原地，第二天自己回家）。</summary>
         public static bool MinecartUsable(GameLocation loc, Exit e) =>
-            e.Minecart != null
+            e.Minecart != null && !Game1.isFestival()
             && GameStateQuery.CheckConditions(e.MinecartUnlock, loc) && GameStateQuery.CheckConditions(e.Minecart.Condition, loc)
             && Game1.player.Money >= e.Minecart.Price && !e.Target.Equals(loc.NameOrUniqueName, StringComparison.OrdinalIgnoreCase);
 
@@ -896,27 +1117,73 @@ namespace BlindWhaleFarmer
         /// <param name="avoid">这次走不通的出口（ExitKey），规划时绕开。</param>
         /// <param name="avoidLocation">路过不了的地图（比如在布置节日的小镇），除非它就是目的地。</param>
         /// <param name="allowObelisks">是否允许使用农场方尖碑（仅从 Farm / FarmHouse 出发时开启）。</param>
-        /// <param name="targetTile">可选：目的地内要到达的目标格；多分区地图（如 Mine 的普通矿洞口与采石场矿洞口）据此落入正确区域。</param>
-        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null, bool allowObelisks = false, Point? targetTile = null)
+        /// <param name="targetTile">可选：目的地内要到达的目标格；多分区地图（如 Mine 的普通矿洞口与采石场矿洞口）据此落入正确区域，同时参与步数计算。</param>
+        /// <param name="startTile">可选：出发点格坐标（默认取当前玩家坐标；从矿洞内部估算回家时可传矿洞入口落点）。</param>
+        /// <param name="ridingHorse">可选：是否处于骑马状态（默认取当前玩家是否骑马；骑马时不为了省路改坐矿车）。</param>
+        public static List<Exit> PlanRoute(GameLocation from, string targetName, ISet<string> avoid = null, string avoidLocation = null, bool allowObelisks = false, Point? targetTile = null, Point? startTile = null, bool? ridingHorse = null)
         {
+            var effectiveStart = startTile ?? (from == Game1.currentLocation && Game1.player != null ? Game1.player.TilePoint : Point.Zero);
             if (from.NameOrUniqueName.Equals(targetName, StringComparison.OrdinalIgnoreCase))
             {
-                if (targetTile == null || from != Game1.currentLocation || Game1.player == null || IsSameArea(from, Game1.player.TilePoint, targetTile.Value))
+                if (targetTile == null || effectiveStart == Point.Zero || IsSameArea(from, effectiveStart, targetTile.Value))
                     return new List<Exit>();
             }
+            bool riding = ridingHorse ?? (Game1.player?.isRidingHorse() ?? false);
             if (allowObelisks)
             {
-                var obRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: true, targetTile);
-                var normalRoute = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile);
-                return ShouldPreferObeliskRoute(obRoute, normalRoute) ? obRoute : normalRoute;
+                var (obRoute, obCost) = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: true, targetTile, effectiveStart, riding);
+                var (normalRoute, normalCost) = PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile, effectiveStart, riding);
+                return ShouldPreferObeliskRouteByCost(obRoute, normalRoute, obCost, normalCost) ? obRoute : normalRoute;
             }
-            return PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile);
+            return PlanRouteCore(from, targetName, avoid, avoidLocation, includeObelisks: false, targetTile, effectiveStart, riding).route;
         }
 
-        private static List<Exit> PlanRouteCore(GameLocation from, string targetName, ISet<string> avoid, string avoidLocation, bool includeObelisks, Point? targetTile = null)
+        /// <summary>纯逻辑：判断当前静态连通区内能否走到某个出口（Warp 出口若在有效区域图上仍落入不可达区 0，说明嵌在悬崖/墙后，直接排除）。</summary>
+        internal static bool IsExitAreaReachable(int currentArea, int exitArea, ExitKind kind)
         {
+            if (currentArea == 0)
+                return true;
+            if (exitArea != 0)
+                return exitArea == currentArea;
+            return kind != ExitKind.Warp;
+        }
+
+        private static (List<Exit> route, int cost) PlanRouteCore(GameLocation from, string targetName, ISet<string> avoid, string avoidLocation, bool includeObelisks, Point? targetTile, Point startTile, bool ridingHorse)
+        {
+            string cacheKey = null;
+            if (avoid == null || avoid.Count == 0)
+            {
+                int tickBucket = Game1.ticks / 30;
+                int pMail = Game1.player?.mailReceived?.Count ?? 0;
+                int hMail = Game1.MasterPlayer?.mailReceived?.Count ?? 0;
+                int money = Game1.player?.Money ?? 0;
+                cacheKey = BuildRouteCacheKey(
+                    from.NameOrUniqueName, startTile, targetName, targetTile, avoidLocation,
+                    includeObelisks, ridingHorse, Game1.stats?.DaysPlayed ?? 0, Game1.timeOfDay, money, pMail, hMail, tickBucket);
+                if (RouteCache.TryGetValue(cacheKey, out var cached))
+                    return (cached.route == null ? null : new List<Exit>(cached.route), cached.cost);
+                if (RouteCache.Count >= 128)
+                    RouteCache.Clear();
+            }
+
+            var locCache = new Dictionary<string, GameLocation>(StringComparer.OrdinalIgnoreCase)
+            {
+                [from.NameOrUniqueName] = from
+            };
+            GameLocation ResolveLoc(string name)
+            {
+                if (string.IsNullOrEmpty(name))
+                    return null;
+                if (!locCache.TryGetValue(name, out var l))
+                {
+                    l = Game1.getLocationFromName(name);
+                    locCache[name] = l;
+                }
+                return l;
+            }
+
             int targetArea = 0;
-            if (targetTile is Point tt && Game1.getLocationFromName(targetName) is { } targetLoc)
+            if (targetTile is Point tt && ResolveLoc(targetName) is { } targetLoc)
                 targetArea = Area(targetLoc, tt);
 
             // 火山的层每层都要现生成地图，别为了找路把整座火山都生成一遍：
@@ -933,64 +1200,78 @@ namespace BlindWhaleFarmer
                 !StardewValley.Locations.VolcanoDungeon.IsGeneratedLevel(name, out int n)
                 || n == 0 || (toVolcano && n <= toLevel) || (fromVolcano && n < fromLevel);
 
-            // 路线图的点是“地图#区域”：同一张地图被墙隔成互不相通的几块时（见 Area），只走同一块里的出口
-            string Key(string n, int area) => n + "#" + area;
-            var prev = new Dictionary<string, (string, Exit)>(StringComparer.OrdinalIgnoreCase);
-            var queue = new Queue<(string name, int area, int depth)>();
-            int startArea = from == Game1.currentLocation && Game1.player != null ? Area(from, Game1.player.TilePoint) : 0;
-            queue.Enqueue((from.NameOrUniqueName, startArea, 0));
-            prev[Key(from.NameOrUniqueName, startArea)] = (null, null);
+            var exitsByLoc = new Dictionary<string, List<(Exit exit, int exitArea, int nextArea, Point arrival, int price, bool needsFriend)>>(StringComparer.OrdinalIgnoreCase);
+            var edgePool = new List<Exit>();
+            int startArea = startTile != Point.Zero ? Area(from, startTile) : 0;
 
-            while (queue.Count > 0)
+            IEnumerable<RouteEdge> GetEdges(string locName, int area, Point curTile)
             {
-                var (name, area, depth) = queue.Dequeue();
-                if (depth >= 24)
-                    continue;
-                var loc = Game1.getLocationFromName(name);
-                if (loc == null)
-                    continue;
-                // 好感不够进不去的门（比如玛鲁房间的侧门）不走，同一个目标通常还有正门
-                // 去同一个地方有正门也有侧门（比如玛鲁房间的侧门也通科学之家）时先走正门：要好感的门排在后面
-                foreach (var e in Get(loc, includeObelisks).Where(e => e.FriendshipOk(loc)).OrderBy(e => e.FriendNpc != null))
+                if (!exitsByLoc.TryGetValue(locName, out var list))
                 {
-                    int exitArea = Area(loc, e.Tile);
-                    if (area != 0 && exitArea != 0 && exitArea != area)
-                        continue;
-                    if (avoid != null && avoid.Contains(ExitKey(name, e)))
-                        continue;
-                    if (!VolcanoOk(e.Target))
-                        continue;
-                    if (avoidLocation != null && e.Target.Equals(avoidLocation, StringComparison.OrdinalIgnoreCase)
-                        && !e.Target.Equals(targetName, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    int nextArea = 0;
-                    if (e.Kind != ExitKind.BuildingDoor && (e.TargetTile != Point.Zero || VolcanoDungeon.IsGeneratedLevel(e.Target)))
+                    list = new List<(Exit, int, int, Point, int, bool)>();
+                    var loc = ResolveLoc(locName);
+                    if (loc != null)
                     {
-                        var destination = Game1.getLocationFromName(e.Target);
-                        var arrival = RouteArrivalTile(loc.Name, destination, e.TargetTile);
-                        if (arrival != Point.Zero)
-                            nextArea = Area(destination, arrival);
-                    }
-                    string next = Key(e.Target, nextArea);
-                    if (prev.ContainsKey(next))
-                        continue;
-                    prev[next] = (Key(name, area), e);
-                    if (e.Target.Equals(targetName, StringComparison.OrdinalIgnoreCase) && IsTargetAreaMatch(nextArea, targetArea))
-                    {
-                        var route = new List<Exit>();
-                        string cur = next;
-                        while (prev[cur].Item2 != null)
+                        foreach (var e in Get(loc, includeObelisks))
                         {
-                            route.Add(prev[cur].Item2);
-                            cur = prev[cur].Item1;
+                            if (!e.FriendshipOk(loc))
+                                continue;
+                            if (avoid != null && avoid.Contains(ExitKey(locName, e)))
+                                continue;
+                            if (!VolcanoOk(e.Target))
+                                continue;
+                            if (avoidLocation != null && e.Target.Equals(avoidLocation, StringComparison.OrdinalIgnoreCase)
+                                && !e.Target.Equals(targetName, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            int exitArea = Area(loc, e.Tile);
+                            var destination = ResolveLoc(e.Target);
+                            var arrival = ExitArrivalPoint(loc.Name, destination, e);
+                            int nextArea = arrival != Point.Zero && destination != null ? Area(destination, arrival) : 0;
+                            int price = e.Kind == ExitKind.Minecart ? (e.Minecart?.Price ?? 0)
+                                : e.Kind == ExitKind.Bus ? (e.Target == "IslandSouth" ? 1000 : e.Target == "Desert" ? 500 : 0)
+                                : 0;
+                            list.Add((e, exitArea, nextArea, arrival, price, e.FriendNpc != null));
                         }
-                        route.Reverse();
-                        return route;
                     }
-                    queue.Enqueue((e.Target, nextArea, depth + 1));
+                    exitsByLoc[locName] = list;
                 }
+
+                // 合并同一宽门口（相邻多格 Warp，如农场东门 3 格）只保留离 curTile 最近的一格，减少状态数并提升速度
+                var bestWarpGroup = new Dictionary<(string target, int nextArea, int bucketX, int bucketY), (Exit exit, int nextArea, Point arrival, int price, bool needsFriend, int dist)>();
+                var emitted = new List<RouteEdge>();
+                foreach (var item in list)
+                {
+                    if (!IsExitAreaReachable(area, item.exitArea, item.exit.Kind))
+                        continue;
+                    if (item.exit.Kind == ExitKind.Warp)
+                    {
+                        var gk = (item.exit.Target.ToLowerInvariant(), item.nextArea, item.exit.Tile.X / 5, item.exit.Tile.Y / 5);
+                        int dist = EstimateLegSteps(curTile, item.exit.Tile);
+                        if (!bestWarpGroup.TryGetValue(gk, out var cur) || dist < cur.dist)
+                            bestWarpGroup[gk] = (item.exit, item.nextArea, item.arrival, item.price, item.needsFriend, dist);
+                    }
+                    else
+                    {
+                        int idx = edgePool.Count;
+                        edgePool.Add(item.exit);
+                        emitted.Add(new RouteEdge(item.exit.Target, item.nextArea, item.exit.Tile, item.arrival, item.exit.Kind, item.price, item.needsFriend, idx));
+                    }
+                }
+                foreach (var g in bestWarpGroup.Values)
+                {
+                    int idx = edgePool.Count;
+                    edgePool.Add(g.exit);
+                    emitted.Add(new RouteEdge(g.exit.Target, g.nextArea, g.exit.Tile, g.arrival, g.exit.Kind, g.price, g.needsFriend, idx));
+                }
+                return emitted;
             }
-            return null;
+
+            var (indices, totalCost) = PlanWeightedRouteForRider(
+                from.NameOrUniqueName, startArea, startTile, targetName, targetArea, targetTile, GetEdges, ridingHorse: ridingHorse, maxDepth: 24);
+            var planned = indices == null ? null : indices.Select(i => edgePool[i]).ToList();
+            if (cacheKey != null)
+                RouteCache[cacheKey] = (planned == null ? null : new List<Exit>(planned), totalCost);
+            return (planned, totalCost);
         }
     }
 }

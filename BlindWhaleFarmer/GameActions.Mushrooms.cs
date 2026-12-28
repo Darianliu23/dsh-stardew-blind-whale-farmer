@@ -91,7 +91,7 @@ namespace BlindWhaleFarmer
                             continue;
                         }
 
-                        foreach (var step in GoAdjacent(tile, outcome))
+                        foreach (var step in GoAdjacentOrDiagonal(tile, outcome))
                             yield return step;
                         if (!outcome.Ok || Loc != loc || Blocked(out _))
                         {

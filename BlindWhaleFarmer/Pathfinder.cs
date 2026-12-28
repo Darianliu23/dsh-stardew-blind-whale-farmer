@@ -13,6 +13,7 @@ namespace BlindWhaleFarmer
     internal static class Pathfinder
     {
         public static readonly Point[] Dirs = { new(0, -1), new(1, 0), new(0, 1), new(-1, 0) };
+        public static readonly Point[] DiagonalDirs = { new(1, 1), new(1, -1), new(-1, 1), new(-1, -1) };
 
         public static int MapWidth(GameLocation loc) => loc.Map.Layers[0].LayerWidth;
         public static int MapHeight(GameLocation loc) => loc.Map.Layers[0].LayerHeight;
@@ -207,10 +208,23 @@ namespace BlindWhaleFarmer
             bridgeBounds != null && bridgeBounds.Any(b =>
                 !b.IsEmpty && rect.Right >= b.X && rect.Left <= b.Right && rect.Top >= b.Top && rect.Bottom <= b.Bottom);
 
+        /// <summary>
+        /// 纯逻辑：骑马状态下原版 Farmer.collideWith(Fence) 会按当前朝向把马尾后侧的围栏放行（还附带调用 mount.squeezeForGate），
+        /// 导致任意位于玩家右侧（面朝左）或左侧（面朝右）的实心围栏格在 IsPassable 里被误判成可站格。
+        /// 仅在玩家处于骑马状态时提前拦截目标格上不可通行的围栏（栅栏门仍由 GateAt 在 StepPassable/ComputeReachableTiles 中优先放行）。
+        /// </summary>
+        internal static bool IsSolidFenceWhileMounted(bool playerMounted, bool isFence, bool fencePassable) =>
+            playerMounted && isFence && !fencePassable;
+
         /// <summary>农夫能否站在这一格。用的是农夫站在这格时的碰撞箱（和 Farmer.GetBoundingBox 一样；可传 ridingHorse 覆盖步行/骑马碰撞箱）。</summary>
         public static bool IsPassable(GameLocation loc, int x, int y, bool? ridingHorse = null)
         {
             if (!loc.isTileOnMap(x, y))
+                return false;
+            var player = Game1.player;
+            if ((player?.isRidingHorse() ?? false)
+                && loc.objects.TryGetValue(new Vector2(x, y), out var fenceObj)
+                && IsSolidFenceWhileMounted(true, fenceObj is Fence, fenceObj is Fence f && f.isPassable()))
                 return false;
             // Farmer.GetBoundingBox = (X+8, Y+精灵高-32, 48, 32)，站在格子上时 Position = 格子左上角，碰撞箱是这格的上半截。
             // 以前写成 y*64+32，下边缘正好压到下一行（Bottom/64 = y+1），等于每格都顺带检查下面一格，
@@ -226,8 +240,21 @@ namespace BlindWhaleFarmer
                 && IsOnSuspensionBridge(rect, isec.suspensionBridges.Select(b => b.bridgeBounds)))
                 return true;
             // pathfinding + skipCollisionEffects：只做检测，不触发推开 NPC、草晃动等副作用；NPC 不算障碍（会走开）
-            return !loc.isCollidingPosition(rect, Game1.viewport, true, 0, false, Game1.player,
-                pathfinding: true, projectile: false, ignoreCharacterRequirement: false, skipCollisionEffects: true);
+            // 站在吊桥上时（farmer.bridge != null && farmer.onBridge），GameLocation.isCollidingPosition(2554) 会把与桥横向重叠、
+            // 纵向在桥面外的整列格子都判成碰撞，导致寻路被竖向截断。这里只临时清空普通字段 bridge，不动联机同步字段 onBridge。
+            var savedBridge = player?.bridge;
+            if (savedBridge != null)
+                player.bridge = null;
+            try
+            {
+                return !loc.isCollidingPosition(rect, Game1.viewport, true, 0, false, player,
+                    pathfinding: true, projectile: false, ignoreCharacterRequirement: false, skipCollisionEffects: true);
+            }
+            finally
+            {
+                if (savedBridge != null)
+                    player.bridge = savedBridge;
+            }
         }
 
         /// <summary>踩上去就会触发传送的格子（TouchAction Warp / MagicWarp / LoadMap）。寻路时绕开，除非它就是目的地。</summary>
@@ -319,6 +346,25 @@ namespace BlindWhaleFarmer
             return (IsPassable(loc, p.X, p.Y) || BlockedOnlyByAnimal(loc, p.X, p.Y)) && (goalSet.Contains(p) || !IsTouchWarp(loc, p.X, p.Y));
         }
 
+        private static bool StepPassableWithWidth(GameLocation loc, Point p, HashSet<Point> goalSet, bool throughLockedDoors, bool? ridingHorse)
+        {
+            if (ridingHorse == null)
+                return StepPassable(loc, p, goalSet, throughLockedDoors);
+            if (p.X < 0 || p.Y < 0 || p.X >= MapWidth(loc) || p.Y >= MapHeight(loc))
+                return false;
+            if (InteriorDoor(loc, p) is { } door)
+            {
+                if (!CanOpenDoor(loc, door))
+                    return throughLockedDoors;
+                if (ClosedDoor(loc, p) != null)
+                    return true;
+            }
+            if (GateAt(loc, p) != null)
+                return true;
+            return (IsPassable(loc, p.X, p.Y, ridingHorse) || BlockedOnlyByAnimal(loc, p.X, p.Y, ridingHorse))
+                && (goalSet.Contains(p) || !IsTouchWarp(loc, p.X, p.Y));
+        }
+
         /// <summary>
         /// 找不到路时用：从 start 出发能走到多少格（最多数到 maxNodes），以及其中离 goals 最近的一格。
         /// </summary>
@@ -402,11 +448,11 @@ namespace BlindWhaleFarmer
         /// 把动物那块加进 Farmer.TemporaryPassableTiles），所以寻路把它当能走（多算几步，能绕就绕）。
         /// 判断方法和游戏一样：把动物的碰撞箱临时放进 TemporaryPassableTiles 再查一次碰撞，查完换回原来的。
         /// </summary>
-        internal static bool BlockedOnlyByAnimal(GameLocation loc, int x, int y)
+        internal static bool BlockedOnlyByAnimal(GameLocation loc, int x, int y, bool? ridingHorse = null)
         {
             if (loc?.animals == null || loc.animals.Length == 0 || Game1.player == null || !loc.isTileOnMap(x, y))
                 return false;
-            var rect = FarmerTileBox(x, y);
+            var rect = FarmerTileBox(x, y, ridingHorse);
             var boxes = loc.animals.Values.Where(a => a != null).Select(a => a.GetBoundingBox()).Where(b => b.Intersects(rect)).ToList();
             if (boxes.Count == 0)
                 return false;
@@ -418,7 +464,7 @@ namespace BlindWhaleFarmer
             try
             {
                 farmer.TemporaryPassableTiles = temp;
-                return IsPassable(loc, x, y);
+                return IsPassable(loc, x, y, ridingHorse);
             }
             finally
             {
@@ -534,7 +580,7 @@ namespace BlindWhaleFarmer
         /// 这样能绕就绕，绕不过去才穿过去；走的时候由调用方把路上的障碍清掉。
         /// </summary>
         public static List<Point> FindPath(GameLocation loc, Point start, ICollection<Point> goals, int maxNodes = 60000, bool throughLockedDoors = false,
-            Func<Point, bool> clearable = null, int clearCost = 4)
+            Func<Point, bool> clearable = null, int clearCost = 4, bool? ridingHorse = null)
         {
             if (goals.Count == 0)
                 return null;
@@ -549,7 +595,7 @@ namespace BlindWhaleFarmer
             int Passable(Point p)
             {
                 if (!passCache.TryGetValue(p, out int v))
-                    passCache[p] = v = StepPassable(loc, p, goalSet, throughLockedDoors) ? 1
+                    passCache[p] = v = StepPassableWithWidth(loc, p, goalSet, throughLockedDoors, ridingHorse) ? 1
                         : clearable != null && p.X >= 0 && p.Y >= 0 && p.X < MapWidth(loc) && p.Y < MapHeight(loc) && clearable(p) ? 2 : 0;
                 return v;
             }
@@ -561,16 +607,199 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>目标格四周可站立的格子（用于对目标使用工具/交互）；优先避开 NPC/马/宠物占住的格子。</summary>
-        public static List<Point> AdjacentStandTiles(GameLocation loc, Point target)
+        public static List<Point> AdjacentStandTiles(GameLocation loc, Point target, bool? ridingHorse = null)
         {
             var list = new List<Point>();
             foreach (var d in Dirs)
             {
                 var p = new Point(target.X + d.X, target.Y + d.Y);
-                if (IsPassable(loc, p.X, p.Y))
+                if (IsPassable(loc, p.X, p.Y, ridingHorse))
                     list.Add(p);
             }
             return FilterUnoccupiedStandTiles(list, NpcOccupiedTiles(loc), allowFallback: true);
+        }
+
+        /// <summary>目标格四个斜角可站立的格子（原版一格交互范围含斜角：Utility.tileWithinRadiusOfPlayer 半径 1）；优先避开 NPC/马/宠物。</summary>
+        public static List<Point> DiagonalStandTiles(GameLocation loc, Point target, bool? ridingHorse = null)
+        {
+            var list = new List<Point>();
+            foreach (var d in DiagonalDirs)
+            {
+                var p = new Point(target.X + d.X, target.Y + d.Y);
+                if (IsPassable(loc, p.X, p.Y, ridingHorse))
+                    list.Add(p);
+            }
+            return FilterUnoccupiedStandTiles(list, NpcOccupiedTiles(loc), allowFallback: true);
+        }
+
+        /// <summary>纯逻辑：按“正方向优先、四面全堵死或走不到才退回斜角”选出站位候选；两侧都走不到则返回空列表。</summary>
+        internal static List<Point> SelectCardinalOrDiagonalStandTiles(
+            IReadOnlyList<Point> cardinal,
+            IReadOnlyList<Point> diagonal,
+            Func<IReadOnlyList<Point>, bool> isReachable = null)
+        {
+            if (cardinal is { Count: > 0 } && (isReachable == null || isReachable(cardinal)))
+                return cardinal is List<Point> cl ? new List<Point>(cl) : cardinal.ToList();
+            if (diagonal is { Count: > 0 } && (isReachable == null || isReachable(diagonal)))
+                return diagonal is List<Point> dl ? new List<Point>(dl) : diagonal.ToList();
+            return new List<Point>();
+        }
+
+        /// <summary>判断目标格四周（含斜角）是否至少有一个可站立格（统一按步行宽度，供跨图静态筛选，避免骑马时误把窄过道标成走不到）。</summary>
+        public static bool HasAdjacentOrDiagonalStandTile(GameLocation loc, Point target)
+        {
+            foreach (var d in Dirs)
+                if (IsPassable(loc, target.X + d.X, target.Y + d.Y, ridingHorse: false))
+                    return true;
+            foreach (var d in DiagonalDirs)
+                if (IsPassable(loc, target.X + d.X, target.Y + d.Y, ridingHorse: false))
+                    return true;
+            return false;
+        }
+
+        /// <summary>
+        /// 从起点一次 BFS 扫描得到的可达格集合，供 list_machines / FindNearestAcceptingMachine 对同图多台机器做 O(1) 可达判断。
+        /// 状态编码：0=未访，1=不可走（含出口触发格与上锁门），2=可达且可站立，3=仅可穿行（关着的可开门、栅栏门、仅被动物暂挡的格）。
+        /// </summary>
+        internal sealed class ReachableTiles
+        {
+            private readonly int width, height;
+            private readonly byte[,] state;
+            public Point Origin { get; }
+            public int VisitedCount { get; }
+
+            internal ReachableTiles(Point origin, int width, int height, byte[,] state, int visitedCount)
+            {
+                Origin = origin;
+                this.width = width;
+                this.height = height;
+                this.state = state;
+                VisitedCount = visitedCount;
+            }
+
+            public bool CanStandAt(Point p) =>
+                p.X >= 0 && p.Y >= 0 && p.X < width && p.Y < height && state[p.X, p.Y] == 2;
+
+            public bool CanReachAdjacentOrDiagonal(Point target)
+            {
+                if (Origin != target && Math.Abs(Origin.X - target.X) <= 1 && Math.Abs(Origin.Y - target.Y) <= 1)
+                    return true;
+                foreach (var d in Dirs)
+                    if (CanStandAt(new Point(target.X + d.X, target.Y + d.Y)))
+                        return true;
+                foreach (var d in DiagonalDirs)
+                    if (CanStandAt(new Point(target.X + d.X, target.Y + d.Y)))
+                        return true;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 纯逻辑单次 BFS 扫描：classify 返回 0=不可通行（或出口触发格/上锁门），1=可站立且可穿行，2=仅可穿行（如关着的可开门/栅栏门/仅被动物暂挡）。
+        /// </summary>
+        internal static ReachableTiles ComputeReachableTilesCore(Point start, int width, int height, Func<Point, int> classify, int maxNodes)
+        {
+            var state = new byte[Math.Max(0, width), Math.Max(0, height)];
+            if (width <= 0 || height <= 0 || start.X < 0 || start.Y < 0 || start.X >= width || start.Y >= height)
+                return new ReachableTiles(start, width, height, state, 0);
+            var queue = new Queue<Point>();
+            state[start.X, start.Y] = 2;
+            queue.Enqueue(start);
+            int visited = 1;
+            while (queue.Count > 0 && visited < maxNodes)
+            {
+                var cur = queue.Dequeue();
+                foreach (var d in Dirs)
+                {
+                    int nx = cur.X + d.X, ny = cur.Y + d.Y;
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height || state[nx, ny] != 0)
+                        continue;
+                    int kind = classify(new Point(nx, ny));
+                    if (kind == 0)
+                    {
+                        state[nx, ny] = 1;
+                        continue;
+                    }
+                    state[nx, ny] = kind == 1 ? (byte)2 : (byte)3;
+                    visited++;
+                    queue.Enqueue(new Point(nx, ny));
+                    if (visited >= maxNodes)
+                        break;
+                }
+            }
+            return new ReachableTiles(start, width, height, state, visited);
+        }
+
+        /// <summary>
+        /// 从 start 做一次全图可达扫描（统一按步行宽度判断：马过不去的窄过道实际可下马步行进入；遵循出口触发格、上锁门、栅栏门、悬索桥与动物挤过），
+        /// 上限按 MapNodeBudget 随地图大小放宽，避免大农场与骑马状态误报且所有同图机器 O(1) 共用。
+        /// </summary>
+        internal static ReachableTiles ComputeReachableTiles(GameLocation loc, Point start, int maxNodes = 60000)
+        {
+            if (loc?.Map == null)
+                return new ReachableTiles(start, 0, 0, new byte[0, 0], 0);
+            int w = MapWidth(loc), h = MapHeight(loc);
+            maxNodes = MapNodeBudget(loc, maxNodes, 120000);
+            int Classify(Point p)
+            {
+                if (InteriorDoor(loc, p) is { } door)
+                {
+                    if (!CanOpenDoor(loc, door))
+                        return 0;
+                    if (ClosedDoor(loc, p) != null)
+                        return 2;
+                }
+                if (GateAt(loc, p) != null)
+                    return IsPassable(loc, p.X, p.Y, ridingHorse: false) && !IsTouchWarp(loc, p.X, p.Y) ? 1 : 2;
+                if (IsTouchWarp(loc, p.X, p.Y))
+                    return 0;
+                if (IsPassable(loc, p.X, p.Y, ridingHorse: false))
+                    return 1;
+                if (BlockedOnlyByAnimal(loc, p.X, p.Y, ridingHorse: false))
+                    return 2;
+                return 0;
+            }
+            return ComputeReachableTilesCore(start, w, h, Classify, maxNodes);
+        }
+
+        /// <summary>判断从 from 能否步行走到 target 四周（统一按步行宽度，正方向优先，四面都不通才试斜角）；上限默认随地图大小放宽。</summary>
+        public static bool CanReachAdjacentOrDiagonal(GameLocation loc, Point from, Point target, int maxNodes = 60000)
+        {
+            if (from != target && Math.Abs(from.X - target.X) <= 1 && Math.Abs(from.Y - target.Y) <= 1)
+                return true;
+            var orth = AdjacentStandTiles(loc, target, ridingHorse: false).Where(p => !IsTouchWarp(loc, p.X, p.Y)).ToList();
+            var diag = DiagonalStandTiles(loc, target, ridingHorse: false).Where(p => !IsTouchWarp(loc, p.X, p.Y)).ToList();
+            return SelectCardinalOrDiagonalStandTiles(
+                orth, diag,
+                tiles => FindPath(loc, from, tiles.ToList(), maxNodes, ridingHorse: false) != null).Count > 0;
+        }
+
+        /// <summary>判断从 from 按步行宽度并允许清理路障（杂草/石头/树枝等）时，能否走到 target 四周（正邻优先，四面不通试斜角）。</summary>
+        internal static bool CanReachAdjacentOrDiagonalWithClearing(GameLocation loc, Point from, Point target, Func<Point, bool> clearable, int maxNodes = 60000)
+        {
+            if (clearable == null)
+                return CanReachAdjacentOrDiagonal(loc, from, target, maxNodes);
+            if (from != target && Math.Abs(from.X - target.X) <= 1 && Math.Abs(from.Y - target.Y) <= 1)
+                return true;
+            var orth = new List<Point>();
+            foreach (var d in Dirs)
+            {
+                var p = new Point(target.X + d.X, target.Y + d.Y);
+                if (loc.isTileOnMap(p.X, p.Y) && !IsTouchWarp(loc, p.X, p.Y)
+                    && (IsPassable(loc, p.X, p.Y, ridingHorse: false) || clearable(p)))
+                    orth.Add(p);
+            }
+            var diag = new List<Point>();
+            foreach (var d in DiagonalDirs)
+            {
+                var p = new Point(target.X + d.X, target.Y + d.Y);
+                if (loc.isTileOnMap(p.X, p.Y) && !IsTouchWarp(loc, p.X, p.Y)
+                    && (IsPassable(loc, p.X, p.Y, ridingHorse: false) || clearable(p)))
+                    diag.Add(p);
+            }
+            return SelectCardinalOrDiagonalStandTiles(
+                orth, diag,
+                tiles => FindPath(loc, from, tiles.ToList(), maxNodes, clearable: clearable, ridingHorse: false) != null).Count > 0;
         }
 
         /// <summary>离 target 最近的若干可站立格（target 本身不可站时用，比如地图边缘的传送点）。</summary>

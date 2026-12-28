@@ -401,8 +401,8 @@ namespace BlindWhaleFarmer
             var tile = new Vector2(x, y);
             var parts = new List<string>();
 
-            if (loc.terrainFeatures.TryGetValue(tile, out var tf))
-                parts.Add(DescribeTerrainFeature(tf));
+            if (loc.terrainFeatures.TryGetValue(tile, out var tf) && DescribeTerrainFeature(tf) is string tfDesc)
+                parts.Add(tfDesc);
 
             if (loc.Objects.TryGetValue(tile, out var obj))
             {
@@ -486,6 +486,8 @@ namespace BlindWhaleFarmer
             string name = Observer.CropDisplayName(hd.crop);
             if (hd.crop.dead.Value)
                 return $"枯死的{name}（用镰刀清除）";
+            if (Observer.IsGingerCrop(hd.crop))
+                return "野生姜（不能用手收，用锄头 use_tool tool=hoe 挖取）";
             if (hd.readyForHarvest())
                 return $"{name}（可收获{(watered ? "，已浇水" : "")}{fert}）";
             int days = Observer.DaysLeft(hd.crop);
@@ -524,9 +526,13 @@ namespace BlindWhaleFarmer
                 case HoeDirt hd:
                     return "耕地：" + DescribeHoeDirt(hd);
                 case FruitTree ft:
+                    if (Observer.IsTreeDestroyed(ft.destroy, ft.health.Value))
+                        return null;
                     string fruitName = ft.GetData()?.Fruit?.FirstOrDefault()?.ItemId is string fid ? Util.ObjectName(fid) : "果树";
                     return $"果树：{Observer.FormatFruitTreeLabel(fruitName, ft.fruit.Count)}" + (ft.stump.Value ? "（树桩）" : $"（生长阶段 {ft.growthStage.Value}/4）");
                 case Tree t:
+                    if (Observer.IsTreeDestroyed(t.destroy.Value, t.health.Value))
+                        return null;
                     return t.stump.Value ? "树桩" : $"树（阶段 {t.growthStage.Value}）";
                 case Bush b:
                     return DescribeBush(b.size.Value, b.getAge(), b.readyForHarvest());

@@ -545,6 +545,8 @@ namespace BlindWhaleFarmer
                 msg += "；已自动关掉提示框：" + string.Join("；", rewardNotices);
             if (notes.Count > 0)
                 msg += "；" + string.Join("；", notes.Distinct());
+            if (st.CombatLoot.Count > 0 && InventoryDiff.FormatGains(InventoryDiff.Sum(st.CombatLoot)) is string combatPicked && !string.IsNullOrEmpty(combatPicked))
+                msg += $"；打怪捡到：{combatPicked}";
             if (st.Notes.Count > 0)
                 msg += "；" + string.Join("；", st.Notes.Distinct());
             if (Loc is VolcanoDungeon { level.Value: 5 })

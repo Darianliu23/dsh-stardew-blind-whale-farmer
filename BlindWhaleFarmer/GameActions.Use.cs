@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Xna.Framework;
 using StardewValley;
+using StardewValley.Locations;
 using StardewValley.Menus;
 using StardewValley.Tools;
 using SObject = StardewValley.Object;
@@ -92,6 +94,42 @@ namespace BlindWhaleFarmer
             return names.Count == 0 ? null : $"背包里有没读的：{string.Join("、", names)}（用 use_item 读，书有永久加成或经验，秘密纸条有线索）";
         }
 
+        /// <summary>纯逻辑：判断当前状态能否使用回程魔杖（对照 Wand.cs:29,77-81）。能用返回 null，不能用返回明确原因。</summary>
+        internal static string WandBlockReason(
+            string name, bool eventUp, bool isFestival, bool fadeToBlack, bool globalFade,
+            bool swimming, bool bathingClothes, bool onBridge, bool hasHome)
+        {
+            if (eventUp || isFestival)
+                return $"{name} 现在用不了：正在剧情或节日中";
+            if (fadeToBlack || globalFade)
+                return $"{name} 现在用不了：画面正在切图或淡出中，稍后再试";
+            if (bathingClothes || swimming)
+                return $"{name} 现在用不了：正在泳衣或水里状态（先上岸或走出更衣室）";
+            if (onBridge)
+                return $"{name} 现在用不了：正站在桥上，游戏限制桥上不能用回程魔杖（先走下桥再用）";
+            if (!hasHome)
+                return $"{name} 现在用不了：找不到登记的农舍位置";
+            return null;
+        }
+
+        /// <summary>纯逻辑：回程魔杖使用结束后校验是否真的传送到了农场（避免没传送却误报成功）。</summary>
+        internal static (bool ok, string message) FormatWandResult(
+            string name, string desc, string locBeforeName, string locAfterName, string locAfterDisplayName,
+            bool isNowFarm, Point tileBefore, Point tileAfter, Point? frontDoorSpot)
+        {
+            bool changedMap = !string.Equals(locBeforeName, locAfterName, System.StringComparison.OrdinalIgnoreCase);
+            bool arrivedFarm = isNowFarm && (
+                changedMap
+                || tileAfter != tileBefore
+                || (frontDoorSpot.HasValue && Util.Manhattan(tileAfter, frontDoorSpot.Value) <= 2));
+            if (arrivedFarm)
+            {
+                string moved = changedMap ? $"，现在在 {locAfterDisplayName}（{locAfterName}）" : $"，已回到农舍门口（{locAfterDisplayName}）";
+                return (true, $"用了 {name}{moved}。{desc}");
+            }
+            return (false, $"用了 {name} 但没有传送回农场（当前仍在 {locAfterDisplayName}（{locAfterName}），位置 ({tileAfter.X},{tileAfter.Y})）");
+        }
+
         /// <summary>
         /// 拿起背包里的一样东西“使用”，和玩家手持使用一样：
         /// 读书、读秘密纸条、用图腾（传送、求雨、宝藏）、吹马笛、用回程魔杖（不消耗，直接回农舍门口）。秘密纸条的内容直接读出来，信件界面自动关掉。
@@ -130,23 +168,38 @@ namespace BlindWhaleFarmer
 
             if (item is Wand wand)
             {
+                if (Player.IsSitting())
+                    foreach (var s in StandUpIfSitting())
+                        yield return s;
                 if (Player.isRidingHorse())
                     foreach (var s in Dismount())
                         yield return s;
-                if (Game1.eventUp || Game1.isFestival() || Game1.fadeToBlack || Player.swimming.Value || Player.bathingClothes.Value || Player.onBridge.Value || Utility.getHomeOfFarmer(Player) == null)
+                var homeBefore = Utility.getHomeOfFarmer(Player);
+                if (WandBlockReason(name, Game1.eventUp, Game1.isFestival(), Game1.fadeToBlack, Game1.globalFade,
+                        Player.swimming.Value, Player.bathingClothes.Value, Player.onBridge.Value, homeBefore != null) is string wandBlocked)
                 {
-                    yield return ActionResult.Fail($"{name} 现在用不了（可能是在节日、剧情、水里或桥上，或者这里不能用）");
+                    yield return ActionResult.Fail(wandBlocked);
                     yield break;
                 }
+                var tileBefore = Player.TilePoint;
+                Point? doorSpot = homeBefore?.getFrontDoorSpot();
                 Player.CurrentToolIndex = idx;
-                wand.beginUsing(Loc, 0, 0, Player);
-                // 等回程魔杖延迟传送（1000ms）和随后的淡入淡出放完；Wand.DoFunction 会设 displayFarmer=false 和 freezePause=2000，而 Tool.beginUsing 会把 CanMove 改回 true
-                for (int i = 0; i < 600 && (Player.FarmerSprite.PauseForSingleAnimation || Player.UsingTool || Game1.isWarping || Game1.fadeToBlack || !Game1.displayFarmer || Player.freezePause > 0 || !Player.CanMove && Game1.activeClickableMenu == null); i++)
+                if (Player.CurrentTool == wand && wand.InstantUse)
+                    wand.beginUsing(Loc, 0, 0, Player);
+                else
+                {
+                    wand.lastUser = Player;
+                    wand.DoFunction(Loc, 0, 0, 0, Player);
+                }
+                // 等回程魔杖延迟传送（1000ms）和随后的全局淡入淡出放完；Wand.DoFunction 会设 displayFarmer=false 和 freezePause=2000，而 Tool.beginUsing 会把 CanMove 改回 true
+                for (int i = 0; i < 600 && (Player.FarmerSprite.PauseForSingleAnimation || Player.UsingTool || Game1.isWarping || Game1.fadeToBlack || Game1.globalFade || !Game1.displayFarmer || Player.freezePause > 0 || !Player.CanMove && Game1.activeClickableMenu == null); i++)
                     yield return null;
                 foreach (var s in WaitTicks(20))
                     yield return s;
-                string wandMoved = Loc != locBefore ? $"，现在在 {Loc.DisplayName}（{Loc.Name}）" : $"，已回到农舍门口（{Loc.DisplayName}）";
-                yield return ActionResult.Success($"用了 {name}{wandMoved}。{desc}");
+                var (wandOk, wandMsg) = FormatWandResult(
+                    name, desc, locBefore?.Name, Loc?.Name, Loc?.DisplayName ?? Loc?.Name ?? "未知地点",
+                    Loc is Farm, tileBefore, Player.TilePoint, doorSpot);
+                yield return wandOk ? ActionResult.Success(wandMsg) : ActionResult.Fail(wandMsg);
                 yield break;
             }
 

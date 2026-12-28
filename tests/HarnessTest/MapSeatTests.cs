@@ -54,5 +54,44 @@ partial class Program
         Check(FailReason(false, false, true, false).Contains("骑马"), "骑马时提示明确");
         Check(FailReason(false, false, false, true).Contains("游泳"), "游泳时提示明确");
         Check(FailReason(false, false, false, false).Contains("太远"), "其他原因（斜角距离过远等）提示明确");
+
+        // WalkPath 统一起身后的路径衔接纯函数与源码检查
+        var mReconcile = tActions.GetMethod("ReconcilePathAfterStandUp", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        Check(mReconcile != null, "GameActions.ReconcilePathAfterStandUp 存在");
+        if (mReconcile != null)
+        {
+            List<Point> Reconcile(List<Point> path, Point stand, Func<Point, Point, List<Point>> replan = null) =>
+                (List<Point>)mReconcile.Invoke(null, new object[] { path, stand, replan });
+
+            var orig = new List<Point> { new(5, 5), new(6, 5), new(7, 5), new(8, 5) };
+            var atDest = Reconcile(orig, new Point(8, 5));
+            Check(atDest != null && atDest.Count == 1 && atDest[0] == new Point(8, 5), "起身落脚即终点时返回单格路径");
+
+            var onMid = Reconcile(orig, new Point(6, 5));
+            Check(onMid != null && onMid.Count == 3 && onMid[0] == new Point(6, 5) && onMid[^1] == new Point(8, 5), "起身落脚在原路径中间时直接续走");
+
+            var adjToNext = Reconcile(orig, new Point(6, 6));
+            Check(adjToNext != null && adjToNext.Count == 4 && adjToNext[0] == new Point(6, 6) && adjToNext[1] == new Point(6, 5) && adjToNext[^1] == new Point(8, 5),
+                "起身落脚紧邻原路径第 2 格时直接衔接");
+
+            bool replannedCalled = false;
+            var offPath = Reconcile(orig, new Point(4, 6), (from, to) =>
+            {
+                replannedCalled = true;
+                return new List<Point> { from, new(5, 6), to };
+            });
+            Check(replannedCalled && offPath != null && offPath[0] == new Point(4, 6) && offPath[^1] == new Point(8, 5), "起身落脚偏离原路径时重算到同一终点");
+
+            var blocked = Reconcile(orig, new Point(4, 6), (_, _) => null);
+            Check(blocked == null, "起身后重算找不到路时返回 null");
+        }
+
+        string actionsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.cs"));
+        string pfSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "Pathfinder.cs"));
+        Check(actionsSrc.Contains("ReconcilePathAfterStandUp(path, Player.TilePoint") && !actionsSrc.Contains("HasReturnScepter"),
+            "WalkPathInner 统一在迈步前起身并衔接路径，且已删去未使用的 HasReturnScepter");
+        Check(pfSrc.Contains("var savedBridge = player?.bridge;") && pfSrc.Contains("player.bridge = null;") && pfSrc.Contains("player.bridge = savedBridge;")
+            && !pfSrc.Contains("onBridge.Value = false"),
+            "Pathfinder.IsPassable 检测碰撞时仅临时清空 bridge 并在 finally 还原，不动 onBridge");
     }
 }

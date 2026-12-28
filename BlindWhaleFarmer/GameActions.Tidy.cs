@@ -222,6 +222,139 @@ namespace BlindWhaleFarmer
             return true;
         }
 
+        /// <summary>第一排重排分类：工具/武器 → 食物 → 炸弹 → 楼梯 → 其他 → 空位。</summary>
+        internal enum HotbarCategory
+        {
+            ToolOrWeapon = 0,
+            Food = 1,
+            Bomb = 2,
+            Staircase = 3,
+            Other = 4,
+            Empty = 5
+        }
+
+        internal static HotbarCategory ClassifyHotbarItem(bool isNull, bool isTool, int edibility, string qualifiedItemId, string internalName)
+        {
+            if (isNull)
+                return HotbarCategory.Empty;
+            if (isTool)
+                return HotbarCategory.ToolOrWeapon;
+            if (qualifiedItemId is "(O)286" or "(O)287" or "(O)288"
+                || (!string.IsNullOrEmpty(internalName) && internalName.Contains("Bomb", StringComparison.OrdinalIgnoreCase)))
+                return HotbarCategory.Bomb;
+            if (string.Equals(qualifiedItemId, StaircaseItemId, StringComparison.OrdinalIgnoreCase))
+                return HotbarCategory.Staircase;
+            if (edibility > 0)
+                return HotbarCategory.Food;
+            return HotbarCategory.Other;
+        }
+
+        private static HotbarCategory ClassifyHotbarItem(Item item) => item == null
+            ? HotbarCategory.Empty
+            : ClassifyHotbarItem(false, item is Tool, item is SObject o ? o.Edibility : -300, item.QualifiedItemId, item.Name);
+
+        /// <summary>
+        /// 纯逻辑：计算背包重排置换 perm[newSlot] = oldSlot（严格双射，只换格不合并/不丢/不改数量品质）。
+        /// 规则：工具/武器 → 食物 → 炸弹 → 楼梯 排到前排（前 12 格，超出顺延）；同类内优先保住在第一排的顺序，再保原相对顺序；
+        /// 非优先项尽量留在原位不动，重复整理完全幂等（0 次变动）。
+        /// </summary>
+        internal static int[] ComputeHotbarPermutation(IReadOnlyList<HotbarCategory> slots, int maxSlots)
+        {
+            int len = slots == null ? 0 : Math.Min(slots.Count, Math.Max(0, maxSlots));
+            var perm = new int[len];
+            for (int i = 0; i < len; i++)
+                perm[i] = -1;
+            if (len == 0)
+                return perm;
+
+            int hotbarSize = Math.Min(12, len);
+            var priority = new List<int>(len);
+            for (int i = 0; i < len; i++)
+            {
+                if ((int)slots[i] <= (int)HotbarCategory.Staircase)
+                    priority.Add(i);
+            }
+            priority.Sort((a, b) =>
+            {
+                int cmp = ((int)slots[a]).CompareTo((int)slots[b]);
+                if (cmp != 0)
+                    return cmp;
+                int rowA = a < hotbarSize ? 0 : 1;
+                int rowB = b < hotbarSize ? 0 : 1;
+                cmp = rowA.CompareTo(rowB);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+
+            int pCount = priority.Count;
+            for (int dst = 0; dst < pCount; dst++)
+                perm[dst] = priority[dst];
+
+            // 非优先格：原本就在 pCount..len-1 的原地不动，原本落在 0..pCount-1 的填入后面被腾出来的格位
+            var displacedNonPriority = new List<int>();
+            for (int i = 0; i < len; i++)
+            {
+                if ((int)slots[i] <= (int)HotbarCategory.Staircase)
+                    continue;
+                if (i >= pCount)
+                    perm[i] = i;
+                else
+                    displacedNonPriority.Add(i);
+            }
+            // 被挤出去的格子里，有东西的放前面，空格放后面
+            displacedNonPriority.Sort((a, b) =>
+            {
+                int cmp = ((int)slots[a]).CompareTo((int)slots[b]);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            int dIdx = 0;
+            for (int dst = pCount; dst < len && dIdx < displacedNonPriority.Count; dst++)
+            {
+                if (perm[dst] == -1)
+                    perm[dst] = displacedNonPriority[dIdx++];
+            }
+            return perm;
+        }
+
+        /// <summary>按第一排常用顺序重排背包格子（只交换引用，不增删合并，保持当前手持为同一件物品；玩家按 F7 接管时不动）。</summary>
+        private static bool ArrangeHotbar(out int movedSlots)
+        {
+            movedSlots = 0;
+            if (IsPlayerInControl?.Invoke() == true)
+                return false;
+            int len = Math.Min(Player.Items.Count, Player.MaxItems);
+            if (len <= 1)
+                return false;
+            var cats = new HotbarCategory[len];
+            for (int i = 0; i < len; i++)
+                cats[i] = ClassifyHotbarItem(Player.Items[i]);
+            var perm = ComputeHotbarPermutation(cats, len);
+            for (int i = 0; i < len; i++)
+                if (perm[i] != i)
+                    movedSlots++;
+            if (movedSlots == 0)
+                return false;
+
+            Item heldBefore = Player.CurrentToolIndex >= 0 && Player.CurrentToolIndex < len
+                ? Player.Items[Player.CurrentToolIndex] : null;
+            var snapshot = new Item[len];
+            for (int i = 0; i < len; i++)
+                snapshot[i] = Player.Items[i];
+            for (int dst = 0; dst < len; dst++)
+                Player.Items[dst] = snapshot[perm[dst]];
+            if (heldBefore != null)
+            {
+                for (int i = 0; i < len; i++)
+                {
+                    if (ReferenceEquals(Player.Items[i], heldBefore))
+                    {
+                        Player.CurrentToolIndex = i;
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+
         public IEnumerable<object> TidyBackpack(string keep, string purposeSpec = null, string chestSpec = null)
             => TidyBackpack(keep, purposeSpec, null, chestSpec);
 
@@ -254,7 +387,11 @@ namespace BlindWhaleFarmer
             string prefix = purposes.Count > 0 ? $"按{TripPurposeName(purposes)}整理。" : "";
             if (toStore.Count == 0)
             {
-                yield return ActionResult.Success(prefix + "背包已经很整齐了，没有需要存起来的东西" + (missing != null ? "。" + missing : ""));
+                bool sortedOnly = ArrangeHotbar(out _);
+                string body = sortedOnly
+                    ? "没有需要存箱子的杂物，已把常用物品排到第一排"
+                    : "背包已经很整齐了，没有需要存起来的东西";
+                yield return ActionResult.Success(prefix + body + (missing != null ? "。" + missing : ""));
                 yield break;
             }
 
@@ -327,9 +464,12 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
+            bool arrangedHotbar = ArrangeHotbar(out _);
             var leftover = toStore.Where(i => Player.Items.Contains(i)).Select(i => i.DisplayName).ToList();
             var kept = Player.Items.Where(i => i != null).Select(i => i.DisplayName).ToList();
             string msg = stored.Count > 0 ? $"存起来了：{string.Join("；", stored)}" : "一样也没存进去";
+            if (arrangedHotbar)
+                msg += "；已把常用物品排到第一排";
             msg += $"。身上留着：{string.Join("、", kept)}（空位 {Player.freeSpotsInInventory()} 个）";
             if (leftover.Count > 0)
                 msg += $"。还剩 {string.Join("、", leftover)} 没放下：" + ChestRoomNote(Loc, toStore.Where(i => Player.Items.Contains(i)).ToList());
@@ -384,7 +524,7 @@ namespace BlindWhaleFarmer
                     var items = plan[next].Where(Pending).ToList();
                     if (items.Count == 0)
                         continue;
-                    foreach (var s in GoAdjacent(tiles[next], o))
+                    foreach (var s in GoAdjacentOrDiagonal(tiles[next], o))
                         yield return s;
                     if (!o.Ok)
                     {

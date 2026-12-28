@@ -238,6 +238,8 @@ namespace BlindWhaleFarmer
             public bool BombGaveUp;
             /// <summary>要在结果里告诉 AI 的事（比如迫不得已吃了要交的东西）。</summary>
             public readonly List<string> Notes = new();
+            /// <summary>打死怪后顺手捡到的掉落物增量。</summary>
+            public readonly List<(string id, string name, int quality, int quantity)> CombatLoot = new();
             /// <summary>找不到路走过去、等了也没过来的怪。</summary>
             public readonly HashSet<Monster> Unreachable = new();
             /// <summary>打了不掉血、这次不再打的怪。</summary>
@@ -532,6 +534,132 @@ namespace BlindWhaleFarmer
                 yield return null;
         }
 
+        /// <summary>纯逻辑：打死怪后当前是否安全且值得去捡掉落物（安全优先：附近有怪、血量低于阈值或临近宵禁都不捡）。</summary>
+        internal static bool ShouldCollectCombatLoot(int killsSincePickup, bool hasNearbyThreat, int health, int maxHealth, float minHealthRatio, bool timeToHeadHome) =>
+            killsSincePickup > 0 && !hasNearbyThreat && !timeToHeadHome && maxHealth > 0 && health >= maxHealth * minHealthRatio;
+
+        /// <summary>纯逻辑：计算本次打怪掉落物的拾取范围（以击杀点外扩 pad 格，再夹到离玩家 maxRadiusFromPlayer 格内，避免满图跑）。</summary>
+        internal static Rectangle CombatLootArea(IReadOnlyList<Point> killTiles, Point playerTile, int pad = 4, int maxRadiusFromPlayer = 8)
+        {
+            if (killTiles == null || killTiles.Count == 0)
+                return new Rectangle(playerTile.X - pad, playerTile.Y - pad, pad * 2 + 1, pad * 2 + 1);
+            int minX = killTiles.Min(p => p.X) - pad;
+            int maxX = killTiles.Max(p => p.X) + pad;
+            int minY = killTiles.Min(p => p.Y) - pad;
+            int maxY = killTiles.Max(p => p.Y) + pad;
+            int clampedMinX = Math.Max(minX, playerTile.X - maxRadiusFromPlayer);
+            int clampedMaxX = Math.Min(maxX, playerTile.X + maxRadiusFromPlayer);
+            int clampedMinY = Math.Max(minY, playerTile.Y - maxRadiusFromPlayer);
+            int clampedMaxY = Math.Min(maxY, playerTile.Y + maxRadiusFromPlayer);
+            if (clampedMinX > clampedMaxX || clampedMinY > clampedMaxY)
+                return new Rectangle(playerTile.X - pad, playerTile.Y - pad, pad * 2 + 1, pad * 2 + 1);
+            return new Rectangle(clampedMinX, clampedMinY, clampedMaxX - clampedMinX + 1, clampedMaxY - clampedMinY + 1);
+        }
+
+        private static bool HasNearbyCombatThreat(int radius, HashSet<Monster> immune, HashSet<Monster> unreachable) =>
+            Loc != null && LiveMonsters(Loc).Any(m =>
+                !HiddenNow(m) && !ShellClosed(m) && !Pupating(m)
+                && (immune == null || !immune.Contains(m))
+                && (unreachable == null || !unreachable.Contains(m))
+                && Util.Manhattan(m.TilePoint, Player.TilePoint) <= radius);
+
+        /// <summary>
+        /// 打死怪后快速把击杀点附近的掉落物捡起来：先短暂等待落地和磁力吸取，剩下的再安全走过去捡。
+        /// 遇怪靠近、血量低于 minHealth、临近宵禁、背包满或超过时限立即停手。
+        /// </summary>
+        private IEnumerable<object> CollectCombatLoot(List<Point> killTiles, float minHealth, FightStats st)
+        {
+            if (!ShouldCollectCombatLoot(killTiles.Count, HasNearbyCombatThreat(5, st.Immune, st.Unreachable),
+                Player.health, Player.maxHealth, minHealth, TimeToHeadHome() != null))
+            {
+                killTiles.Clear();
+                yield break;
+            }
+            var loc = Loc;
+            var area = CombatLootArea(killTiles, Player.TilePoint, pad: 4, maxRadiusFromPlayer: 8);
+            killTiles.Clear();
+
+            var before = SnapshotPlayerItems();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            const double maxSeconds = 3.5;
+
+            // 先短等 ~0.3 秒让刚爆出的掉落物落地并被磁力吸过来；过程中有危险立即中止
+            for (int t = 0; t < 18; t++)
+            {
+                if (Loc != loc || Blocked(out _) || Player.health < Player.maxHealth * minHealth
+                    || HasNearbyCombatThreat(5, st.Immune, st.Unreachable) || TimeToHeadHome() != null)
+                    break;
+                yield return null;
+            }
+
+            var skip = new HashSet<Debris>();
+            var walk = new Outcome();
+            for (int round = 0; round < 6; round++)
+            {
+                if (Loc != loc || Blocked(out _) || timer.Elapsed.TotalSeconds >= maxSeconds
+                    || Player.health < Player.maxHealth * minHealth
+                    || HasNearbyCombatThreat(5, st.Immune, st.Unreachable)
+                    || TimeToHeadHome() != null)
+                    break;
+
+                var pending = loc.debris.Where(d => IsPickupDebris(d) && !skip.Contains(d) && area.Contains(DebrisTile(d))).ToList();
+                var full = pending.Where(d => !CanAccept(d)).ToList();
+                if (full.Count > 0)
+                {
+                    st.Notes.Add($"背包满了，掉落物 {string.Join("、", full.Select(DebrisName).Distinct().Take(4))} 留在地上（先腾背包再捡）");
+                    foreach (var d in full)
+                        skip.Add(d);
+                    pending = pending.Except(full).ToList();
+                }
+                if (pending.Count == 0)
+                    break;
+
+                var me = Player.TilePoint;
+                var target = pending.OrderBy(d => Util.Manhattan(DebrisTile(d), me)).First();
+                var tile = DebrisTile(target);
+                if (Util.Manhattan(tile, me) > 1)
+                {
+                    var goals = Pathfinder.IsPassable(loc, tile.X, tile.Y)
+                        ? new List<Point> { tile }
+                        : Pathfinder.NearestStandTiles(loc, tile, 2);
+                    if (goals.Count == 0)
+                    {
+                        skip.Add(target);
+                        continue;
+                    }
+                    var lootPath = Pathfinder.FindPath(loc, me, goals, 4000);
+                    if (lootPath == null)
+                    {
+                        skip.Add(target);
+                        continue;
+                    }
+                    walk = new Outcome();
+                    foreach (var s in WalkPath(lootPath.Take(Math.Min(lootPath.Count, 4)).ToList(), walk))
+                        yield return s;
+                    if (!walk.Ok)
+                    {
+                        if (walk.InterruptedByThreat)
+                            break;
+                        skip.Add(target);
+                        continue;
+                    }
+                }
+                for (int i = 0; i < 35 && loc.debris.Contains(target); i++)
+                {
+                    if (Loc != loc || Blocked(out _) || Player.health < Player.maxHealth * minHealth
+                        || HasNearbyCombatThreat(5, st.Immune, st.Unreachable) || timer.Elapsed.TotalSeconds >= maxSeconds)
+                        break;
+                    yield return null;
+                }
+                if (loc.debris.Contains(target))
+                    skip.Add(target);
+            }
+
+            var diff = InventoryDiff.Difference(before, SnapshotPlayerItems());
+            if (diff.Any(d => d.quantity > 0))
+                st.CombatLoot.AddRange(diff.Where(d => d.quantity > 0));
+        }
+
         /// <summary>
         /// 打附近的怪。生命低于 minHealth 比例时吃回血最多的食物；没食物就以 "!" 开头失败（调用方应撤退）。
         /// </summary>
@@ -549,16 +677,20 @@ namespace BlindWhaleFarmer
             var unreachable = new HashSet<Monster>();
             var everUnreachable = st.Unreachable;
             var waited = new Dictionary<Monster, int>();
+            var killTiles = new List<Point>();
             Monster chasing = null;
             int unreachableReset = Game1.ticks;
             var walk = new Outcome();
             var noEffect = st.NoEffect;
             // 连着 8 下也不掉血就别打了（会飞的怪多半只是没砍中，放宽到 20 下；木乃伊倒地时等它起来）
-            void CountSwing(Monster m, int hpBefore)
+            void CountSwing(Monster m, int hpBefore, Point monsterTile)
             {
                 st.Swings++;
                 if (m.Health <= 0 || !Loc.characters.Contains(m))
+                {
                     st.Kills++;
+                    killTiles.Add(monsterTile);
+                }
                 else if (IsDownedMummy(m))
                     st.MummyDowns++;
                 else
@@ -633,6 +765,14 @@ namespace BlindWhaleFarmer
                 }
                 if (IsHealer(target) || GrubFleeing(target))
                     chasing = target;
+                // 已经打死一批怪、下一只怪离得较远且身边安全时，先顺手捡完地上掉落物再去追
+                if (killTiles.Count > 0 && Util.Manhattan(target.TilePoint, me) > 6
+                    && !HasNearbyCombatThreat(5, st.Immune, everUnreachable))
+                {
+                    foreach (var s in CollectCombatLoot(killTiles, minHealth, st))
+                        yield return s;
+                    continue;
+                }
                 if (Pupating(target))
                 {
                     // 只剩蛹了：最多等 4.5 秒，它变成飞虫就接着打
@@ -664,9 +804,10 @@ namespace BlindWhaleFarmer
                 if (swingDir >= 0)
                 {
                     int hpBefore = target.Health;
+                    var mTile = target.TilePoint;
                     foreach (var s in SwingAt(weaponIdx, target, swingDir))
                         yield return s;
-                    CountSwing(target, hpBefore);
+                    CountSwing(target, hpBefore, mTile);
                     continue;
                 }
 
@@ -680,9 +821,10 @@ namespace BlindWhaleFarmer
                 {
                     // 已经贴着它了，判定区却没算到（碰撞框偏一点）：没地方再靠近，直接朝它挥
                     int hpBefore = target.Health;
+                    var mTile = target.TilePoint;
                     foreach (var s in SwingAt(weaponIdx, target, DirToward(Player.StandingPixel, target.GetBoundingBox().Center)))
                         yield return s;
-                    CountSwing(target, hpBefore);
+                    CountSwing(target, hpBefore, mTile);
                     continue;
                 }
                 if ((path == null || path.Count < 2) && InDungeon)
@@ -741,6 +883,11 @@ namespace BlindWhaleFarmer
                 foreach (var s in WalkPath(path.Take(Math.Min(path.Count, 4)).ToList(), walk))
                     yield return s;
             }
+            if (killTiles.Count > 0)
+            {
+                foreach (var s in CollectCombatLoot(killTiles, minHealth, st))
+                    yield return s;
+            }
             o.Succeed();
         }
 
@@ -763,6 +910,8 @@ namespace BlindWhaleFarmer
                 yield return s;
             int left = LiveMonsters(Loc).Count(m => Util.Manhattan(m.TilePoint, Player.TilePoint) <= radius);
             string msg = $"挥了 {st.Swings} 下，打倒 {st.Kills} 只，吃了 {st.Eaten} 次东西，生命 {Player.health}/{Player.maxHealth}，附近还剩 {left} 只";
+            if (st.CombatLoot.Count > 0 && InventoryDiff.FormatGains(InventoryDiff.Sum(st.CombatLoot)) is string pickedLoot && !string.IsNullOrEmpty(pickedLoot))
+                msg += $"；打怪捡到：{pickedLoot}";
             if (MummyNote(st, radius) is string mummyNote)
                 msg += "。" + mummyNote;
             if (st.Notes.Count > 0)
@@ -2112,6 +2261,8 @@ namespace BlindWhaleFarmer
                 msg += "；" + string.Join("；", chestNotes);
             if (rewardNotices.Count > 0)
                 msg += "；已自动关掉提示框：" + string.Join("；", rewardNotices);
+            if (st.CombatLoot.Count > 0 && InventoryDiff.FormatGains(InventoryDiff.Sum(st.CombatLoot)) is string combatPicked && !string.IsNullOrEmpty(combatPicked))
+                msg += $"；打怪捡到：{combatPicked}";
             if (st.Notes.Count > 0)
                 msg += "；" + string.Join("；", st.Notes.Distinct());
             if (stop != null)

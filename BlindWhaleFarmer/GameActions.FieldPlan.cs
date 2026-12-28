@@ -435,6 +435,7 @@ namespace BlindWhaleFarmer
                 HoeDirt h when h.crop.dead.Value => "dead",
                 HoeDirt => "crop",
                 Grass => "grass",
+                Tree t when Observer.IsTreeDestroyed(t.destroy.Value, t.health.Value) => "bare",
                 Tree t when !t.tapped.Value && t.stump.Value => "tree" + t.treeType.Value,
                 null when Pathfinder.IsPassable(loc, p.X, p.Y) => "bare",
                 _ => "blocked"

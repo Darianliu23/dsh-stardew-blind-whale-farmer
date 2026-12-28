@@ -145,6 +145,37 @@ namespace BlindWhaleFarmer
             return $"{qual}只要水果类（Category -79，如蓝莓、甜瓜、草莓、蔓越莓、辣椒、杨桃、果树水果都算；番茄、玉米、南瓜在游戏里算蔬菜 -75，不算水果）";
         }
 
+        /// <summary>识别特别订单目标里指定收集/出货姜（ginger_item / item_ginger / id_o_829 / id_(o)829，如卡洛琳“岛屿食材”订单），补充在姜岛用锄头挖野生姜的说明。</summary>
+        internal static string OrderGingerHint(IEnumerable<string> acceptableContextTagSets)
+        {
+            if (acceptableContextTagSets == null)
+                return null;
+            foreach (string rawSet in acceptableContextTagSets)
+            {
+                if (string.IsNullOrWhiteSpace(rawSet))
+                    continue;
+                foreach (string clause in rawSet.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var alts = clause.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (alts.Any(t => t.Equals("item_ginger", StringComparison.OrdinalIgnoreCase)
+                        || t.Equals("ginger_item", StringComparison.OrdinalIgnoreCase)
+                        || t.Equals("id_o_829", StringComparison.OrdinalIgnoreCase)
+                        || t.Equals("id_(o)829", StringComparison.OrdinalIgnoreCase)))
+                        return "野生姜每天刷在姜岛西边（IslandWest）和岛北（IslandNorth）的可挖土地上，不能用手收，必须用锄头 use_tool tool=hoe 或 clear_area 挖取";
+                }
+            }
+            return null;
+        }
+
+        /// <summary>识别特殊规则/剧情特别订单，补充专题攻略指引（如齐先生“大家族”五条传说鱼二代）。纯函数便于单测。</summary>
+        internal static string OrderSpecialGuideHint(string questKey, string specialRule)
+        {
+            if (string.Equals(questKey, "QiChallenge8", StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(specialRule) && specialRule.Contains("LEGENDARY_FAMILY", StringComparison.OrdinalIgnoreCase)))
+                return "五条传说鱼二代仅在接单 3 天内出现，不限季节/天气/时间，可重复钓（不能用训练用鱼竿）；站位与钓鱼等级要求见 get_guide topic=钓鱼";
+            return null;
+        }
+
         /// <summary>格式化特别订单的单条目标文字，对送礼喜好档位及蔬菜/水果分类要求补上明确说明。</summary>
         internal static string FormatOrderObjective(SpecialOrder order, OrderObjective obj)
         {
@@ -155,6 +186,8 @@ namespace BlindWhaleFarmer
                 text += $"（{note}）";
             if (OrderCategoryTagHint(GetObjectiveContextTagSets(obj)) is string catNote)
                 text += $"（{catNote}）";
+            if (OrderGingerHint(GetObjectiveContextTagSets(obj)) is string gingerNote)
+                text += $"（{gingerNote}）";
             return text;
         }
 
@@ -192,6 +225,8 @@ namespace BlindWhaleFarmer
             // 法师的“灵外质”订单：灵外质只在订单进行中从幽灵身上掉（约 9.5%，捡到一个后就不再掉），幽灵在矿洞 51～69 层（每层最多一只），骷髅洞穴的暗层也有
             if (order.questKey.Value == "Wizard")
                 sb.AppendLine("  提示：灵外质从幽灵身上掉（只在接了这个订单后掉，约一成概率，捡到一个就不再掉）。幽灵在矿洞 51～69 层，每层最多一只，用 explore_mine 去那几层打幽灵；捡到后 give_gift npc=Wizard item=灵外质 交给法师（在法师塔）");
+            if (OrderSpecialGuideHint(order.questKey.Value, order.specialRule.Value) is string guideHint)
+                sb.AppendLine("  提示：" + guideHint);
             var rewards = new List<string>();
             if (order.GetMoneyReward() > 0)
                 rewards.Add($"{order.GetMoneyReward()}g");

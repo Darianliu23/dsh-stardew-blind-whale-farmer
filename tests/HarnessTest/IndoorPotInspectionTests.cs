@@ -99,5 +99,76 @@ partial class Program
             && obsSrc.Contains("foreach (var (_, teaBush) in GroundTeaBushes(loc))") && obsSrc.Contains("foreach (var (teaTile, teaBush) in GroundTeaBushes(loc))")
             && harvestSrc.Contains("var teaTiles = ReadyTeaBushes(loc)") && harvestSrc.Contains("bush.shake(new Vector2(p.X, p.Y), doEvenIfStillShaking: true)"),
             "地里种的茶树（largeTerrainFeatures）算进作物统计和作物段；harvest_crops 摘地里和花盆里的茶叶");
+
+        // ── 姜岛野生姜识别、分类、提示与攻略 ──
+        var isGinger = tObserver?.GetMethod("IsGingerCrop", flags, null, new[] { typeof(bool), typeof(string) }, null);
+        Check(isGinger != null, "Observer.IsGingerCrop(bool, string) 存在");
+        if (isGinger != null)
+        {
+            Check((bool)isGinger.Invoke(null, new object[] { true, "2" }), "forageCrop=true 且 which=2 识别为野生姜");
+            Check(!(bool)isGinger.Invoke(null, new object[] { true, "1" }), "大葱（which=1）不算野生姜");
+            Check(!(bool)isGinger.Invoke(null, new object[] { false, "2" }), "普通作物不算野生姜");
+            Check(!(bool)isGinger.Invoke(null, new object[] { true, null }), "which 为空不算野生姜");
+        }
+
+        var classifyDirt = tObserver?.GetMethod("ClassifyHoeDirt", flags);
+        Check(classifyDirt != null, "Observer.ClassifyHoeDirt 存在");
+        if (classifyDirt != null)
+        {
+            var ginger = ((char ch, string name, string hint))classifyDirt.Invoke(null, new object[] { true, true, "姜", false, true, false, false });
+            Check(ginger.ch == '?' && ginger.name == "野生姜" && ginger.hint.Contains("use_tool tool=hoe") && !ginger.name.Contains("?"),
+                $"野生姜分类为 '?'/野生姜并提示用锄头挖：{ginger}");
+
+            var onion = ((char ch, string name, string hint))classifyDirt.Invoke(null, new object[] { true, false, "大葱", false, false, true, false });
+            Check(onion.ch == '!' && onion.name == "大葱(可收获)", $"大葱分类正确显示名字而非问号：{onion}");
+
+            var emptyDry = ((char ch, string name, string hint))classifyDirt.Invoke(null, new object[] { false, false, null, false, false, false, false });
+            Check(emptyDry.ch == '=' && emptyDry.name == "空耕地(干)", "空耕地(干)分类不变");
+
+            var deadCrop = ((char ch, string name, string hint))classifyDirt.Invoke(null, new object[] { true, false, "防风草", true, false, false, false });
+            Check(deadCrop.ch == 'd' && deadCrop.name == "枯死的防风草", "枯死作物分类不变");
+        }
+
+        var formatGinger = tObserver?.GetMethod("FormatWildGingerLine", flags);
+        Check(formatGinger != null, "Observer.FormatWildGingerLine 存在");
+        if (formatGinger != null)
+        {
+            Check(formatGinger.Invoke(null, new object[] { new List<Point>(), new Point(0, 0) }) == null, "无野生姜不输出行");
+            string line = (string)formatGinger.Invoke(null, new object[] { new List<Point> { new Point(40, 50), new Point(12, 52) }, new Point(10, 50) });
+            Check(line != null && line.Contains("野生姜 2 处") && line.Contains("use_tool tool=hoe") && line.IndexOf("(12,52)", StringComparison.Ordinal) < line.IndexOf("(40,50)", StringComparison.Ordinal),
+                "作物段野生姜按距离排序并提示用锄头挖：" + line);
+        }
+
+        var tActions = asm.GetType("BlindWhaleFarmer.GameActions");
+        var orderGingerHint = tActions?.GetMethod("OrderGingerHint", flags);
+        Check(orderGingerHint != null, "GameActions.OrderGingerHint 存在");
+        if (orderGingerHint != null)
+        {
+            string h1 = (string)orderGingerHint.Invoke(null, new object[] { new[] { "item_ginger" } });
+            string h2 = (string)orderGingerHint.Invoke(null, new object[] { new[] { "id_(o)829" } });
+            string h3 = (string)orderGingerHint.Invoke(null, new object[] { new[] { "id_o_829" } });
+            string h4 = (string)orderGingerHint.Invoke(null, new object[] { new[] { "ginger_item" } });
+            string hOther = (string)orderGingerHint.Invoke(null, new object[] { new[] { "item_pineapple" } });
+            Check(h1 != null && h1.Contains("IslandWest") && h1.Contains("IslandNorth") && h1.Contains("use_tool tool=hoe"),
+                "item_ginger 特别订单补充姜岛挖姜提示：" + h1);
+            Check(h2 != null && h2.Contains("use_tool tool=hoe"), "id_(o)829 特别订单补充姜岛挖姜提示");
+            Check(h3 != null && h3.Contains("use_tool tool=hoe"), "id_o_829 特别订单补充姜岛挖姜提示");
+            Check(h4 != null && h4.Contains("use_tool tool=hoe"), "ginger_item 特别订单补充姜岛挖姜提示");
+            Check(hOther == null, "非姜特别订单不误加姜提示");
+        }
+
+        string legend = (string)tObserver?.GetField("Legend", flags)?.GetValue(null);
+        Check(legend != null && legend.Contains("?远古斑点/野生姜(用锄头挖)"), "文字地图图例包含野生姜：" + legend);
+
+        var mapInfoSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "MapInfo.cs"));
+        var islandGuide = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "guide", "姜岛.md"));
+        Check(obsSrc.Contains("ClassifyHoeDirt(") && obsSrc.Contains("CropDisplayName(hd.crop)")
+            && obsSrc.Contains("FormatWildGingerLine(wildGinger, pt)") && obsSrc.Contains("!IsGingerCrop(nhd.crop)")
+            && mapInfoSrc.Contains("Observer.IsGingerCrop(hd.crop)")
+            && harvestSrc.Contains("Observer.IsGingerCrop(gingerDirt.crop)")
+            && harvestSrc.Contains("Observer.IsGingerCrop(gingerInteractDirt.crop)"),
+            "Observer / MapInfo / GameActions(Interact & WhyNothingHappened) 均已接入野生姜识别与锄头挖取提示");
+        Check(islandGuide.Contains("野生姜") && islandGuide.Contains("IslandWest") && islandGuide.Contains("IslandNorth") && islandGuide.Contains("use_tool tool=hoe"),
+            "姜岛攻略已补充用锄头挖取野生姜的说明");
     }
 }

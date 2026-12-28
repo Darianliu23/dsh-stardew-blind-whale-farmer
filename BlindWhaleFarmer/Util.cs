@@ -297,6 +297,7 @@ namespace BlindWhaleFarmer
             }
 
             bool specRc = TryParseRarecrowSpec(spec, out int specRcNum);
+            bool specWand = IsWandAlias(spec);
             for (int pass = 0; pass < 2; pass++)
             {
                 for (int i = 0; i < items.Count; i++)
@@ -310,6 +311,8 @@ namespace BlindWhaleFarmer
                             return i;
                         continue;
                     }
+                    if (specWand && it is Wand)
+                        return i;
                     string disp = ItemDisplayName(it), intern = ItemInternalName(it);
                     bool match = pass == 0
                         ? disp.Equals(spec, StringComparison.OrdinalIgnoreCase) || intern.Equals(spec, StringComparison.OrdinalIgnoreCase)
@@ -348,9 +351,24 @@ namespace BlindWhaleFarmer
             ["鱼竿"] = i => i is FishingRod,
         };
 
+        /// <summary>识别回程魔杖（ReturnScepter / Wand）的常见中英文别名（官方译名为“回程魔杖”，攻略/玩家常称“回城法杖/回城权杖/回城魔杖”）。</summary>
+        internal static bool IsWandAlias(string spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec))
+                return false;
+            string s = spec.Trim().Replace("-", "_").Replace(" ", "");
+            return s.Equals("wand", StringComparison.OrdinalIgnoreCase)
+                || s.Equals("returnscepter", StringComparison.OrdinalIgnoreCase)
+                || s.Equals("return_scepter", StringComparison.OrdinalIgnoreCase)
+                || s.Equals("(t)returnscepter", StringComparison.OrdinalIgnoreCase)
+                || s is "回程魔杖" or "回城魔杖" or "回城法杖" or "回程法杖" or "回城权杖" or "回程权杖";
+        }
+
         /// <summary>和 FindToolIndex 一样的匹配规则（别名 axe/pickaxe… 或名字），用来在箱子里找工具。</summary>
         public static Func<Item, bool> ToolMatcher(string spec)
         {
+            if (IsWandAlias(spec))
+                return i => i is Wand;
             if (spec != null && ToolAliases.TryGetValue(spec.Trim().Replace("-", "_"), out var pred))
                 return pred;
             string bare = StripQuality(spec ?? "");
@@ -359,6 +377,8 @@ namespace BlindWhaleFarmer
 
         public static int FindToolIndex(string spec)
         {
+            if (IsWandAlias(spec))
+                return FindTool<Wand>();
             if (spec != null && ToolAliases.TryGetValue(spec.Trim().Replace("-", "_"), out var pred))
             {
                 var items = Game1.player.Items;

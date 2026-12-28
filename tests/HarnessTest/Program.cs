@@ -87,6 +87,7 @@ partial class Program
         TestRest(tActions, schema);
         TestMineDwarfPathfinding(asm, tActions);
         TestIndoorPotInspection(asm);
+        TestCornerLootMinecartFamilyHotbar(asm, tActions);
         TestUseToolTreasure(tActions);
         TestObeliskTravel(tActions);
         TestAiHostCoop(asm, tActions);
