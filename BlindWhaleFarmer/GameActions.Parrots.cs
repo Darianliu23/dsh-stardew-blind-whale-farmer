@@ -34,43 +34,150 @@ namespace BlindWhaleFarmer
         private static string ParrotLabel(ParrotUpgradePerch p) =>
             ParrotUpgrades.TryGetValue(p.upgradeName.Value, out var u) ? u.name : p.upgradeName.Value;
 
+        /// <summary>对照原版各 Island*.cs / VolcanoDungeon.cs 的 ParrotUpgradePerch：全部 11 只原版鹦鹉解锁时都会以 sendToEveryone: true 发对应信件。</summary>
+        internal static string ParrotCompletionMail(string upgradeName) => upgradeName switch
+        {
+            "Hut" => "Island_FirstParrot",
+            "Turtle" => "Island_Turtle",
+            "Resort" => "Island_Resort",
+            "House" => "Island_UpgradeHouse",
+            "House_Mailbox" => "Island_UpgradeHouse_Mailbox",
+            "Obelisk" => "Island_W_Obelisk",
+            "ParrotPlatforms" => "Island_UpgradeParrotPlatform",
+            "Bridge" => "Island_UpgradeBridge",
+            "Trader" => "Island_UpgradeTrader",
+            "VolcanoBridge" => "Island_VolcanoBridge",
+            "VolcanoShortcutOut" => "Island_VolcanoShortcutOut",
+            _ => null
+        };
+
+        internal enum ParrotSyncStatus
+        {
+            Open,
+            Done,
+            UnverifiedRemote
+        }
+
+        /// <summary>
+        /// 纯逻辑：综合鹦鹉实体状态、本地完成回调、全局同步信件与当前地图是否可信，判断鹦鹉是否已完成或需进图确认。
+        /// 联机农工不在目标地图时，占位对象的 currentState/onUpdateCompletionStatus 恒为未完成；原版鹦鹉靠信件确认，
+        /// 无信件可查的模组鹦鹉标为 UnverifiedRemote（注明“进那张地图才能确认”，不催 AI 去喂）。
+        /// </summary>
+        internal static ParrotSyncStatus EvaluateParrotStatus(
+            bool perchStateComplete,
+            bool callbackDone,
+            bool hasCompletionMail,
+            bool hasKnownMailKey,
+            bool locationTrusted)
+        {
+            if (perchStateComplete || callbackDone || hasCompletionMail)
+                return ParrotSyncStatus.Done;
+            if (!locationTrusted && !hasKnownMailKey)
+                return ParrotSyncStatus.UnverifiedRemote;
+            return ParrotSyncStatus.Open;
+        }
+
+        private static bool HasParrotCompletionMail(string upgradeName)
+        {
+            if (upgradeName == "ParrotPlatforms" && Game1.netWorldState?.Value?.ParrotPlatformsUnlocked == true)
+                return true;
+            string mail = ParrotCompletionMail(upgradeName);
+            if (mail == null)
+                return false;
+            return Game1.MasterPlayer?.hasOrWillReceiveMail(mail) == true
+                || Player?.hasOrWillReceiveMail(mail) == true;
+        }
+
+        private static ParrotSyncStatus GetParrotSyncStatus(GameLocation loc, ParrotUpgradePerch p)
+        {
+            string name = p.upgradeName.Value;
+            return EvaluateParrotStatus(
+                perchStateComplete: p.currentState.Value == ParrotUpgradePerch.UpgradeState.Complete,
+                callbackDone: p.onUpdateCompletionStatus?.Invoke() == true,
+                hasCompletionMail: HasParrotCompletionMail(name),
+                hasKnownMailKey: ParrotCompletionMail(name) != null,
+                locationTrusted: loc != null && CanTrustLocationDynamicState(Game1.IsMasterGame, loc.IsActiveLocation()));
+        }
+
         private static bool ParrotDone(ParrotUpgradePerch p) =>
-            p.currentState.Value == ParrotUpgradePerch.UpgradeState.Complete || p.onUpdateCompletionStatus?.Invoke() == true;
+            p.currentState.Value == ParrotUpgradePerch.UpgradeState.Complete
+            || p.onUpdateCompletionStatus?.Invoke() == true
+            || HasParrotCompletionMail(p.upgradeName.Value);
+
+        /// <summary>
+        /// 纯逻辑：在地图鹦鹉列表中定位目标鹦鹉的索引。
+        /// 先按 upgradeName 精确匹配（IslandWest 中 House_Mailbox 与 House 同占 (81,40) 且信箱在前，绝不能用坐标抢匹配）；
+        /// 仅当 wantName 为空时才退回按坐标匹配；都找不到返回 -1。
+        /// </summary>
+        internal static int FindMatchingParrotPerchIndex(
+            IReadOnlyList<(string upgradeName, Point tile)> perches,
+            string wantName,
+            Point wantTile)
+        {
+            if (perches == null || perches.Count == 0)
+                return -1;
+            if (!string.IsNullOrEmpty(wantName))
+            {
+                for (int i = 0; i < perches.Count; i++)
+                    if (string.Equals(perches[i].upgradeName, wantName, StringComparison.Ordinal))
+                        return i;
+                return -1;
+            }
+            for (int i = 0; i < perches.Count; i++)
+                if (perches[i].tile == wantTile)
+                    return i;
+            return -1;
+        }
 
         /// <summary>还能交核桃的鹦鹉：前置条件满足、还没解锁的（金鹦鹉不算）。火山里的只有人在那一层时才算得到。</summary>
-        private static List<(GameLocation loc, ParrotUpgradePerch perch)> OpenParrots()
+        private static List<(GameLocation loc, ParrotUpgradePerch perch, bool unverifiedRemote)> OpenParrots()
         {
-            var list = new List<(GameLocation, ParrotUpgradePerch)>();
-            var locs = Game1.locations.OfType<IslandLocation>().ToList();
-            if (Loc is VolcanoDungeon vd && !locs.Contains(vd))
-                locs.Add(vd);
+            var list = new List<(GameLocation, ParrotUpgradePerch, bool)>();
+            // 联机农工人在某张姜岛地图里时替换为当前活动 Loc；火山生成层不在 Game1.locations 里，人在火山时一并纳入
+            var locs = Util.LiveLocations(includeMissingCurrent: Loc is VolcanoDungeon)
+                .OfType<IslandLocation>().ToList();
             // 岛西边要等乌龟让路才过得去（农舍那几只鹦鹉游戏里不要求前置，但人走不到）
-            bool westOpen = Game1.getLocationFromName("IslandSouth") is IslandSouth south && Exits.IslandWestTurtleMoved(south);
+            bool westOpen = Exits.IslandWestTurtleMoved(Game1.getLocationFromName("IslandSouth") as IslandSouth);
             var order = ParrotUpgrades.Keys.ToList();
             foreach (var loc in locs)
+            {
                 foreach (var p in loc.parrotUpgradePerches)
-                    if (p.upgradeName.Value != "GoldenParrot" && p.IsAvailable() && !ParrotDone(p) && (westOpen || loc is not IslandWest))
-                        list.Add((loc, p));
+                {
+                    if (p.upgradeName.Value == "GoldenParrot" || !p.IsAvailable() || (!westOpen && loc is IslandWest))
+                        continue;
+                    var status = GetParrotSyncStatus(loc, p);
+                    if (status == ParrotSyncStatus.Done)
+                        continue;
+                    list.Add((loc, p, status == ParrotSyncStatus.UnverifiedRemote));
+                }
+            }
             return list.OrderBy(t => order.IndexOf(t.Item2.upgradeName.Value) is int i && i >= 0 ? i : 99).ToList();
         }
 
-        /// <summary>状态提示用：核桃够交的鹦鹉。</summary>
+        /// <summary>状态提示用：核桃够交的鹦鹉（排除联机未进图且无信件可核实的模组鹦鹉）。</summary>
         internal static string AffordableParrotsHint()
         {
             int nuts = Game1.netWorldState.Value.GoldenWalnuts;
-            var can = OpenParrots().Where(t => t.perch.requiredNuts.Value <= nuts).Select(t => $"{ParrotLabel(t.perch)}（{t.perch.requiredNuts.Value}）").ToList();
+            var can = OpenParrots()
+                .Where(t => !t.unverifiedRemote && t.perch.requiredNuts.Value <= nuts)
+                .Select(t => $"{ParrotLabel(t.perch)}（{t.perch.requiredNuts.Value}）")
+                .ToList();
             return can.Count > 0 ? "金核桃够给鹦鹉了：" + string.Join("、", can) + "（feed_parrot）" : null;
         }
 
-        private static string DescribeParrots(List<(GameLocation loc, ParrotUpgradePerch perch)> list)
+        private static string DescribeParrots(List<(GameLocation loc, ParrotUpgradePerch perch, bool unverifiedRemote)> list)
         {
             int nuts = Game1.netWorldState.Value.GoldenWalnuts;
             return string.Join("\n", list.Select(t =>
             {
                 ParrotUpgrades.TryGetValue(t.perch.upgradeName.Value, out var u);
-                bool busy = t.perch.currentState.Value != ParrotUpgradePerch.UpgradeState.Idle;
+                bool busy = !t.unverifiedRemote && t.perch.currentState.Value != ParrotUpgradePerch.UpgradeState.Idle;
+                string suffix = t.unverifiedRemote ? "（进那张地图才能确认）"
+                    : busy ? "（正在修）"
+                    : nuts >= t.perch.requiredNuts.Value ? ""
+                    : "（核桃不够）";
                 return $"- {ParrotLabel(t.perch)}（{t.perch.upgradeName.Value}，在 {t.loc.Name}）：{t.perch.requiredNuts.Value} 个核桃"
-                    + (u.what != null ? $"，{u.what}" : "") + (busy ? "（正在修）" : nuts >= t.perch.requiredNuts.Value ? "" : "（核桃不够）");
+                    + (u.what != null ? $"，{u.what}" : "") + suffix;
             }));
         }
 
@@ -97,7 +204,9 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail($"没有叫“{which}”、现在能交核桃的鹦鹉。" + (open.Count > 0 ? "能交的有：\n" + DescribeParrots(open) : "现在一个都没有"));
                 yield break;
             }
-            var (loc, perch) = pick;
+            var (loc, perch, _) = pick;
+            string wantName = perch.upgradeName.Value;
+            var wantTile = perch.tilePosition.Value;
             int cost = perch.requiredNuts.Value;
             if (nuts < cost)
             {
@@ -105,13 +214,32 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var o = new Outcome();
-            if (Loc != loc)
+            if (!string.Equals(Loc.NameOrUniqueName, loc.NameOrUniqueName, StringComparison.OrdinalIgnoreCase))
             {
                 foreach (var s in TravelInner(loc.NameOrUniqueName, o, exactName: true))
                     yield return s;
                 if (!o.Ok)
                 {
                     yield return ActionResult.Fail($"去 {loc.Name} 找鹦鹉失败：{o.Message}");
+                    yield break;
+                }
+            }
+            // 联机农工进入非常驻姜岛地图后 Game1.currentLocation 是新实例，重新在当前 Loc 查找对应鹦鹉并复核是否已修好
+            if (Loc is IslandLocation liveIsland)
+            {
+                int idx = FindMatchingParrotPerchIndex(
+                    liveIsland.parrotUpgradePerches.Select(p => (p.upgradeName.Value, p.tilePosition.Value)).ToList(),
+                    wantName,
+                    wantTile);
+                if (idx < 0)
+                {
+                    yield return ActionResult.Fail($"在 {liveIsland.Name} 上没有找到目标鹦鹉（{ParrotLabel(perch)}）");
+                    yield break;
+                }
+                perch = liveIsland.parrotUpgradePerches[idx];
+                if (ParrotDone(perch))
+                {
+                    yield return ActionResult.Success($"{ParrotLabel(perch)}已经解锁好了，不用再交金核桃");
                     yield break;
                 }
             }

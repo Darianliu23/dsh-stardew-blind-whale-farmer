@@ -26,10 +26,23 @@ namespace BlindWhaleFarmer
             ("(O)828", "木乃伊青蛙", new[] { 10 }),
         };
 
-        private static IslandFieldOffice FieldOffice() => Game1.getLocationFromName("IslandFieldOffice") as IslandFieldOffice;
+        private static IslandFieldOffice FieldOffice() =>
+            Loc as IslandFieldOffice ?? Game1.getLocationFromName("IslandFieldOffice") as IslandFieldOffice;
+
+        /// <summary>纯逻辑：联机农工不在考察站内时拿不到 piecesDonated/调查 实时数据，明确提示到考察站里才能看到进度，避免误报 0/11。</summary>
+        internal static string FormatFieldOfficeUnavailableStatus(bool finaleDone) =>
+            finaleDone
+                ? "考察站已经全部完成（要到考察站 IslandFieldOffice 里才看得到详细进度）"
+                : "当前不在考察站（IslandFieldOffice）内，联机模式下要到考察站里才看得到进度（可先 travel_to IslandFieldOffice 再查，或直接 field_office action=donate / survey 过去）";
 
         private static string FieldOfficeStatus(IslandFieldOffice office)
         {
+            if (office == null || !CanTrustLocationDynamicState(Game1.IsMasterGame, office.IsActiveLocation()))
+            {
+                bool finaleDone = Game1.player?.hasOrWillReceiveMail("fieldOfficeFinale") == true
+                    || Game1.MasterPlayer?.hasOrWillReceiveMail("fieldOfficeFinale") == true;
+                return FormatFieldOfficeUnavailableStatus(finaleDone);
+            }
             var missing = new List<string>();
             foreach (var b in FieldOfficeBones)
             {
@@ -55,7 +68,9 @@ namespace BlindWhaleFarmer
         {
             action = (action ?? "donate").Trim().ToLowerInvariant();
             var office = FieldOffice();
-            if (office == null || !Game1.player.hasOrWillReceiveMail("islandNorthCaveOpened"))
+            bool caveOpened = Game1.player.hasOrWillReceiveMail("islandNorthCaveOpened")
+                || (Game1.getLocationFromName("IslandNorth") is IslandNorth inorth && Exits.IslandNorthCaveOpened(inorth));
+            if (office == null || !caveOpened)
             {
                 yield return ActionResult.Fail("考察站还没开：要先去姜岛北边（IslandNorth）挖掘场旁，用炸弹炸开堵在 (21,47)/(22,47) 的大石头（带炸弹到 IslandNorth 后调用 use_bomb x=21 y=48 或 x=22 y=48，用工具敲没用），再进 IslandNorthCave1 救出蜗牛教授，他才会去考察站收化石");
                 yield break;
@@ -70,32 +85,58 @@ namespace BlindWhaleFarmer
                 yield return ActionResult.Fail(why);
                 yield break;
             }
-            bool hasBones = FieldOfficeBones.Any(b => b.slots.Any(s => !office.piecesDonated[s]) && Player.Items.Any(i => i?.QualifiedItemId == b.id));
-            if (action == "donate" && !hasBones && office.uncollectedRewards.Count == 0)
+            bool officeTrusted = CanTrustLocationDynamicState(Game1.IsMasterGame, office.IsActiveLocation());
+            if (officeTrusted)
             {
-                yield return ActionResult.Fail("背包里没有考察站还缺的化石。" + FieldOfficeStatus(office)
-                    + "。化石在姜岛挖远古斑点、打火山怪、钓鱼宝箱里出");
-                yield break;
-            }
-            if (action == "survey" && office.plantsRestoredLeft.Value && office.plantsRestoredRight.Value)
-            {
-                yield return ActionResult.Fail("两个调查都已经答对了。" + FieldOfficeStatus(office));
-                yield break;
-            }
-            if (action == "survey" && office.hasFailedSurveyToday.Value)
-            {
-                yield return ActionResult.Fail("今天调查答错过一次，明天才能再答");
-                yield break;
+                bool hasBones = FieldOfficeBones.Any(b => b.slots.Any(s => !office.piecesDonated[s]) && Player.Items.Any(i => i?.QualifiedItemId == b.id));
+                if (action == "donate" && !hasBones && office.uncollectedRewards.Count == 0)
+                {
+                    yield return ActionResult.Fail("背包里没有考察站还缺的化石。" + FieldOfficeStatus(office)
+                        + "。化石在姜岛挖远古斑点、打火山怪、钓鱼宝箱里出");
+                    yield break;
+                }
+                if (action == "survey" && office.plantsRestoredLeft.Value && office.plantsRestoredRight.Value)
+                {
+                    yield return ActionResult.Fail("两个调查都已经答对了。" + FieldOfficeStatus(office));
+                    yield break;
+                }
+                if (action == "survey" && office.hasFailedSurveyToday.Value)
+                {
+                    yield return ActionResult.Fail("今天调查答错过一次，明天才能再答");
+                    yield break;
+                }
             }
 
             var o = new Outcome();
-            if (Loc != office)
+            if (Loc is not IslandFieldOffice)
             {
                 foreach (var s in TravelInner("IslandFieldOffice", o))
                     yield return s;
-                if (Loc != office)
+                if (!o.Ok || Loc is not IslandFieldOffice)
                 {
                     yield return ActionResult.Fail("去考察站失败：" + o.Message);
+                    yield break;
+                }
+            }
+            // 联机农工进入非常驻地图 IslandFieldOffice 后 Game1.currentLocation 是新同步的实例，必须重取后再查进度
+            office = (IslandFieldOffice)Loc;
+            if (!officeTrusted)
+            {
+                bool hasBones = FieldOfficeBones.Any(b => b.slots.Any(s => !office.piecesDonated[s]) && Player.Items.Any(i => i?.QualifiedItemId == b.id));
+                if (action == "donate" && !hasBones && office.uncollectedRewards.Count == 0)
+                {
+                    yield return ActionResult.Fail("背包里没有考察站还缺的化石。" + FieldOfficeStatus(office)
+                        + "。化石在姜岛挖远古斑点、打火山怪、钓鱼宝箱里出");
+                    yield break;
+                }
+                if (action == "survey" && office.plantsRestoredLeft.Value && office.plantsRestoredRight.Value)
+                {
+                    yield return ActionResult.Fail("两个调查都已经答对了。" + FieldOfficeStatus(office));
+                    yield break;
+                }
+                if (action == "survey" && office.hasFailedSurveyToday.Value)
+                {
+                    yield return ActionResult.Fail("今天调查答错过一次，明天才能再答");
                     yield break;
                 }
             }

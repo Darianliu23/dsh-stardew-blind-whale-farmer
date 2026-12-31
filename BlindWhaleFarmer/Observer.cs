@@ -659,18 +659,14 @@ namespace BlindWhaleFarmer
             if (boatRepaired)
             {
                 islandNorth = master?.hasOrWillReceiveMail("Island_FirstParrot") == true;
-                if (Game1.getLocationFromName("IslandSouth") is IslandSouth isouth)
-                {
-                    islandWest = Exits.IslandWestTurtleMoved(isouth);
-                    islandResort = isouth.resortRestored.Value;
-                }
-                if (Game1.getLocationFromName("IslandWest") is IslandWest iw)
-                    islandHouse = Exits.IslandHouseRestored(iw);
-                if (Game1.getLocationFromName("IslandNorth") is IslandNorth inorth)
-                {
-                    islandBridge = inorth.bridgeFixed.Value;
-                    islandTrader = inorth.traderActivated.Value;
-                }
+                var isouth = Game1.getLocationFromName("IslandSouth") as IslandSouth;
+                islandWest = Exits.IslandWestTurtleMoved(isouth);
+                islandResort = Exits.IslandResortRestored(isouth);
+                var iw = Game1.getLocationFromName("IslandWest") as IslandWest;
+                islandHouse = Exits.IslandHouseRestored(iw);
+                var inorth = Game1.getLocationFromName("IslandNorth") as IslandNorth;
+                islandBridge = Exits.IslandNorthBridgeFixed(inorth);
+                islandTrader = Exits.IslandNorthTraderActivated(inorth);
                 qiRoom = IslandWest.IsQiWalnutRoomDoorUnlocked(out _);
             }
 
@@ -906,7 +902,7 @@ namespace BlindWhaleFarmer
             {
                 var crabParts = new List<string>();
                 int crabReady = 0, crabNoBait = 0;
-                foreach (var l in Game1.locations)
+                foreach (var l in Util.LiveLocations())
                 {
                     int total = 0, ready = 0, noBait = 0;
                     foreach (var obj in l.objects.Values)
@@ -1519,7 +1515,7 @@ namespace BlindWhaleFarmer
         private static void AppendCrabPotSummary(StringBuilder sb)
         {
             var parts = new List<string>();
-            foreach (var l in Game1.locations)
+            foreach (var l in Util.LiveLocations())
             {
                 int total = 0, ready = 0, noBait = 0;
                 foreach (var obj in l.objects.Values)
@@ -1762,7 +1758,7 @@ namespace BlindWhaleFarmer
 
         private static bool HasIslandCrops()
         {
-            if (Game1.getLocationFromName("IslandWest") is not IslandWest iw)
+            if ((Game1.currentLocation as IslandWest ?? Game1.getLocationFromName("IslandWest") as IslandWest) is not IslandWest iw)
                 return false;
             if (Exits.IslandHouseRestored(iw))
                 return true;
@@ -2015,14 +2011,15 @@ namespace BlindWhaleFarmer
         internal sealed record SecretNoteDigSpot(int NoteId, string NoteName, string LocationName, Point Tile, string Reward, string DoneMail);
 
         /// <summary>
-        /// 秘密纸条/日记残页的藏宝挖掘点（原版多为纯图片 `!image`，LetterViewerMenu 无文字，且坐标写死在各 Location.checkForBuriedItem 里）。
+        /// 秘密纸条/日记残页的藏宝挖掘点（原版均为纯图片 `!image`，LetterViewerMenu 无文字，且坐标写死在各 Location.checkForBuriedItem 里）。
+        /// 注意：日记残页 #2（1002）在 Data/SecretNotes 中是提示海盗湾钓黄貂鱼的纯文字残页，不是藏宝图；
+        /// 反编译源码 IslandSecret.cs 里遗留的 (82,83) 属废弃地图（Data/Locations 中不存在 IslandSecret），不可列入此表。
         /// </summary>
         internal static readonly SecretNoteDigSpot[] SecretNoteDigSpots =
         {
             new(16, "秘密纸条 #16", "Railroad", new Point(12, 38), "财宝箱", "SecretNote16_done"),
             new(17, "秘密纸条 #17", "Town", new Point(98, 5), "诡异玩偶（绿）", "SecretNote17_done"),
             new(18, "秘密纸条 #18", "Desert", new Point(40, 55), "诡异玩偶（黄）", "SecretNote18_done"),
-            new(1002, "日记残页 #2", "IslandSecret", new Point(82, 83), "财宝箱+金核桃", "Island_Secret_BuriedTreasure"),
             new(1004, "日记残页 #4", "IslandWest", new Point(18, 42), "优质浮标+金核桃", "Island_W_BuriedTreasure"),
             new(1006, "日记残页 #6", "IslandWest", new Point(104, 74), "珍珠+金核桃", "Island_W_BuriedTreasure2"),
             new(1010, "日记残页 #10", "IslandNorth", new Point(27, 28), "鸵鸟蛋+金核桃", "Island_N_BuriedTreasure"),
@@ -3122,6 +3119,8 @@ namespace BlindWhaleFarmer
                         continue;
                     string kind = action.Split(' ')[0];
                     if (kind is "Warp" or "LockedDoorWarp" or "Door" or "WarpCommunityCenter")
+                        continue;
+                    if (loc is Forest obsForest && GameActions.ShouldIgnoreFixRaccoonStumpAction(action, GameActions.IsRaccoonStumpFixed(obsForest)))
                         continue;
                     Add($"可交互地图格[{kind}]", "interact", new Point(x, y));
                 }

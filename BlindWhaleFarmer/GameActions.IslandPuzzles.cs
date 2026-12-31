@@ -239,7 +239,7 @@ namespace BlindWhaleFarmer
 
         private static (string locName, Point tile, string gemId)? FindActiveGemBirdOnIsland()
         {
-            foreach (var loc in Game1.locations.OfType<IslandLocation>())
+            foreach (var loc in Util.LiveLocations().OfType<IslandLocation>())
             {
                 var bird = loc.locationGemBird.Value;
                 if (bird != null && !bird.flying.Value)
@@ -266,6 +266,8 @@ namespace BlindWhaleFarmer
                 plan[key] = norm;
             }
 
+            // 联机农工切去 IslandShrine 后原姜岛地图会退回占位对象，先在离开前记录当前所在姜岛地图上的宝石鸟
+            var birdBeforeTravel = FindActiveGemBirdOnIsland();
             var o = new Outcome();
             if (Loc is not StardewValley.Locations.IslandShrine)
             {
@@ -303,7 +305,7 @@ namespace BlindWhaleFarmer
             List<(string label, string islandLoc, Point tile, string heldId)> SnapshotSlots() =>
                 GemShrineSlots.Select(s => (s.label, s.islandLoc, s.tile, GetPedestal(s.key)?.heldObject.Value?.ItemId)).ToList();
 
-            var birdNow = FindActiveGemBirdOnIsland();
+            var birdNow = FindActiveGemBirdOnIsland() ?? birdBeforeTravel;
             if (plan.Count == 0)
             {
                 yield return ActionResult.Success(FormatGemShrineStatus(shrine.puzzleFinished.Value, SnapshotSlots(), birdNow)
@@ -354,7 +356,7 @@ namespace BlindWhaleFarmer
             if (missing.Count > 0)
             {
                 yield return ActionResult.Fail($"背包里缺少要放的宝石：{string.Join("、", missing)}。"
-                    + FormatGemShrineStatus(shrine.puzzleFinished.Value, SnapshotSlots(), FindActiveGemBirdOnIsland()));
+                    + FormatGemShrineStatus(shrine.puzzleFinished.Value, SnapshotSlots(), FindActiveGemBirdOnIsland() ?? birdBeforeTravel));
                 yield break;
             }
 
@@ -409,7 +411,7 @@ namespace BlindWhaleFarmer
             }
 
             yield return ActionResult.Success("已按指定方位放好宝石，但祭坛还没解开（可能还有方向没放对或没放满）。"
-                + FormatGemShrineStatus(shrine.puzzleFinished.Value, SnapshotSlots(), FindActiveGemBirdOnIsland()));
+                + FormatGemShrineStatus(shrine.puzzleFinished.Value, SnapshotSlots(), FindActiveGemBirdOnIsland() ?? birdBeforeTravel));
         }
 
         // ───────────────────────── 姜岛：雨天美人鱼与长笛块（IslandSouthEast） ─────────────────────────

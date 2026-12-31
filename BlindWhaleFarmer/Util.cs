@@ -13,6 +13,47 @@ namespace BlindWhaleFarmer
         /// <summary>安全获取农场场景：Game1.getFarm() 在 Farm 尚未加载或切换窗口/断连时会抛 KeyNotFoundException，这里改用 getLocationFromName 返回 null。</summary>
         internal static Farm TryGetFarm() => Game1.getLocationFromName("Farm") as Farm;
 
+        /// <summary>
+        /// 纯逻辑：遍历地图列表时，若 current 与列表中某一项同名（getKey），用 current 替换该占位对象；
+        /// current 不在列表中时默认不追加（避免把矿洞层、事件副本、农场建筑室内等混进顶层遍历），
+        /// 仅在 includeMissingCurrent 为 true 时才附到末尾（如火山生成层的鹦鹉扫描）。
+        /// 主机和单人时 current 与列表中实例相同，遍历结果与顺序不变。
+        /// </summary>
+        internal static IEnumerable<T> EnumerateWithLiveCurrent<T>(
+            IEnumerable<T> locations,
+            T current,
+            Func<T, string> getKey,
+            bool includeMissingCurrent = false) where T : class
+        {
+            string curKey = current != null ? getKey(current) : null;
+            bool replaced = false;
+            if (locations != null)
+            {
+                foreach (var loc in locations)
+                {
+                    if (loc == null)
+                        continue;
+                    if (curKey != null && !replaced && string.Equals(getKey(loc), curKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        replaced = true;
+                        yield return current;
+                    }
+                    else
+                    {
+                        yield return loc;
+                    }
+                }
+            }
+            if (includeMissingCurrent && current != null && !replaced)
+                yield return current;
+        }
+
+        /// <summary>
+        /// 遍历 Game1.locations，将与 Game1.currentLocation 同名的占位对象替换为实时活动地图（解决联机农工在非常驻地图内漏读实时状态）。
+        /// </summary>
+        internal static IEnumerable<GameLocation> LiveLocations(bool includeMissingCurrent = false) =>
+            EnumerateWithLiveCurrent(Game1.locations, Game1.currentLocation, l => l.NameOrUniqueName, includeMissingCurrent);
+
         /// <summary>玩家箱子里有没有这样东西：有就返回“地点(x,y) 几个”（最多列 3 处），没有返回 null。</summary>
         internal static string ItemInChests(string qualifiedId)
         {

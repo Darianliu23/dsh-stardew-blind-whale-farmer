@@ -110,7 +110,7 @@ namespace BlindWhaleFarmer
             // 农场洞穴不在 buildings 里；农舍的地下室也由游戏单独关联。
             Enqueue(Game1.getLocationFromName("FarmCave"));
             // 兼容 SVE 等模组的额外农场/温室/小屋/酒窖（如爷爷小屋、极光葡萄园、Grampleton Fields）以及温室/姜岛
-            foreach (var loc in Game1.locations)
+            foreach (var loc in Util.LiveLocations())
             {
                 if (loc == null)
                     continue;

@@ -1979,8 +1979,11 @@ namespace BlindWhaleFarmer
                     if (Exits.BugLandBlockedReason(targetName, Player.mailReceived.Contains("krobusUnseal"), Player.hasQuest("28"), Player.hasRustyKey) is string sealReason)
                         o.Fail(sealReason);
                     else if (Game1.getLocationFromName("IslandNorth") is StardewValley.Locations.IslandNorth inorth
-                        && Exits.IslandNorthCaveBlockedReason(targetName, inorth.caveOpened.Value, Exits.BoatRepaired,
-                            Game1.MasterPlayer?.hasOrWillReceiveMail("Island_FirstParrot") ?? false, inorth.bridgeFixed.Value) is string caveReason)
+                        && Exits.IslandNorthCaveBlockedReason(targetName,
+                            Exits.IslandNorthCaveOpened(inorth),
+                            Exits.BoatRepaired,
+                            Game1.MasterPlayer?.hasOrWillReceiveMail("Island_FirstParrot") ?? false,
+                            Exits.IslandNorthBridgeFixed(inorth)) is string caveReason)
                         o.Fail(caveReason);
                     else if (Exits.WitchSwampBlockedReason(targetName,
                             (Game1.getLocationFromName("Railroad") is StardewValley.Locations.Railroad rr && rr.witchStatueGone.Value)
@@ -1992,6 +1995,15 @@ namespace BlindWhaleFarmer
                     else if (Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mtMine
                         && Exits.MineBlockedReason(targetName, Pathfinder.IsMountainLandslide(mtMine)) is string mineReason)
                         o.Fail(mineReason);
+                    else if (targetTile != null
+                        && string.Equals(targetName, "Beach", StringComparison.OrdinalIgnoreCase)
+                        && Game1.getLocationFromName("Beach") is StardewValley.Locations.Beach beachLoc
+                        && Exits.BeachEastBridgeUnknownReason(
+                            targetName,
+                            hasTargetTile: true,
+                            canTrustBeachState: CanTrustLocationDynamicState(Game1.IsMasterGame, beachLoc.IsActiveLocation()),
+                            beachReachableWithoutTile: Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: null) is { Count: > 0 }) is string beachReason)
+                        o.Fail(beachReason);
                     else
                         o.Fail(blockedWhy != null
                             ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
@@ -2120,9 +2132,14 @@ namespace BlindWhaleFarmer
             return false;
         }
 
+        /// <summary>纯逻辑：判断当前客户端能否信任某张地图上的动态数据（如森林大原木、考察站进度、无信件映射的鹦鹉等）。主机/单人始终可信；联机农工仅当该地图为活动同步地图时可信。</summary>
+        internal static bool CanTrustLocationDynamicState(bool isMasterGame, bool isActiveLocation) =>
+            isMasterGame || isActiveLocation;
+
         /// <summary>
         /// 检查规划出的路线是否要从 Forest 走一个被 2x2 大原木（602）堵住的 Woods 出口。
         /// 如果存在绕开该出口的替代路线（例如 SVE 的西森林/魔法树林），返回 altRoute；否则返回大原木以给出钢斧提示。
+        /// 联机农工不在 Forest 时，占位森林总会在 (1,6) 放一根默认 602 大原木，此时不据此提前拦路，走进森林后（变为活动地图）再按真实状态判断。
         /// </summary>
         private static (ResourceClump log, string blockedKey, List<Exit> altRoute)? FindBlockedWoodsLog(
             GameLocation startLoc, List<Exit> route, ISet<string> blockedExits, string avoidFest, string routeTarget)
@@ -2136,6 +2153,11 @@ namespace BlindWhaleFarmer
                     && step.Target.Equals("Woods", StringComparison.OrdinalIgnoreCase)
                     && Game1.getLocationFromName("Forest") is { } forest)
                 {
+                    if (!CanTrustLocationDynamicState(Game1.IsMasterGame, forest.IsActiveLocation()))
+                    {
+                        cur = step.Target;
+                        continue;
+                    }
                     var bigLog = forest.resourceClumps.FirstOrDefault(c =>
                         c.parentSheetIndex.Value == 602
                         && Math.Abs(c.Tile.X - step.Tile.X) <= 5
@@ -3143,6 +3165,12 @@ namespace BlindWhaleFarmer
 
             // NPC 会走动，最多追 4 次
             Point target = npc?.TilePoint ?? new Point(x.Value, y.Value);
+            if (npc == null && autoMachine == null && Loc is Forest interactForest
+                && ShouldIgnoreFixRaccoonStumpAction(Loc.doesTileHaveProperty(target.X, target.Y, "Action", "Buildings"), IsRaccoonStumpFixed(interactForest)))
+            {
+                yield return ActionResult.Fail("森林大树桩已经修好了，不需要再交 100 个硬木；请用 raccoon 查看进度或直接和浣熊互动");
+                yield break;
+            }
             // 家具或地图自带座位常常占好几格（电视 2x2、长椅 2x1），传的那一格四周可能都是墙：换成旁边能站人、离得最近的一格
             if (npc == null && autoMachine == null)
             {
@@ -5084,7 +5112,8 @@ namespace BlindWhaleFarmer
 
             void CheckLocation(GameLocation l)
             {
-                if (l == null || l == Loc || l.IsTemporary || ModSupport.IsWarpRoom(l.NameOrUniqueName))
+                if (l == null || string.Equals(l.NameOrUniqueName, Loc?.NameOrUniqueName, StringComparison.OrdinalIgnoreCase)
+                    || l.IsTemporary || ModSupport.IsWarpRoom(l.NameOrUniqueName))
                     return;
                 if (!seen.Add(l.NameOrUniqueName))
                     return;
@@ -5111,11 +5140,16 @@ namespace BlindWhaleFarmer
             }
 
             foreach (string name in new[] { "Farm", "Greenhouse", "IslandWest" })
-                CheckLocation(Game1.getLocationFromName(name));
+            {
+                var loc = string.Equals(Loc?.NameOrUniqueName, name, StringComparison.OrdinalIgnoreCase)
+                    ? Loc
+                    : Game1.getLocationFromName(name);
+                CheckLocation(loc);
+            }
 
             // 兼容 SVE 等模组的额外种植区（爷爷小屋温室、Grampleton Fields、极光葡萄园、小镇社区菜园等）：
             // 扫描所有允许种植或已有玩家作物的非临时地图
-            foreach (var l in Game1.locations)
+            foreach (var l in Util.LiveLocations())
             {
                 if (l == null || seen.Contains(l.NameOrUniqueName))
                     continue;

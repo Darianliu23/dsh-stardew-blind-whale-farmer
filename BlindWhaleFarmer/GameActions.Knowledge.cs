@@ -497,7 +497,7 @@ namespace BlindWhaleFarmer
                 case StardewValley.Quests.Quest when q.id.Value == WinterMysteryQuestId:
                     return WinterMysteryHowTo();
                 case StardewValley.Quests.Quest when q.id.Value == "134":
-                    return "带 100 个硬木去煤矿森林（Forest）北边找大树桩，用 raccoon action=fix 会自动定位并修好";
+                    return RaccoonQuest134HowTo(IsRaccoonStumpFixed());
             }
             return null;
         }

@@ -6,6 +6,7 @@ using StardewValley;
 using StardewValley.Characters;
 using StardewValley.Locations;
 using StardewValley.Menus;
+using StardewValley.Network;
 using xLocation = xTile.Dimensions.Location;
 
 namespace BlindWhaleFarmer
@@ -103,6 +104,128 @@ namespace BlindWhaleFarmer
             }).ToList();
         }
 
+        internal static bool IsRaccoonStumpFixed(
+            bool forestStumpFixed,
+            bool worldStateFixed,
+            bool masterHasOrWillMoveIn,
+            bool playerHasOrWillMoveIn,
+            int timesFed,
+            int seasonOfBundle,
+            bool hasMrRaccoon,
+            bool hasMrsRaccoon) =>
+            forestStumpFixed
+            || worldStateFixed
+            || masterHasOrWillMoveIn
+            || playerHasOrWillMoveIn
+            || timesFed > 0
+            || seasonOfBundle >= 0
+            || hasMrRaccoon
+            || hasMrsRaccoon;
+
+        internal static bool IsRaccoonTreeFallen(bool masterTreeFallen, bool stumpFixed) =>
+            masterTreeFallen || stumpFixed;
+
+        /// <summary>
+        /// 联机农工不在煤矿森林时，Game1.locations 里的 Forest 不会同步 characters（也不会被 Multiplayer.readActiveLocation 替换）。
+        /// 对照原版 Forest.DayUpdate（Forest.cs:592-602）：收到 raccoonMovedIn 信件后浣熊先生即已搬入。
+        /// </summary>
+        internal static bool IsMrRaccoonAvailable(
+            bool hasMrEntity,
+            bool masterMovedInReceived,
+            bool playerMovedInReceived,
+            int timesFed,
+            int seasonOfBundle) =>
+            hasMrEntity || masterMovedInReceived || playerMovedInReceived || timesFed > 0 || seasonOfBundle >= 0;
+
+        /// <summary>对照原版 Forest.DayUpdate（Forest.cs:598）判断浣熊太太是否已搬入开店。</summary>
+        internal static bool IsMrsRaccoonAvailable(
+            bool hasMrsEntity,
+            bool mrAvailable,
+            int timesFed,
+            int lastFinishedDay,
+            int daysSinceLast) =>
+            hasMrsEntity || (mrAvailable && (timesFed > 1 || (lastFinishedDay != 0 && daysSinceLast >= 7)));
+
+        /// <summary>
+        /// 原版 Forest.performAction 对 FixRaccoonStump 未判 !stumpFixed.Value；大树桩修好后若地图/联机残留该 Action，
+        /// Observer 与 interact 应忽略，避免继续提示“需要 100 硬木”。
+        /// </summary>
+        internal static bool ShouldIgnoreFixRaccoonStumpAction(string tileAction, bool stumpFixed) =>
+            stumpFixed
+            && !string.IsNullOrEmpty(tileAction)
+            && tileAction.Trim().Split(' ')[0].Equals("FixRaccoonStump", StringComparison.OrdinalIgnoreCase);
+
+        internal static string RaccoonQuest134HowTo(bool stumpFixed) =>
+            stumpFixed
+                ? "大树桩已经修好了（不用再交 100 硬木），用 raccoon 查看浣熊进度即可"
+                : "带 100 个硬木去煤矿森林（Forest）北边找大树桩，用 raccoon action=fix 会自动定位并修好";
+
+        private readonly record struct RaccoonSnapshot(
+            bool TreeFallen,
+            bool StumpFixed,
+            bool HasMr,
+            bool HasMrs,
+            int TimesFed,
+            int LastFinishedDay,
+            int DaysSince,
+            bool Cooling,
+            bool BundleReady);
+
+        /// <summary>
+        /// 读取大树桩是否已修好：联机农工离开 Forest 后 forest.stumpFixed.Value 会回退成未同步占位对象的 false，
+        /// 因此同时结合全局同步的 NetWorldState（forestStumpFixed/TimesFedRaccoons/SeasonOfCurrentRacconBundle）
+        /// 与 MasterPlayer/本地玩家的 raccoonMovedIn 信件（Forest.fixStump &amp; Forest.fadedForStumpFix）。
+        /// </summary>
+        internal static bool IsRaccoonStumpFixed(Forest forest = null)
+        {
+            forest ??= Loc as Forest ?? Game1.getLocationFromName("Forest") as Forest;
+            var world = Game1.netWorldState?.Value;
+            bool worldStateFixed = false;
+            try
+            {
+                worldStateFixed = NetWorldState.checkAnywhereForWorldStateID("forestStumpFixed");
+            }
+            catch
+            {
+                // 离线测试或世界未就绪时忽略
+            }
+            var master = Game1.MasterPlayer;
+            var player = Player;
+            return IsRaccoonStumpFixed(
+                forestStumpFixed: forest?.stumpFixed.Value == true,
+                worldStateFixed: worldStateFixed,
+                masterHasOrWillMoveIn: master?.hasOrWillReceiveMail("raccoonMovedIn") == true,
+                playerHasOrWillMoveIn: player?.hasOrWillReceiveMail("raccoonMovedIn") == true,
+                timesFed: world?.TimesFedRaccoons ?? 0,
+                seasonOfBundle: world?.SeasonOfCurrentRacconBundle ?? -1,
+                hasMrRaccoon: forest?.getCharacterFromName("Raccoon") is Raccoon,
+                hasMrsRaccoon: forest?.getCharacterFromName("MrsRaccoon") is Raccoon);
+        }
+
+        private static RaccoonSnapshot ReadRaccoonSnapshot(Forest forest)
+        {
+            var world = Game1.netWorldState.Value;
+            var mr = forest?.getCharacterFromName("Raccoon") as Raccoon;
+            var mrs = forest?.getCharacterFromName("MrsRaccoon") as Raccoon;
+            int timesFed = world.TimesFedRaccoons;
+            int lastFinishedDay = world.DaysPlayedWhenLastRaccoonBundleWasFinished;
+            int daysSince = world.Date.TotalDays - lastFinishedDay;
+            int seasonOfBundle = world.SeasonOfCurrentRacconBundle;
+            bool stumpFixed = IsRaccoonStumpFixed(forest);
+            bool treeFallen = IsRaccoonTreeFallen(
+                Game1.MasterPlayer?.mailReceived.Contains("raccoonTreeFallen") == true,
+                stumpFixed);
+            bool hasMr = IsMrRaccoonAvailable(
+                mr != null,
+                Game1.MasterPlayer?.mailReceived.Contains("raccoonMovedIn") == true,
+                Player?.mailReceived.Contains("raccoonMovedIn") == true,
+                timesFed,
+                seasonOfBundle);
+            bool hasMrs = IsMrsRaccoonAvailable(mrs != null, hasMr, timesFed, lastFinishedDay, daysSince);
+            bool cooling = timesFed > 0 && daysSince < 7;
+            return new RaccoonSnapshot(treeFallen, stumpFixed, hasMr, hasMrs, timesFed, lastFinishedDay, daysSince, cooling, seasonOfBundle >= 0);
+        }
+
         public IEnumerable<object> RaccoonAction(string action)
         {
             string act = NormalizeRaccoonAction(action);
@@ -112,35 +235,30 @@ namespace BlindWhaleFarmer
                 yield break;
             }
 
-            var forest = Game1.getLocationFromName("Forest") as Forest;
+            var forest = Loc as Forest ?? Game1.getLocationFromName("Forest") as Forest;
             if (forest == null)
             {
                 yield return ActionResult.Fail("找不到煤矿森林（Forest）地图");
                 yield break;
             }
 
-            bool treeFallen = Game1.MasterPlayer.mailReceived.Contains("raccoonTreeFallen");
-            bool stumpFixed = forest.stumpFixed.Value;
-            var mr = forest.getCharacterFromName("Raccoon") as Raccoon;
-            var mrs = forest.getCharacterFromName("MrsRaccoon") as Raccoon;
-            int timesFed = Game1.netWorldState.Value.TimesFedRaccoons;
-            int daysSince = Game1.netWorldState.Value.Date.TotalDays - Game1.netWorldState.Value.DaysPlayedWhenLastRaccoonBundleWasFinished;
-            bool cooling = timesFed > 0 && daysSince < 7;
+            var snap = ReadRaccoonSnapshot(forest);
             int hardwood = Player.Items.CountId("(O)709");
 
             var o = new Outcome();
 
             if (act == "fix")
             {
-                if (!treeFallen)
+                if (!snap.TreeFallen)
                 {
                     yield return ActionResult.Fail("煤矿森林的大树还没倒，现在修不了树桩（完成茶水间收集包后暴风雨夜会倒）");
                     yield break;
                 }
-                if (stumpFixed)
+                if (snap.StumpFixed)
                 {
-                    yield return ActionResult.Success(FormatRaccoonState(treeFallen, stumpFixed, mr != null, mrs != null, timesFed, daysSince,
-                        Game1.netWorldState.Value.SeasonOfCurrentRacconBundle >= 0, null, hardwood));
+                    var reqsReady = snap.HasMr && !snap.Cooling && snap.BundleReady ? ReadRaccoonBundleReqs() : null;
+                    yield return ActionResult.Success(FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, snap.HasMr, snap.HasMrs, snap.TimesFed, snap.DaysSince,
+                        snap.BundleReady, reqsReady, hardwood));
                     yield break;
                 }
                 if (hardwood < 100)
@@ -148,15 +266,25 @@ namespace BlindWhaleFarmer
                     yield return ActionResult.Fail($"修大树桩需要 100 个硬木，背包里只有 {hardwood} 个（还差 {100 - hardwood} 个；可从箱子拿 take_items 或去秘密森林砍大树桩）");
                     yield break;
                 }
-                if (Loc != forest)
+                if (Loc is not Forest)
                 {
                     foreach (var s in TravelInner("Forest", o))
                         yield return s;
-                    if (!o.Ok || Loc != forest)
+                    if (!o.Ok || Loc is not Forest)
                     {
                         yield return ActionResult.Fail($"走不到煤矿森林：{o.Message}");
                         yield break;
                     }
+                }
+                // 联机农工进入非常驻地图 Forest 时 Game1.currentLocation 会换成服务端同步的新实例，必须重取
+                forest = (Forest)Loc;
+                snap = ReadRaccoonSnapshot(forest);
+                if (snap.StumpFixed)
+                {
+                    var reqsReady = snap.HasMr && !snap.Cooling && snap.BundleReady ? ReadRaccoonBundleReqs() : null;
+                    yield return ActionResult.Success(FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, snap.HasMr, snap.HasMrs, snap.TimesFed, snap.DaysSince,
+                        snap.BundleReady, reqsReady, Player.Items.CountId("(O)709")));
+                    yield break;
                 }
                 // 煤矿森林地图上可能有多个带 FixRaccoonStump 的格（含不可达的旧格），筛出旁边能站人的可达格
                 var stumpByStand = new Dictionary<Point, Point>();
@@ -203,7 +331,7 @@ namespace BlindWhaleFarmer
                         if (s is not ActionResult)
                             yield return s;
                 }
-                for (int t = 0; t < 480 && (!forest.stumpFixed.Value || Game1.fadeToBlack || Game1.globalFade || Game1.freezeControls); t++)
+                for (int t = 0; t < 480 && (!IsRaccoonStumpFixed(forest) || Game1.fadeToBlack || Game1.globalFade || Game1.freezeControls); t++)
                     yield return null;
                 foreach (var s in WaitTicks(15))
                     yield return s;
@@ -211,7 +339,7 @@ namespace BlindWhaleFarmer
                     foreach (var s in Dialogue(null))
                         if (s is not ActionResult)
                             yield return s;
-                if (forest.stumpFixed.Value)
+                if (IsRaccoonStumpFixed(forest))
                     yield return ActionResult.Success("交了 100 个硬木修好了森林大树桩！明天浣熊先生就会搬进来，明天再用 raccoon 查看它的需求");
                 else
                     yield return ActionResult.Fail("和大树桩交互后还没修好，可能还在播剧情，可以稍后再看看");
@@ -220,20 +348,27 @@ namespace BlindWhaleFarmer
 
             if (act == "shop")
             {
-                if (mrs == null)
+                if (!snap.HasMrs)
                 {
                     yield return ActionResult.Fail("浣熊太太还没在树桩旁边开店（要先完成浣熊先生的前几轮需求并等家人搬来）");
                     yield break;
                 }
-                if (Loc != forest)
+                if (Loc is not Forest)
                 {
                     foreach (var s in TravelInner("Forest", o))
                         yield return s;
-                    if (!o.Ok || Loc != forest)
+                    if (!o.Ok || Loc is not Forest)
                     {
                         yield return ActionResult.Fail($"走不到煤矿森林：{o.Message}");
                         yield break;
                     }
+                }
+                forest = (Forest)Loc;
+                var mrs = forest.getCharacterFromName("MrsRaccoon") as Raccoon;
+                if (mrs == null)
+                {
+                    yield return ActionResult.Fail("到森林后没找到浣熊太太（要先完成浣熊先生的前几轮需求并等家人搬来）");
+                    yield break;
                 }
                 foreach (var s in GoAdjacent(mrs.TilePoint, o))
                     yield return s;
@@ -256,35 +391,37 @@ namespace BlindWhaleFarmer
             }
 
             // 谈到 status 或 donate 之前：如果在等冷却、未修好或还没住进来，可以直接回状态
-            if (!treeFallen || !stumpFixed || mr == null || cooling)
+            if (!snap.TreeFallen || !snap.StumpFixed || !snap.HasMr || snap.Cooling)
             {
-                string stateMsg = FormatRaccoonState(treeFallen, stumpFixed, mr != null, mrs != null, timesFed, daysSince,
-                    Game1.netWorldState.Value.SeasonOfCurrentRacconBundle >= 0, null, hardwood);
+                string stateMsg = FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, snap.HasMr, snap.HasMrs, snap.TimesFed, snap.DaysSince,
+                    snap.BundleReady, null, hardwood);
                 yield return act == "status" ? ActionResult.Success(stateMsg) : ActionResult.Fail(stateMsg);
                 yield break;
             }
 
             // 如果 SeasonOfCurrentRacconBundle 已初始化且只查 status，不用跑过去可以直接读
-            if (act == "status" && Game1.netWorldState.Value.SeasonOfCurrentRacconBundle >= 0)
+            if (act == "status" && snap.BundleReady)
             {
                 var reqs = ReadRaccoonBundleReqs();
-                yield return ActionResult.Success(FormatRaccoonState(treeFallen, stumpFixed, true, mrs != null, timesFed, daysSince,
+                yield return ActionResult.Success(FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, true, snap.HasMrs, snap.TimesFed, snap.DaysSince,
                     true, reqs, hardwood));
                 yield break;
             }
 
             // 需要走到森林找浣熊先生对话，打开一次便条（初始化 SeasonOfCurrentRacconBundle 并/或提交物品）
-            if (Loc != forest)
+            if (Loc is not Forest)
             {
                 foreach (var s in TravelInner("Forest", o))
                     yield return s;
-                if (!o.Ok || Loc != forest)
+                if (!o.Ok || Loc is not Forest)
                 {
                     yield return ActionResult.Fail($"走不到煤矿森林：{o.Message}");
                     yield break;
                 }
             }
-            mr = forest.getCharacterFromName("Raccoon") as Raccoon;
+            forest = (Forest)Loc;
+            snap = ReadRaccoonSnapshot(forest);
+            var mr = forest.getCharacterFromName("Raccoon") as Raccoon;
             if (mr == null)
             {
                 yield return ActionResult.Fail("到森林后没找到浣熊先生");
@@ -319,7 +456,7 @@ namespace BlindWhaleFarmer
                 if (Game1.netWorldState.Value.SeasonOfCurrentRacconBundle >= 0)
                 {
                     var reqsFallback = ReadRaccoonBundleReqs();
-                    string fallbackMsg = FormatRaccoonState(treeFallen, stumpFixed, true, mrs != null, timesFed, daysSince, true, reqsFallback, hardwood);
+                    string fallbackMsg = FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, true, snap.HasMrs, snap.TimesFed, snap.DaysSince, true, reqsFallback, hardwood);
                     yield return act == "status" ? ActionResult.Success(fallbackMsg) : ActionResult.Fail("没有打开浣熊交付界面：" + fallbackMsg);
                 }
                 else
@@ -331,7 +468,7 @@ namespace BlindWhaleFarmer
             {
                 menu.exitThisMenu();
                 var reqs = ReadRaccoonBundleReqs();
-                yield return ActionResult.Success(FormatRaccoonState(treeFallen, stumpFixed, true, mrs != null, timesFed, daysSince,
+                yield return ActionResult.Success(FormatRaccoonState(snap.TreeFallen, snap.StumpFixed, true, snap.HasMrs, snap.TimesFed, snap.DaysSince,
                     true, reqs, hardwood));
                 yield break;
             }

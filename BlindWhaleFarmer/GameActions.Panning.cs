@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
@@ -14,8 +15,8 @@ namespace BlindWhaleFarmer
 
         /// <summary>现在哪些地点有淘盘点（当前地点排最前）。</summary>
         private static List<GameLocation> PanSpots() =>
-            Game1.locations.Where(l => l != null && l.orePanPoint.Value != Point.Zero)
-                .OrderBy(l => l == Game1.currentLocation ? 0 : 1).ToList();
+            Util.LiveLocations().Where(l => l != null && l.orePanPoint.Value != Point.Zero)
+                .OrderBy(l => string.Equals(l.NameOrUniqueName, Game1.currentLocation?.NameOrUniqueName, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
 
         /// <summary>状态里的提示：背包里有淘盘、附近有淘盘点。没有返回 null。</summary>
         public static string PanHint()
@@ -49,13 +50,14 @@ namespace BlindWhaleFarmer
 
             var o = new Outcome();
             var target = spots[0];
-            if (target != Loc)
+            string targetName = target.NameOrUniqueName;
+            if (!string.Equals(Loc.NameOrUniqueName, targetName, StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var s in TravelInner(target.NameOrUniqueName, o))
+                foreach (var s in TravelInner(targetName, o))
                     yield return s;
-                if (Loc != target)
+                if (!o.Ok || !string.Equals(Loc.NameOrUniqueName, targetName, StringComparison.OrdinalIgnoreCase))
                 {
-                    yield return ActionResult.Fail($"去 {target.NameOrUniqueName} 的淘盘点失败：{o.Message}");
+                    yield return ActionResult.Fail($"去 {targetName} 的淘盘点失败：{o.Message}");
                     yield break;
                 }
             }

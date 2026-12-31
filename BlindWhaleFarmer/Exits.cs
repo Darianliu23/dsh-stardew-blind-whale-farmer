@@ -336,7 +336,7 @@ namespace BlindWhaleFarmer
                 // 火山的层是临时生成的：getLocationFromName 会当场生成一整层地图，只看名字对不对就行
                 // 岛北悬崖下蜗牛教授的洞（IslandNorthCave1）洞口被大石头堵着，要先用炸弹炸开（IslandNorth.caveOpened）；
                 // 没炸开时传送点仍然在，但人走不进去，只能当它不存在，免得寻路往石头里钻
-                if (target == "IslandNorthCave1" && loc is StardewValley.Locations.IslandNorth { caveOpened.Value: false })
+                if (target == "IslandNorthCave1" && loc is StardewValley.Locations.IslandNorth inorthExit && !IslandNorthCaveOpened(inorthExit))
                     continue;
                 // 姜岛南边乌龟挡路：未喂第一只鹦鹉前去岛北被 turtle1 挡住；未喂西乌龟（westernTurtleMoved）前去岛西被 turtle2 挡住
                 if (loc is StardewValley.Locations.IslandSouth isouth)
@@ -489,13 +489,51 @@ namespace BlindWhaleFarmer
         /// <summary>这个“巴士”类出口其实是威利的船（去姜岛、从姜岛回来）。</summary>
         public static bool IsBoat(Exit e) => e.Kind == ExitKind.Bus && e.Target is "IslandSouth" or "BoatTunnel";
 
-        // 联机农工只同步自己所在的地图，其他岛上地图的字段是上次见到的旧值（甚至一直是默认值）；
-        // 解锁时原版会给所有人发信，信不会过期，所以字段和信两个都看
+        // 联机农工不在非常驻地图时，Game1.locations 里始终是本地新建的占位对象，字段是初始值 false；
+        // 解锁时原版会给所有人发信（sendToEveryone: true），信不会过期，所以字段和主机/本地玩家信件一起看。
+        internal static bool IsIslandUpgradeUnlocked(bool fieldValue, bool masterHasOrWillReceiveMail, bool playerHasOrWillReceiveMail = false) =>
+            fieldValue || masterHasOrWillReceiveMail || playerHasOrWillReceiveMail;
+
         internal static bool IslandWestTurtleMoved(StardewValley.Locations.IslandSouth s) =>
-            s.westernTurtleMoved.Value || (Game1.MasterPlayer?.hasOrWillReceiveMail("Island_Turtle") ?? false);
+            IsIslandUpgradeUnlocked(
+                s?.westernTurtleMoved.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("Island_Turtle") == true,
+                Game1.player?.hasOrWillReceiveMail("Island_Turtle") == true);
 
         internal static bool IslandHouseRestored(StardewValley.Locations.IslandWest w) =>
-            w.farmhouseRestored.Value || (Game1.MasterPlayer?.hasOrWillReceiveMail("Island_UpgradeHouse") ?? false);
+            IsIslandUpgradeUnlocked(
+                w?.farmhouseRestored.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("Island_UpgradeHouse") == true,
+                Game1.player?.hasOrWillReceiveMail("Island_UpgradeHouse") == true);
+
+        internal static bool IslandResortRestored(StardewValley.Locations.IslandSouth s) =>
+            IsIslandUpgradeUnlocked(
+                s?.resortRestored.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("Island_Resort") == true,
+                Game1.player?.hasOrWillReceiveMail("Island_Resort") == true);
+
+        internal static bool IslandNorthBridgeFixed(StardewValley.Locations.IslandNorth n) =>
+            IsIslandUpgradeUnlocked(
+                n?.bridgeFixed.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("Island_UpgradeBridge") == true,
+                Game1.player?.hasOrWillReceiveMail("Island_UpgradeBridge") == true);
+
+        internal static bool IslandNorthTraderActivated(StardewValley.Locations.IslandNorth n) =>
+            IsIslandUpgradeUnlocked(
+                n?.traderActivated.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("Island_UpgradeTrader") == true,
+                Game1.player?.hasOrWillReceiveMail("Island_UpgradeTrader") == true);
+
+        /// <summary>
+        /// 岛北蜗牛教授山洞是否已炸开：原版炸开时发给所有人（IslandNorth.cs:634 sendToEveryone: true），
+        /// 后加入的农工进岛北时也会本地补发（IslandNorth.cs:733）；对照 IslandHut.cs:93 同时查任意玩家信件。
+        /// </summary>
+        internal static bool IslandNorthCaveOpened(StardewValley.Locations.IslandNorth n) =>
+            IsIslandUpgradeUnlocked(
+                n?.caveOpened.Value == true,
+                Game1.MasterPlayer?.hasOrWillReceiveMail("islandNorthCaveOpened") == true,
+                Game1.player?.hasOrWillReceiveMail("islandNorthCaveOpened") == true
+                    || Utility.doesAnyFarmerHaveOrWillReceiveMail("islandNorthCaveOpened"));
 
         /// <summary>下水道去突变虫穴（BugLand）的路被科罗布斯的魔法封印挡着，拿到 krobusUnseal 邮件后才通（GameLocation.cs MagicalSeal）。</summary>
         internal static bool IsSewerToBugLandUnlocked(string fromName, string targetName, bool krobusUnseal) =>
@@ -527,6 +565,18 @@ namespace BlindWhaleFarmer
             if (!bridgeFixed)
                 return "蜗牛教授的洞（IslandNorthCave1）在姜岛北边（IslandNorth）挖掘场旁：需先喂鹦鹉修好通往挖掘场的桥（feed_parrot which=Bridge，10 颗金核桃），再带炸弹到 IslandNorth 用 use_bomb x=21 y=48（或 x=22 y=48）炸开堵在 (21,47)/(22,47) 的洞口大石头（用工具敲没用）";
             return "蜗牛教授的洞（IslandNorthCave1）洞口被大石头堵着，在 IslandNorth 的 (21,47) 和 (22,47) 两格（用工具敲没用）。带炸弹（樱桃炸弹/炸弹/超级炸弹）到 IslandNorth 后调用 use_bomb x=21 y=48（或 x=22 y=48，站得住且爆炸范围能盖到石头）炸开，之后就能 travel_to IslandNorthCave1 进洞救出蜗牛教授";
+        }
+
+        /// <summary>
+        /// 联机农工不在海滩（Beach）时，占位地图的 Beach.bridgeFixed 恒为 false 且原版无永久信件可查；
+        /// 若目的地是海滩上需要跨桥的特定坐标、但海滩本身可达，提示先到海滩再看（不假设桥已修好）。主机/单人或已在海滩内返回 null。
+        /// </summary>
+        internal static string BeachEastBridgeUnknownReason(string targetName, bool hasTargetTile, bool canTrustBeachState, bool beachReachableWithoutTile)
+        {
+            if (canTrustBeachState || !hasTargetTile || !beachReachableWithoutTile
+                || !string.Equals(targetName, "Beach", StringComparison.OrdinalIgnoreCase))
+                return null;
+            return "当前不在海滩（Beach）内，联机模式下在图外看不到东边木桥有没有修好，暂时无法直接规划到海滩东侧（潮池）坐标。请先 travel_to Beach 进海滩确认后再过去";
         }
 
         /// <summary>目标为女巫沼泽相关地图（WitchSwamp/WitchWarpCave/WitchHut）且铁路山体滑坡或女巫雕像未解除时，给出原因和下一步；否则返回 null。</summary>
@@ -940,6 +990,13 @@ namespace BlindWhaleFarmer
         internal static bool IsTargetAreaMatch(int nextArea, int targetArea) =>
             targetArea == 0 || nextArea == 0 || nextArea == targetArea;
 
+        /// <summary>
+        /// 联机农工不在 IslandNorth 时，占位地图未应用 Island_Bridge_Repaired（IslandNorth.cs:109 矩形 (31,52,4,3) 仍为断桥）；
+        /// 若信件已确认桥修好，区域连通性规划放行该桥面区域，进图后由服务端同步的真实地图寻路。主机/单人 bridgeFixed 已同步，不走此分支。
+        /// </summary>
+        internal static bool IsIslandNorthRepairedBridgeTile(int x, int y, bool treatUnpatchedBridgePassable) =>
+            treatUnpatchedBridgePassable && x >= 31 && x <= 34 && y >= 52 && y <= 54;
+
         private static int[,] GetAreaGrid(GameLocation loc)
         {
             string key = loc.NameOrUniqueName;
@@ -954,8 +1011,11 @@ namespace BlindWhaleFarmer
                 return null;
             // 机关门能踩开，岩浆能浇冷。区域规划允许经过它们，实际通行由 TakeExit 寻路处理。
             var gateTiles = volcano?.dwarfGates.Select(g => g.tilePosition.Value + new Point(0, 1)).ToHashSet();
+            bool unpatchedIslandBridge = loc is StardewValley.Locations.IslandNorth inorthGrid
+                && !inorthGrid.bridgeFixed.Value && IslandNorthBridgeFixed(inorthGrid);
             var grid = ComputeComponents(w, h, (x, y) => gateTiles?.Contains(new Point(x, y)) == true
                 || (volcano is { level.Value: not 5, waterTiles: not null } && volcano.waterTiles[x, y])
+                || IsIslandNorthRepairedBridgeTile(x, y, unpatchedIslandBridge)
                 || StaticTerrainPassable(loc, x, y));
             AreaCache[key] = (loc.Map, grid, doorMask, gateCount);
             return grid;
@@ -976,7 +1036,7 @@ namespace BlindWhaleFarmer
                         ((rr.witchStatueGone.Value || Game1.MasterPlayer?.mailReceived.Contains("witchStatueGone") == true) ? 1L : 0L)
                         | (rr.getTileIndexAt(54, 35, "Buildings", "untitled tile sheet") != 287 ? 2L : 0L),
                     StardewValley.Locations.IslandNorth inorth =>
-                        (inorth.bridgeFixed.Value ? 1L : 0L) | (inorth.caveOpened.Value ? 2L : 0L),
+                        (IslandNorthBridgeFixed(inorth) ? 1L : 0L) | (IslandNorthCaveOpened(inorth) ? 2L : 0L),
                     StardewValley.Locations.Beach beach =>
                         beach.bridgeFixed.Value ? 1L : 0L,
                     _ => 0

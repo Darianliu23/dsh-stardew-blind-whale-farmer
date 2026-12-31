@@ -885,6 +885,171 @@ partial class Program
         Check(racActive.Contains("熏大海参") && racActive.Contains("1/1") && racActive.Contains("大蒜 x5") && racActive.Contains("2/5") && racActive.Contains("donate"),
             "浣熊活跃轮次列出所需风味物品与背包数量：" + racActive);
 
+        // 联机农工离开 Forest 时 forest.stumpFixed / characters 不同步，需结合 NetWorldState 与信件判断
+        var isStumpFixedM = tActions.GetMethods(Any).Single(m => m.Name == "IsRaccoonStumpFixed" && m.GetParameters().Length == 8);
+        bool StumpFixed(bool locFixed = false, bool worldFixed = false, bool masterMail = false, bool playerMail = false,
+            int timesFed = 0, int season = -1, bool mr = false, bool mrs = false)
+            => (bool)isStumpFixedM.Invoke(null, new object[] { locFixed, worldFixed, masterMail, playerMail, timesFed, season, mr, mrs });
+        Check(!StumpFixed(), "未修树桩时所有标志均为 false");
+        Check(StumpFixed(worldFixed: true), "联机主机刚修好当天（forestStumpFixed 已同步，farmhand 占位 forest.stumpFixed=false）判为已修好");
+        Check(StumpFixed(masterMail: true), "主机已收/明早将收 raccoonMovedIn 时判为已修好");
+        Check(StumpFixed(playerMail: true), "本地玩家已收/明早将收 raccoonMovedIn 时判为已修好");
+        Check(StumpFixed(timesFed: 1), "已有交付轮次时判为已修好");
+        Check(StumpFixed(season: 0), "已初始化浣熊需求季节时判为已修好");
+        Check(StumpFixed(mr: true) && StumpFixed(mrs: true) && StumpFixed(locFixed: true), "本地 Forest 标志或浣熊实体存在时判为已修好");
+
+        var isMrAvailM = tActions.GetMethod("IsMrRaccoonAvailable", Any);
+        bool MrAvail(bool entity = false, bool masterRecv = false, bool playerRecv = false, int fed = 0, int season = -1)
+            => (bool)isMrAvailM.Invoke(null, new object[] { entity, masterRecv, playerRecv, fed, season });
+        Check(!MrAvail(), "刚修好当天未收到 raccoonMovedIn 信件前，浣熊先生尚未搬入");
+        Check(MrAvail(masterRecv: true) && MrAvail(playerRecv: true), "次日收到 raccoonMovedIn 后，农工在森林外也能识别浣熊先生已搬入");
+        Check(MrAvail(fed: 1) && MrAvail(season: 2) && MrAvail(entity: true), "已有进度或实体在场时识别浣熊先生可用");
+
+        var isMrsAvailM = tActions.GetMethod("IsMrsRaccoonAvailable", Any);
+        bool MrsAvail(bool entity = false, bool mrAvail = true, int fed = 0, int lastDay = 0, int daysSince = 0)
+            => (bool)isMrsAvailM.Invoke(null, new object[] { entity, mrAvail, fed, lastDay, daysSince });
+        Check(!MrsAvail(mrAvail: false, fed: 2), "浣熊先生未搬入且无实体时不认为浣熊太太已开店");
+        Check(!MrsAvail(fed: 1, lastDay: 50, daysSince: 6), "完成 1 轮且未满 7 天时不认为浣熊太太已开店");
+        Check(MrsAvail(fed: 1, lastDay: 50, daysSince: 7), "完成 1 轮且满 7 天时（对照 Forest.cs:598）识别浣熊太太已开店");
+        Check(MrsAvail(fed: 2, lastDay: 60, daysSince: 1), "完成超过 1 轮时识别浣熊太太已开店");
+        Check(MrsAvail(entity: true, mrAvail: false), "实体在场时识别浣熊太太已开店");
+
+        var isTreeFallenM = tActions.GetMethod("IsRaccoonTreeFallen", Any);
+        Check(!(bool)isTreeFallenM.Invoke(null, new object[] { false, false })
+            && (bool)isTreeFallenM.Invoke(null, new object[] { true, false })
+            && (bool)isTreeFallenM.Invoke(null, new object[] { false, true }),
+            "IsRaccoonTreeFallen 识别大树倒下与已修树桩");
+
+        var ignoreFixM = tActions.GetMethod("ShouldIgnoreFixRaccoonStumpAction", Any);
+        Check((bool)ignoreFixM.Invoke(null, new object[] { "FixRaccoonStump", true })
+            && (bool)ignoreFixM.Invoke(null, new object[] { "FixRaccoonStump extra", true })
+            && !(bool)ignoreFixM.Invoke(null, new object[] { "FixRaccoonStump", false })
+            && !(bool)ignoreFixM.Invoke(null, new object[] { "Blacksmith", true })
+            && !(bool)ignoreFixM.Invoke(null, new object[] { null, true }),
+            "ShouldIgnoreFixRaccoonStumpAction 仅在修好后忽略 FixRaccoonStump");
+
+        var q134M = tActions.GetMethod("RaccoonQuest134HowTo", Any);
+        string q134Unfixed = (string)q134M.Invoke(null, new object[] { false });
+        string q134Fixed = (string)q134M.Invoke(null, new object[] { true });
+        Check(q134Unfixed.Contains("100 个硬木") && q134Unfixed.Contains("action=fix")
+            && q134Fixed.Contains("已经修好") && !q134Fixed.Contains("action=fix"),
+            "任务 134 提示随大树桩是否已修好切换：" + q134Fixed);
+
+        // 联机农工非常驻地图占位对象防护：大原木可信度、姜岛信件兜底、鹦鹉状态与考察站提示
+        var canTrustLocM = tActions.GetMethod("CanTrustLocationDynamicState", Any);
+        bool CanTrustLoc(bool master, bool active) => (bool)canTrustLocM.Invoke(null, new object[] { master, active });
+        Check(CanTrustLoc(true, false) && CanTrustLoc(true, true), "主机/单人始终信任地图动态状态");
+        Check(CanTrustLoc(false, true) && !CanTrustLoc(false, false), "联机农工仅在活动同步地图中信任地图动态状态");
+
+        var tExits = asm.GetType("BlindWhaleFarmer.Exits");
+        var isIslandUpM = tExits.GetMethod("IsIslandUpgradeUnlocked", Any);
+        bool IslandUp(bool field, bool masterMail, bool playerMail = false) =>
+            (bool)isIslandUpM.Invoke(null, new object[] { field, masterMail, playerMail });
+        Check(!IslandUp(false, false, false), "姜岛升级字段与信件均未置位时返回 false");
+        Check(IslandUp(true, false, false) && IslandUp(false, true, false) && IslandUp(false, false, true),
+            "姜岛升级字段或主机/本地玩家信件任一为 true 时返回 true");
+        var bridgeTileM = tExits.GetMethod("IsIslandNorthRepairedBridgeTile", Any);
+        bool BridgeTile(int x, int y, bool unpatched) => (bool)bridgeTileM.Invoke(null, new object[] { x, y, unpatched });
+        Check(BridgeTile(31, 52, true) && BridgeTile(34, 54, true) && !BridgeTile(30, 53, true) && !BridgeTile(35, 53, true) && !BridgeTile(32, 53, false),
+            "联机农工未进岛北且信件确认桥修好时，区域连通规划仅放行 (31..34, 52..54) 桥面");
+
+        var parrotMailM = tActions.GetMethod("ParrotCompletionMail", Any);
+        string ParrotMail(string name) => (string)parrotMailM.Invoke(null, new object[] { name });
+        Check(ParrotMail("Hut") == "Island_FirstParrot"
+            && ParrotMail("Turtle") == "Island_Turtle"
+            && ParrotMail("Resort") == "Island_Resort"
+            && ParrotMail("House") == "Island_UpgradeHouse"
+            && ParrotMail("House_Mailbox") == "Island_UpgradeHouse_Mailbox"
+            && ParrotMail("Obelisk") == "Island_W_Obelisk"
+            && ParrotMail("ParrotPlatforms") == "Island_UpgradeParrotPlatform"
+            && ParrotMail("Bridge") == "Island_UpgradeBridge"
+            && ParrotMail("Trader") == "Island_UpgradeTrader"
+            && ParrotMail("VolcanoBridge") == "Island_VolcanoBridge"
+            && ParrotMail("VolcanoShortcutOut") == "Island_VolcanoShortcutOut"
+            && ParrotMail("CustomModParrot") == null,
+            "ParrotCompletionMail 完整映射 11 只原版鹦鹉完成信件且未知模组鹦鹉返回 null");
+
+        var evalParrotM = tActions.GetMethod("EvaluateParrotStatus", Any);
+        string EvalParrot(bool stateDone, bool cbDone, bool hasMail, bool hasKey, bool trusted) =>
+            evalParrotM.Invoke(null, new object[] { stateDone, cbDone, hasMail, hasKey, trusted }).ToString();
+        Check(EvalParrot(false, false, true, true, false) == "Done", "农工图外原版鹦鹉有完成信件即判 Done");
+        Check(EvalParrot(false, false, false, true, false) == "Open", "农工图外原版鹦鹉无完成信件判 Open");
+        Check(EvalParrot(false, false, false, false, false) == "UnverifiedRemote", "农工图外无信件映射的模组鹦鹉判 UnverifiedRemote");
+        Check(EvalParrot(false, false, false, false, true) == "Open", "进图或主机下无信件映射的模组鹦鹉判 Open");
+        Check(EvalParrot(true, false, false, false, true) == "Done" && EvalParrot(false, true, false, false, true) == "Done",
+            "实体状态或回调已完成时判 Done");
+
+        var fieldOfficeUnavailM = tActions.GetMethod("FormatFieldOfficeUnavailableStatus", Any);
+        string foUnavail = (string)fieldOfficeUnavailM.Invoke(null, new object[] { false });
+        string foDoneUnavail = (string)fieldOfficeUnavailM.Invoke(null, new object[] { true });
+        Check(foUnavail.Contains("要到考察站里才看得到进度") && !foUnavail.Contains("0/11"),
+            "农工不在考察站时不误报 0/11：" + foUnavail);
+        Check(foDoneUnavail.Contains("已经全部完成") && foDoneUnavail.Contains("考察站"),
+            "农工不在考察站且已知完成时给出明确说明：" + foDoneUnavail);
+
+        // 第 17 轮：FeedParrot 同坐标精确按名查找（House_Mailbox 与 House 同在 IslandWest (81,40)）
+        var findPerchM = tActions.GetMethod("FindMatchingParrotPerchIndex", Any);
+        int FindPerch(IReadOnlyList<(string upgradeName, Point tile)> list, string wantName, Point wantTile) =>
+            (int)findPerchM.Invoke(null, new object[] { list, wantName, wantTile });
+        var islandWestPerches = new List<(string upgradeName, Point tile)>
+        {
+            ("Obelisk", new Point(72, 37)),
+            ("House_Mailbox", new Point(81, 40)),
+            ("House", new Point(81, 40)),
+            ("ParrotPlatforms", new Point(72, 10))
+        };
+        Check(FindPerch(islandWestPerches, "House", new Point(81, 40)) == 2,
+            "House_Mailbox 在前、House 在后且同坐标 (81,40) 时，查找 House 命中索引 2 而非信箱");
+        Check(FindPerch(islandWestPerches, "House_Mailbox", new Point(81, 40)) == 1,
+            "查找 House_Mailbox 命中索引 1");
+        Check(FindPerch(islandWestPerches, "", new Point(81, 40)) == 1
+            && FindPerch(islandWestPerches, null, new Point(72, 10)) == 3,
+            "目标名字为空时退回按坐标匹配");
+        Check(FindPerch(islandWestPerches, "Missing", new Point(81, 40)) == -1
+            && FindPerch(islandWestPerches, "", new Point(99, 99)) == -1
+            && FindPerch(new List<(string, Point)>(), "House", new Point(81, 40)) == -1,
+            "名字不匹配时不退回同坐标错认，空名字无匹配坐标或空列表均返回 -1");
+        var parrotsSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "GameActions.Parrots.cs"));
+        Check(parrotsSrc.Contains("if (idx < 0)") && parrotsSrc.Contains("没有找到目标鹦鹉"),
+            "FeedParrot 找不到目标鹦鹉时返回 Fail，不再误报已经解锁好了");
+
+        // 第 17 轮：Util.EnumerateWithLiveCurrent 共用活动地图替换逻辑
+        var tUtilLive = asm.GetType("BlindWhaleFarmer.Util");
+        var enumLiveM = tUtilLive.GetMethod("EnumerateWithLiveCurrent", Any).MakeGenericMethod(typeof(string[]));
+        List<string[]> EnumLive(IEnumerable<string[]> locs, string[] cur, bool includeMissing = false) =>
+            ((IEnumerable<string[]>)enumLiveM.Invoke(null, new object[] { locs, cur, new Func<string[], string>(x => x[0]), includeMissing })).ToList();
+        var phFarm = new[] { "Farm", "live" };
+        var phMountain = new[] { "Mountain", "placeholder" };
+        var phTown = new[] { "Town", "placeholder" };
+        var liveMountain = new[] { "Mountain", "live" };
+        var mineLevel = new[] { "UndergroundMine5", "live" };
+        var volcanoLevel = new[] { "VolcanoDungeon0", "live" };
+        var resReplaced = EnumLive(new[] { phFarm, phMountain, phTown }, liveMountain, false);
+        Check(resReplaced.Count == 3 && ReferenceEquals(resReplaced[0], phFarm) && ReferenceEquals(resReplaced[1], liveMountain) && ReferenceEquals(resReplaced[2], phTown),
+            "EnumerateWithLiveCurrent 原位把同名占位对象替换为当前活动地图，不改顺序也不重复");
+        var resMine = EnumLive(new[] { phFarm, phMountain }, mineLevel, false);
+        Check(resMine.Count == 2 && !resMine.Any(x => x[0] == "UndergroundMine5"),
+            "默认 includeMissingCurrent=false 时不把矿洞层等不在列表里的当前图乱加进顶层遍历");
+        var resVolcano = EnumLive(new[] { phFarm, phMountain }, volcanoLevel, true);
+        Check(resVolcano.Count == 3 && ReferenceEquals(resVolcano[2], volcanoLevel),
+            "includeMissingCurrent=true 时追加不在列表里的当前图（如火山生成层）");
+        var resHostSame = EnumLive(new[] { phFarm, phMountain }, phMountain, true);
+        Check(resHostSame.Count == 2 && ReferenceEquals(resHostSame[1], phMountain),
+            "主机/单人当前图已在列表中时不会重复追加");
+
+        // 第 17 轮：联机农工图外规划海滩东侧（潮池）坐标时的明确提示
+        var beachHintM = tExits.GetMethod("BeachEastBridgeUnknownReason", Any);
+        string BeachHint(string target, bool hasTile, bool trust, bool reachable) =>
+            (string)beachHintM.Invoke(null, new object[] { target, hasTile, trust, reachable });
+        Check((BeachHint("Beach", true, false, true) ?? "").Contains("travel_to Beach")
+            && !(BeachHint("Beach", true, false, true) ?? "").Contains("已修好"),
+            "农工不在海滩且海滩可达、目标格不通时提示先去海滩确认，不假设桥已修好");
+        Check(BeachHint("Beach", true, true, true) == null
+            && BeachHint("Beach", false, false, true) == null
+            && BeachHint("Beach", true, false, false) == null
+            && BeachHint("Town", true, false, true) == null,
+            "主机/已在海滩内/无目标格/海滩本身不可达/非海滩时不误触发提示");
+
         // 垃圾熊：认名字、为什么见不到、它要什么
         bool Bear(string n) => (bool)tActions.GetMethod("IsTrashBearName", Any).Invoke(null, new object[] { n });
         Check(Bear("垃圾熊") && Bear("垃圾清理熊") && Bear("TrashBear") && Bear("Trash Bear") && !Bear("熊") && !Bear("Raccoon") && !Bear("垃圾桶") && !Bear(null), "IsTrashBearName 认中英文名，不误伤别人");
@@ -1145,7 +1310,7 @@ partial class Program
             Check(Clue(1010).Contains("IslandNorth (27,28)") && Clue(1010).Contains("鸵鸟蛋"), "日记残页 #10 解析出 IslandNorth (27,28) 鸵鸟蛋");
             Check(Clue(16).Contains("Railroad (12,38)"), "秘密纸条 #16 解析出 Railroad (12,38)");
             Check(Clue(1004).Contains("IslandWest (18,42)") && Clue(1006).Contains("IslandWest (104,74)"), "日记残页 #4/#6 解析出 IslandWest 坐标");
-            Check(Clue(1002).Contains("IslandSecret (82,83)"), "日记残页 #2 解析出 IslandSecret (82,83)");
+            Check(Clue(1002) == null, "日记残页 #2（黄貂鱼文字残页，非藏宝图）不拼接废弃地图 IslandSecret 挖掘坐标");
             Check(Clue(1) == null, "普通文字纸条 #1 不额外拼接藏宝图说明");
 
             string GlobalDig(int[] seen, params string[] done) =>
@@ -1154,6 +1319,8 @@ partial class Program
                 (string)mDigLocal.Invoke(null, new object[] { locName, seen, (Func<string, bool>)(m => done.Contains(m)) });
 
             Check(GlobalDig(Array.Empty<int>()) == null, "未读任何藏宝纸条时不提示");
+            Check(GlobalDig(new[] { 1002 }) == null && LocalDig("IslandSecret", new[] { 1002 }) == null,
+                "只读日记残页 #2 时不输出任何挖掘藏宝点提示");
             string allThree = GlobalDig(new[] { 17, 18, 1010 });
             Check(allThree.Contains("Town (98,5)") && allThree.Contains("Desert (40,55)") && allThree.Contains("IslandNorth (27,28)"),
                 "读过 #17/#18/#1010 后全局提示包含全部三处挖掘坐标：" + Shorten(allThree));
