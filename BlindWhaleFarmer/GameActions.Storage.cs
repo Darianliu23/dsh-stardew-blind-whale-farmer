@@ -416,8 +416,24 @@ namespace BlindWhaleFarmer
             }
             var groups = ClusterChestTiles(PlayerChests(Loc).Where(c => IsStorageChest(c.chest)).Select(c => c.tile));
             var canPlace = StoragePlacementCheck(Loc, Player.Items[index], Player.TilePoint);
-            var spot = StorageExpansion(StorageGroupAt(groups, anchor), canPlace).Values.SelectMany(tiles => tiles)
-                .OrderBy(p => Util.Manhattan(p, Player.TilePoint)).Select(p => (Point?)p).FirstOrDefault();
+            var passCache = new Dictionary<Point, bool>();
+            bool Pass(Point p)
+            {
+                if (!passCache.TryGetValue(p, out bool ok))
+                    passCache[p] = ok = Pathfinder.IsPassable(Loc, p.X, p.Y);
+                return ok;
+            }
+            var rawSpots = StorageExpansion(StorageGroupAt(groups, anchor), canPlace).Values.SelectMany(tiles => tiles);
+            var spot = OrderNearStorageCandidates(
+                rawSpots,
+                Player.TilePoint,
+                p => Loc.terrainFeatures.TryGetValue(new Vector2(p.X, p.Y), out var tf) && tf is StardewValley.TerrainFeatures.Flooring,
+                p => IsCorridorBottleneckTile(
+                    Pass(new Point(p.X, p.Y - 1)),
+                    Pass(new Point(p.X, p.Y + 1)),
+                    Pass(new Point(p.X - 1, p.Y)),
+                    Pass(new Point(p.X + 1, p.Y))))
+                .Select(p => (Point?)p).FirstOrDefault();
             if (spot is not Point tile)
             {
                 yield return ActionResult.Fail($"锚点 ({anchor.X},{anchor.Y}) 这一片周围没有能放箱子的空位，用 storage_info 查位置或换个锚点");

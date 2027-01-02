@@ -28,6 +28,170 @@ namespace BlindWhaleFarmer
             return $"；热带咖喱食谱在姜岛南边度假村酒吧 IslandSouth (14,22) 买（2000g，open_shop shop_id=ResortBar）{today}";
         }
 
+        // 无法直接从 Data/CraftingRecipes 技能/好感字段或 Data/Shops 商店数据算出来的少量特殊制作配方来源（逐条核自 sdv-src 与 Content/Data、Strings）
+        internal static readonly Dictionary<string, string> SpecialCraftingRecipeSources = new(StringComparer.OrdinalIgnoreCase)
+        {
+            // 四项核心完美度配方（Farmer.cs:3641-3643 + mail RarecrowSociety; IslandWest.cs:343-358 / Event.cs:10947 / NPCNames:Birdie; IslandFieldOffice.cs:394-496 + FieldOfficeFinale; SpecialOrders Gunther + guntherBones）
+            ["Deluxe Scarecrow"] = "集齐全部 8 个珍奇乌鸦后次日收信解锁",
+            ["Fairy Dust"] = "完成姜岛西边海盗妻子贝啼的任务解锁",
+            ["Ostrich Incubator"] = "姜岛北边考察站（IslandFieldOffice）捐齐全部 11 件化石并完成 2 项问卷后解锁",
+            ["Bone Mill"] = "完成镇上特别订单板冈瑟“历史的碎片”（收集 100 骨头碎片）后次日收信解锁",
+            // 其余镇上特别订单板奖励配方（逐条核自 Data/SpecialOrders、Strings/SpecialOrderStrings.zh-CN、Data/mail.zh-CN）
+            ["Mini-Obelisk"] = "完成镇上特别订单板法师“奇特物质”后次日收信解锁",
+            ["Monster Musk"] = "完成镇上特别订单板法师“五彩胶冻”后次日收信解锁",
+            ["Geode Crusher"] = "完成镇上特别订单板克林特“洞穴巡查”后次日收信解锁",
+            ["Solar Panel"] = "完成镇上特别订单板卡洛琳“岛屿食材”后次日收信解锁",
+            ["Farm Computer"] = "完成镇上特别订单板德米特里厄斯“水生物泛滥”或“生态平衡”后次日收信解锁",
+            ["Fiber Seeds"] = "完成镇上特别订单板莱纳斯“社区清理”后次日收信解锁",
+            ["Stone Chest"] = "完成镇上特别订单板罗宾“罗宾的资源活动”后次日收信解锁",
+            ["Quality Bobber"] = "完成镇上特别订单板威利“需要多汁的虫子！”后解锁",
+            // 精通山洞 8 项配方（MasteryTrackerMenu.cs:38-143, 256-258）
+            ["Anvil"] = "五项技能全 10 级后在煤矿森林精通山洞领战斗精通解锁",
+            ["Mini-Forge"] = "五项技能全 10 级后在煤矿森林精通山洞领战斗精通解锁",
+            ["Heavy Furnace"] = "五项技能全 10 级后在煤矿森林精通山洞领采矿精通解锁",
+            ["Statue Of The Dwarf King"] = "五项技能全 10 级后在煤矿森林精通山洞领采矿精通解锁",
+            ["Statue Of Blessings"] = "五项技能全 10 级后在煤矿森林精通山洞领耕种精通解锁",
+            ["Mystic Tree Seed"] = "五项技能全 10 级后在煤矿森林精通山洞领采集精通解锁",
+            ["Treasure Totem"] = "五项技能全 10 级后在煤矿森林精通山洞领采集精通解锁",
+            ["Challenge Bait"] = "五项技能全 10 级后在煤矿森林精通山洞领钓鱼精通解锁",
+        };
+
+        private static readonly string[] KeyCraftingSourcePriority =
+            { "Deluxe Scarecrow", "Fairy Dust", "Ostrich Incubator", "Bone Mill" };
+
+        private static readonly Dictionary<string, string> CraftingShopNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Carpenter"] = "木匠铺（ScienceHouse）",
+            ["SeedShop"] = "皮埃尔杂货店（SeedShop）",
+            ["FishShop"] = "威利鱼店（FishShop）",
+            ["AnimalShop"] = "玛妮牧场（AnimalShop）",
+            ["Blacksmith"] = "铁匠铺（Blacksmith）",
+            ["Saloon"] = "星之果实餐吧（Saloon）",
+            ["Dwarf"] = "矿洞矮人（Mine）",
+            ["ShadowShop"] = "下水道科罗布斯（Sewer）",
+            ["DesertTrade"] = "沙漠商人（Desert）",
+            ["IslandTrade"] = "姜岛商人（IslandNorth）",
+            ["QiGemShop"] = "齐先生核桃房（QiNutRoom）",
+            ["VolcanoShop"] = "火山 5 层矮人（VolcanoDungeon5）",
+            ["Traveler"] = "旅行货车（煤矿森林周五/周日）",
+            ["Festival_SpiritEve"] = "万灵节摊位",
+            ["Festival_SpiritsEve_Pierre"] = "万灵节皮埃尔摊位",
+            ["Festival_FlowerDance"] = "花舞节摊位",
+            ["Festival_FlowerDance_Pierre"] = "花舞节皮埃尔摊位",
+            ["Festival_IceFestival"] = "冰雪节摊位",
+            ["Festival_StardewValleyFair_StarTokens"] = "展览会星星币摊位",
+            ["DesertFestival_CalicoEggMerchant"] = "沙漠节三花蛋商人",
+        };
+
+        /// <summary>纯逻辑：解析 CraftingRecipes 第 5 段条件字段（技能等级 / 好感来信）。</summary>
+        internal static string ParseRecipeConditionSource(string conditionField, Func<string, string> npcNameLookup = null)
+        {
+            if (string.IsNullOrWhiteSpace(conditionField))
+                return null;
+            string[] parts = conditionField.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+                return null;
+            string head = parts[0].ToLowerInvariant();
+            if (head == "default")
+                return "开局默认自带";
+            static string SkillZh(string s) => s?.ToLowerInvariant() switch
+            {
+                "farming" => "耕种",
+                "fishing" => "钓鱼",
+                "foraging" => "采集",
+                "mining" => "采矿",
+                "combat" => "战斗",
+                _ => null
+            };
+            if (head == "s" && parts.Length >= 3 && SkillZh(parts[1]) is string sk1 && int.TryParse(parts[2], out int lv1))
+                return $"{sk1} {lv1} 级解锁";
+            if (parts.Length >= 2 && SkillZh(head) is string sk2 && int.TryParse(parts[1], out int lv2))
+                return $"{sk2} {lv2} 级解锁";
+            if (head == "f" && parts.Length >= 3 && int.TryParse(parts[2], out int hearts))
+            {
+                string npc = npcNameLookup?.Invoke(parts[1]) ?? parts[1];
+                return $"{npc} {hearts} 心好感后收信解锁";
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 结合游戏实时数据（Data/CraftingRecipes 技能与好感字段、Data/Shops 配方商品）和少量不可推导表，返回单个制作配方的简短来源说明；查不到返回 null。
+        /// </summary>
+        internal static string DescribeCraftingRecipeSource(string recipeKey)
+        {
+            if (string.IsNullOrWhiteSpace(recipeKey))
+                return null;
+            // 1. Data/CraftingRecipes 技能 / 好感条件
+            if (CraftingRecipe.craftingRecipes != null && CraftingRecipe.craftingRecipes.TryGetValue(recipeKey, out string raw))
+            {
+                string[] fields = raw.Split('/');
+                if (ParseRecipeConditionSource(ArgUtility.Get(fields, 4), name => Game1.getCharacterFromName(name)?.displayName ?? name) is string condSrc)
+                    return condSrc;
+                // 2. Data/Shops 实时扫描（匹配 IsRecipe 且产出物 QualifiedItemId 吻合）
+                string outId = ArgUtility.SplitBySpaceAndGet(ArgUtility.Get(fields, 2), 0);
+                bool big = ArgUtility.Get(fields, 3)?.Equals("true", StringComparison.OrdinalIgnoreCase) == true;
+                if (!string.IsNullOrEmpty(outId))
+                {
+                    string qualified = outId.StartsWith("(") ? outId : (big ? "(BC)" : "(O)") + outId;
+                    try
+                    {
+                        foreach (var (shopId, shopData) in DataLoader.Shops(Game1.content))
+                        {
+                            if (shopData?.Items == null)
+                                continue;
+                            var hit = shopData.Items.FirstOrDefault(it => it != null && it.IsRecipe
+                                && (string.Equals(it.ItemId, qualified, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(it.ItemId, outId, StringComparison.OrdinalIgnoreCase)));
+                            if (hit == null)
+                                continue;
+                            string shopLabel = CraftingShopNames.TryGetValue(shopId, out string zh) ? zh : shopId;
+                            if (!string.IsNullOrEmpty(hit.TradeItemId))
+                            {
+                                string tradeName = ItemRegistry.GetDataOrErrorItem(hit.TradeItemId)?.DisplayName ?? hit.TradeItemId;
+                                int qty = hit.TradeItemAmount > 0 ? hit.TradeItemAmount : 1;
+                                return $"在{shopLabel}用 {tradeName}x{qty} 换配方";
+                            }
+                            string unit = shopData.Currency switch { 1 => "星星币", 2 => "齐币", 4 => "齐钻", _ => "g" };
+                            return hit.Price > 0 ? $"在{shopLabel}花 {hit.Price}{unit} 买配方" : $"在{shopLabel}买配方";
+                        }
+                    }
+                    catch
+                    {
+                        // 离线单测或数据未载入时跳过商店扫描，回退小表
+                    }
+                }
+            }
+            // 3. 无法从技能/好感/商店数据推导的特殊来源小表
+            return SpecialCraftingRecipeSources.TryGetValue(recipeKey, out string special) ? special : null;
+        }
+
+        /// <summary>纯逻辑：在完美度报告中为未学会的制作配方精选并格式化简短来源（优先 4 项易卡点配方，上限 maxItems，已学会的不传入故不显示）。</summary>
+        internal static string FormatUnlearnedCraftingSources(
+            IReadOnlyList<(string key, string displayName, string source)> unlearnedWithSources,
+            int maxItems,
+            bool showDetailHint)
+        {
+            if (unlearnedWithSources == null || unlearnedWithSources.Count == 0 || maxItems <= 0)
+                return null;
+            var picked = unlearnedWithSources
+                .Where(x => !string.IsNullOrWhiteSpace(x.source))
+                .OrderBy(x =>
+                {
+                    int idx = Array.FindIndex(KeyCraftingSourcePriority, k => k.Equals(x.key, StringComparison.OrdinalIgnoreCase));
+                    return idx >= 0 ? idx : (SpecialCraftingRecipeSources.ContainsKey(x.key) ? 100 : 200);
+                })
+                .Take(maxItems)
+                .ToList();
+            if (picked.Count == 0)
+                return null;
+            string body = string.Join("；", picked.Select(x => $"{x.displayName}（{x.source}）"));
+            string tail = unlearnedWithSources.Count > picked.Count
+                ? (showDetailHint ? "（查其余未学会配方来源可直接试 craft 配方名 或看 perfection detail=crafting）" : "（查其余未学会配方来源可直接试 craft 配方名）")
+                : "";
+            return $"；部分来源：{body}{tail}";
+        }
+
         private static string Names(List<string> list, int max = 25) =>
             list.Count == 0 ? "无" : string.Join("、", list.Take(max)) + (list.Count > max ? $" 等 {list.Count} 项" : "");
 
@@ -125,6 +289,7 @@ namespace BlindWhaleFarmer
 
             // 制作
             var craftNotLearned = new List<string>();
+            var craftNotLearnedWithSources = new List<(string key, string displayName, string source)>();
             var craftNotMade = new List<string>();
             foreach (string key in CraftingRecipe.craftingRecipes.Keys)
             {
@@ -132,14 +297,23 @@ namespace BlindWhaleFarmer
                     continue;
                 string name = new CraftingRecipe(key, false).DisplayName;
                 if (!who.craftingRecipes.TryGetValue(key, out int made))
+                {
                     craftNotLearned.Add(name);
+                    if (DescribeCraftingRecipeSource(key) is string src)
+                        craftNotLearnedWithSources.Add((key, name, src));
+                }
                 else if (made <= 0)
                     craftNotMade.Add(name);
             }
             int craftTotal = CraftingRecipe.craftingRecipes.Count - 1, craftMax = d == "crafting" ? 200 : 12;
+            string craftSourceHint = FormatUnlearnedCraftingSources(
+                craftNotLearnedWithSources,
+                maxItems: d == "crafting" ? 8 : 4,
+                showDetailHint: d != "crafting");
             sb.AppendLine($"- 制作（10%）：{craftTotal - craftNotLearned.Count - craftNotMade.Count}/{craftTotal}"
                 + (craftNotMade.Count > 0 ? "；会做没做过：" + Names(craftNotMade, craftMax) : "")
-                + (craftNotLearned.Count > 0 ? "；还没学会：" + Names(craftNotLearned, craftMax) : ""));
+                + (craftNotLearned.Count > 0 ? "；还没学会：" + Names(craftNotLearned, craftMax) : "")
+                + (craftSourceHint ?? ""));
 
             // 钓鱼
             var notCaught = new List<string>();

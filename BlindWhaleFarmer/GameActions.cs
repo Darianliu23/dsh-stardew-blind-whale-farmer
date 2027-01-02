@@ -1898,6 +1898,11 @@ namespace BlindWhaleFarmer
                 o.Fail(jojaReason);
                 yield break;
             }
+            if (Exits.AdventureGuildBlockedReason(targetName, Loc, Player) is string guildReason)
+            {
+                o.Fail(guildReason);
+                yield break;
+            }
             if (Exits.BathHouseBlockedReason(
                     targetName,
                     Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mtBath && Pathfinder.IsMountainRailroadBlocked(mtBath),
@@ -2638,10 +2643,11 @@ namespace BlindWhaleFarmer
         /// 是否直接走 GameLocation.performAction 触发门类出口，绕开 GameLocation.checkAction 里对门正南格 (x, y+1)
         /// 上 NPC/马 的优先拦截（骑马到门口下马后马正好停在 (x, y+1)，checkAction 会触发 horse.checkAction 重新上马，
         /// 导致永远进不去铁匠铺/杂货店等门，且失败后再次下马留在门口形成死循环）。
-        /// 法师塔未解锁（Forest.checkAction 拦截 901 号瓦片）与废墟 Joja 门（Town.checkAction 拦截 2000-2033）保留走 checkAction。
+        /// 法师塔未解锁（Forest.checkAction 拦截 901 号瓦片）、废墟 Joja 门（Town.checkAction 拦截 1913-2033）与
+        /// 未取得入会资格的冒险家公会门（Mountain.checkAction 拦截 1136 号瓦片）保留走 checkAction。
         /// </summary>
-        internal static bool ShouldUsePerformActionForDoor(string action, bool isLockedWizardTower, bool isDestroyedJojaDoor)
-            => !string.IsNullOrEmpty(action) && !isLockedWizardTower && !isDestroyedJojaDoor;
+        internal static bool ShouldUsePerformActionForDoor(string action, bool isLockedWizardTower, bool isDestroyedJojaDoor, bool isLockedAdventureGuild = false)
+            => !string.IsNullOrEmpty(action) && !isLockedWizardTower && !isDestroyedJojaDoor && !isLockedAdventureGuild;
 
         /// <summary>
         /// 第一次用生锈的钥匙开下水道井盖时（GameLocation.performAction 的 EnterSewer），
@@ -2662,7 +2668,10 @@ namespace BlindWhaleFarmer
                 && !Forest.isWizardHouseUnlocked();
             bool isDestroyedJojaDoor = loc is Town town
                 && town.getTileIndexAt(tile, "Buildings", "Town") is 1913 or 1914 or 1945 or 1946 or 2000 or 2001 or 2032 or 2033;
-            if (ShouldUsePerformActionForDoor(action, isLockedWizardTower, isDestroyedJojaDoor))
+            bool isLockedAdventureGuild = loc is Mountain mountain
+                && mountain.getTileIndexAt(tile, "Buildings", "outdoors") == 1136
+                && !Exits.HasAdventureGuildAccess(Player);
+            if (ShouldUsePerformActionForDoor(action, isLockedWizardTower, isDestroyedJojaDoor, isLockedAdventureGuild))
                 loc.performAction(action, Player, tile);
             else
                 loc.checkAction(tile, Game1.viewport, Player);
@@ -3772,18 +3781,39 @@ namespace BlindWhaleFarmer
                 yield break;
             }
             var me = Player.TilePoint;
-            var spot = AutoPlaceSpot(Loc, Player.Items[idx], me, force, out string why);
-            if (spot is not Point p)
+            var autoItem = Player.Items[idx];
+            bool avoidRoad = IsAutoPlaceAvoidRoadItem(autoItem);
+            var spots = AutoPlaceCandidates(Loc, autoItem, me, force, out string why);
+            if (spots.Count == 0)
             {
-                yield return ActionResult.Fail($"你站在 ({me.X},{me.Y})，身边 8 格里没有能放 {Player.Items[idx].DisplayName} 的空位（{why}）。"
+                string rangeDesc = avoidRoad ? "附近 4 格内" : "身边 8 格里";
+                yield return ActionResult.Fail($"你站在 ({me.X},{me.Y})，{rangeDesc}没有能放 {autoItem.DisplayName} 的空位（{why}）。"
                     + "换个空旷的地方再放，或者给 x,y 指定位置");
                 yield break;
             }
-            string auto = $"没给坐标，在你身边 ({me.X},{me.Y}) 自动挑了 ({p.X},{p.Y})（你的{DirLabel(me, p)}边）";
-            foreach (var s in PlaceItem(itemSpec, p.X, p.Y, force))
-                yield return s is ActionResult { Ok: true } r ? ActionResult.Success(auto + "。" + StripResultPrefix(r.Message))
-                    : s is ActionResult { Ok: false } f ? ActionResult.Fail(auto + "，但没放成：" + StripResultPrefix(f.Message))
-                    : s;
+            string lastFail = null;
+            int maxTries = avoidRoad ? Math.Min(5, spots.Count) : 1;
+            for (int attempt = 0; attempt < maxTries; attempt++)
+            {
+                var cand = spots[attempt];
+                var p = cand.Tile;
+                string auto = FormatAutoPlacePrefix(me, p, avoidRoad, cand.Features);
+                ActionResult finalRes = null;
+                foreach (var s in PlaceItem(itemSpec, p.X, p.Y, force))
+                {
+                    if (s is ActionResult ar)
+                        finalRes = ar;
+                    else
+                        yield return s;
+                }
+                if (finalRes != null && finalRes.Ok)
+                {
+                    yield return ActionResult.Success(auto + "。" + StripResultPrefix(finalRes.Message));
+                    yield break;
+                }
+                lastFail = auto + "，但没放成：" + StripResultPrefix(finalRes?.Message ?? "未知原因");
+            }
+            yield return ActionResult.Fail(lastFail ?? $"在 ({me.X},{me.Y}) 附近自动摆放 {autoItem.DisplayName} 失败");
         }
 
         /// <summary>去掉结果开头的“成功：”“失败：”，好拼进别的句子里；不是这两个开头的原样返回，别把正文砍掉。</summary>
@@ -3809,15 +3839,19 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>
-        /// 身边 8 格里离玩家最近、能放、不违反摆放规矩（force 时不管规矩）的格子；没有就返回 null，why 说一句原因。
-        /// 判断和给了坐标时一样：先 PlaceableProblem（放不放得下），再 PlacementRuleProblem（合不合规矩）。
+        /// 自动选址候选列表：
+        /// - 箱子/机器等大件（IsAutoPlaceAvoidRoadItem）：扫描半径 1–4 格，先做便宜条件筛选与打分排序，再按分数从高到低复核站位/阻挡/寻路，
+        ///   共用可走缓存与单次可达范围（不调用 NearbyUnblockingSpot / MachineAreaHint），攒够 5 个合格格即停；
+        /// - 其余物品（稻草人、洒水器、楼梯、树液采集器、花盆、火把、标牌、地板、栅栏、炸弹、种子等）：保持 v1.1.60 身边 8 格顺序不变。
         /// </summary>
-        private static Point? AutoPlaceSpot(GameLocation loc, Item item, Point me, bool force, out string why)
+        private static List<AutoPlaceCandidate> AutoPlaceCandidates(GameLocation loc, Item item, Point me, bool force, out string why)
         {
+            var valid = new List<AutoPlaceCandidate>();
             int occupied = 0, rejected = 0;
             string firstOccupied = null, firstProblem = null;
             bool blocks = WillBlockMovement(item);
-            Dictionary<Point, bool> passableCache = blocks ? new Dictionary<Point, bool>() : null;
+            bool avoidRoad = IsAutoPlaceAvoidRoadItem(item);
+            Dictionary<Point, bool> passableCache = (blocks || avoidRoad) ? new Dictionary<Point, bool>() : null;
             HashSet<Point> anchors = blocks ? PlacementEscapeAnchors(loc) : null;
             bool Can(Point p)
             {
@@ -3825,39 +3859,206 @@ namespace BlindWhaleFarmer
                     passableCache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
                 return ok;
             }
-            var candidates = OrderAutoPlaceCandidates(me, IsChestItem(item) ? PlayerChests(loc).Select(c => c.tile) : null);
-            foreach (var t in candidates)
+
+            if (!avoidRoad)
             {
-                // 放不下的先跳过：规矩那一步要算可达范围，比较慢
-                if (PlaceableProblem(loc, item, t) is string full)
+                var candidates = OrderAutoPlaceCandidates(me, IsChestItem(item) ? PlayerChests(loc).Select(c => c.tile) : null);
+                foreach (var t in candidates)
                 {
-                    occupied++;
-                    firstOccupied ??= full;
-                    continue;
+                    if (PlaceableProblem(loc, item, t) is string full)
+                    {
+                        occupied++;
+                        firstOccupied ??= full;
+                        continue;
+                    }
+                    Point? safeStand = null;
+                    if (blocks)
+                    {
+                        safeStand = PickSafeStandTile(me, t, Pathfinder.AdjacentStandTiles(loc, t), Can, anchors);
+                        if (safeStand == null)
+                        {
+                            rejected++;
+                            firstProblem ??= $"({t.X},{t.Y}) 放下会把你自己围死在里面";
+                            continue;
+                        }
+                    }
+                    if (PlacementRuleProblem(loc, item, t, force, out _, safeStand) is string problem)
+                    {
+                        rejected++;
+                        firstProblem ??= problem;
+                        continue;
+                    }
+                    why = null;
+                    valid.Add(new AutoPlaceCandidate(t, null));
+                    return valid;
                 }
+                why = rejected > 0 ? $"{occupied} 格放不下，{rejected} 格不合摆放规矩，比如：{firstProblem}"
+                    : $"8 格都放不下，比如：{firstOccupied}";
+                return valid;
+            }
+
+            bool isChest = IsChestItem(item);
+            var sameGroup = new HashSet<Point>(
+                isChest
+                    ? PlayerChests(loc).Select(c => c.tile)
+                    : loc.objects.Pairs
+                        .Where(p => p.Value.bigCraftable.Value && !p.Value.IsSprinkler() && !p.Value.IsScarecrow() && !IsChestItem(p.Value))
+                        .Select(p => new Point((int)p.Key.X, (int)p.Key.Y)));
+            var avoidPoints = CollectAutoPlaceAvoidPoints(loc);
+            var sprinklerCovered = SprinklerCovered(loc);
+            List<Field> farmFields = (!force && loc is Farm farmForFields)
+                ? Fields(farmForFields).Where(f => f.Tiles.Count >= 4).ToList()
+                : null;
+            var objItem = item as SObject;
+
+            // 1. 先按便宜条件筛一遍并完成打分（不做任何全图 BFS / 寻路 / 推荐空位扫描）
+            var cheapScored = new List<(Point tile, AutoPlaceFeatures features, int score, int dist, int diag, int order)>();
+            int orderIdx = 0;
+            for (int r = 1; r <= 4; r++)
+            {
+                for (int dx = -r; dx <= r; dx++)
+                {
+                    for (int dy = -r; dy <= r; dy++)
+                    {
+                        if (Math.Max(Math.Abs(dx), Math.Abs(dy)) != r)
+                            continue;
+                        var t = new Point(me.X + dx, me.Y + dy);
+                        if (!loc.isTileOnMap(t.X, t.Y))
+                            continue;
+                        if (PlaceableProblem(loc, item, t) is string full)
+                        {
+                            occupied++;
+                            firstOccupied ??= full;
+                            continue;
+                        }
+                        if (!force && loc is Farm farm && objItem != null
+                            && FarmPlacementProblem(farm, objItem, t, farmFields) is string farmProb)
+                        {
+                            rejected++;
+                            firstProblem ??= farmProb;
+                            continue;
+                        }
+                        var v = new Vector2(t.X, t.Y);
+                        bool onFlooring = loc.terrainFeatures.TryGetValue(v, out var tf) && tf is StardewValley.TerrainFeatures.Flooring;
+                        bool onHoeDirt = tf is HoeDirt;
+                        bool inSprinkler = sprinklerCovered.Contains(v);
+                        int minAvoidDist = avoidPoints.Count > 0 ? avoidPoints.Min(a => Util.Manhattan(a, t)) : int.MaxValue;
+                        bool nOk = Can(new Point(t.X, t.Y - 1));
+                        bool sOk = Can(new Point(t.X, t.Y + 1));
+                        bool wOk = Can(new Point(t.X - 1, t.Y));
+                        bool eOk = Can(new Point(t.X + 1, t.Y));
+                        int blockedNeighbors = (nOk ? 0 : 1) + (sOk ? 0 : 1) + (wOk ? 0 : 1) + (eOk ? 0 : 1);
+                        bool isCorridor = IsCorridorBottleneckTile(nOk, sOk, wOk, eOk);
+                        bool adjSame = Pathfinder.Dirs.Any(d => sameGroup.Contains(new Point(t.X + d.X, t.Y + d.Y)));
+                        int dist = Util.Manhattan(me, t);
+                        var feat = new AutoPlaceFeatures(
+                            DistFromPlayer: dist,
+                            OnFlooring: onFlooring,
+                            OnHoeDirt: onHoeDirt,
+                            InSprinklerRange: inSprinkler,
+                            MinAvoidLandmarkDist: minAvoidDist,
+                            IsCorridorBottleneck: isCorridor,
+                            AdjacentToSameGroup: adjSame,
+                            BlockedCardinalNeighbors: blockedNeighbors);
+                        int score = ScoreAutoPlaceCandidate(feat);
+                        int diag = (dx != 0 && dy != 0) ? 1 : 0;
+                        cheapScored.Add((t, feat, score, dist, diag, orderIdx++));
+                    }
+                }
+            }
+
+            if (cheapScored.Count == 0)
+            {
+                why = rejected > 0 ? $"{occupied} 格放不下，{rejected} 格不合摆放规矩，比如：{firstProblem}"
+                    : $"附近空地都放不下，比如：{firstOccupied}";
+                return valid;
+            }
+
+            // 2. 按分数从高到低排序（同分同距按原循环顺序保序），只对头部候选做贵的检查，攒够 5 个即停
+            cheapScored.Sort((a, b) =>
+            {
+                int cmp = b.score.CompareTo(a.score);
+                if (cmp != 0) return cmp;
+                cmp = a.dist.CompareTo(b.dist);
+                if (cmp != 0) return cmp;
+                cmp = a.diag.CompareTo(b.diag);
+                if (cmp != 0) return cmp;
+                return a.order.CompareTo(b.order);
+            });
+
+            HashSet<Point> before = null;
+            bool beforeExact = false;
+            bool beforeHasAnchor = false;
+            int anchorsInBeforeCount = 0;
+            HashSet<Point> npcOccupied = null;
+            if (blocks)
+            {
+                before = ReachableTiles(loc, me, null, passableCache);
+                beforeExact = before.Count < 12000;
+                if (anchors != null)
+                {
+                    foreach (var a in anchors)
+                        if (before.Contains(a))
+                            anchorsInBeforeCount++;
+                    beforeHasAnchor = anchorsInBeforeCount > 0;
+                }
+                npcOccupied = Pathfinder.NpcOccupiedTiles(loc);
+            }
+
+            const int MaxQualified = 5;
+            foreach (var c in cheapScored)
+            {
+                var t = c.tile;
                 Point? safeStand = null;
                 if (blocks)
                 {
-                    safeStand = PickSafeStandTile(me, t, Pathfinder.AdjacentStandTiles(loc, t), Can, anchors);
+                    var rawStands = new List<Point>(4);
+                    foreach (var d in Pathfinder.Dirs)
+                    {
+                        var sp = new Point(t.X + d.X, t.Y + d.Y);
+                        if (Can(sp))
+                            rawStands.Add(sp);
+                    }
+                    var stands = Pathfinder.FilterUnoccupiedStandTiles(rawStands, npcOccupied, allowFallback: true);
+                    bool nonArticulation = IsLocallyNonArticulation(t, Can);
+                    safeStand = PickSafeStandTileFast(
+                        me, t, stands, Can, anchors,
+                        before, beforeExact, beforeHasAnchor, anchorsInBeforeCount, nonArticulation);
                     if (safeStand == null)
                     {
                         rejected++;
                         firstProblem ??= $"({t.X},{t.Y}) 放下会把你自己围死在里面";
                         continue;
                     }
+                    if (!force && BlockageProblemFast(
+                        loc, t, passableCache, before, beforeExact, beforeHasAnchor,
+                        anchorsInBeforeCount, nonArticulation, anchors, safeStand.Value) is string blockProb)
+                    {
+                        rejected++;
+                        firstProblem ??= blockProb;
+                        continue;
+                    }
+                    // 离脚下超过 1 格时核验寻路能走到站位，走不过去就跳过换下一个候选
+                    if (safeStand.Value != me && Pathfinder.FindPath(loc, me, new[] { safeStand.Value }) == null)
+                    {
+                        rejected++;
+                        firstProblem ??= $"走不到 ({t.X},{t.Y}) 旁边";
+                        continue;
+                    }
                 }
-                if (PlacementRuleProblem(loc, item, t, force, out _, safeStand) is string problem)
-                {
-                    rejected++;
-                    firstProblem ??= problem;
-                    continue;
-                }
+                valid.Add(new AutoPlaceCandidate(t, c.features));
+                if (valid.Count >= MaxQualified)
+                    break;
+            }
+
+            if (valid.Count > 0)
+            {
                 why = null;
-                return t;
+                return valid;
             }
             why = rejected > 0 ? $"{occupied} 格放不下，{rejected} 格不合摆放规矩，比如：{firstProblem}"
-                : $"8 格都放不下，比如：{firstOccupied}";
-            return null;
+                : $"附近空地都放不下，比如：{firstOccupied}";
+            return valid;
         }
 
         private static string CropPlantingLocationProblem(GameLocation loc, string seedId, Point tile, bool isGardenPot = false)
@@ -4028,6 +4229,20 @@ namespace BlindWhaleFarmer
             return SeedPlantingKind.CropSeed;
         }
 
+        /// <summary>纯逻辑：核对树液采集器/重型树液采集器的落点（对照 Object.cs:6568-6571，避免原版 canBePlacedHere/tryToPlaceItem 对空草地静默返回 true）。</summary>
+        internal static string TapperTileProblem(
+            bool hasTree, int growthStage, bool isStump, bool isTempGreenRainInSummer, bool canBeTapped,
+            string itemName, Point t)
+        {
+            if (!hasTree)
+                return $"{itemName}要放在成熟的野生树上，({t.X},{t.Y}) 没有树";
+            if (isStump || growthStage < 5)
+                return $"{itemName}要放在成熟的野生树上，({t.X},{t.Y}) 的树还没长成或只是树桩";
+            if (isTempGreenRainInSummer || !canBeTapped)
+                return $"({t.X},{t.Y}) 这棵树不能装{itemName}";
+            return null;
+        }
+
         /// <summary>
         /// 这一格物理上放不放得下（不管规矩）。作物种子、肥料要没种东西、也没放东西的耕地；野树种子、果树苗、茶苗和其他东西用游戏自己的
         /// Object.canBePlacedHere 判断（Utility.tryToPlaceItem 真正放的时候也用它），所以野树种子可直接种在铁路/农场等室外可挖空地上，
@@ -4041,6 +4256,19 @@ namespace BlindWhaleFarmer
                 return $"({t.X},{t.Y}) 不在地图内";
             if (loc.Objects.TryGetValue(v, out var there))
                 return $"({t.X},{t.Y}) 上已经有{there.DisplayName}";
+            if (item is SObject tapObj && tapObj.IsTapper())
+            {
+                bool hasTree = loc.terrainFeatures.TryGetValue(v, out var tf) && tf is Tree;
+                var tree = tf as Tree;
+                return TapperTileProblem(
+                    hasTree: hasTree,
+                    growthStage: tree?.growthStage.Value ?? 0,
+                    isStump: tree?.stump.Value ?? false,
+                    isTempGreenRainInSummer: (tree?.isTemporaryGreenRainTree.Value ?? false) && Game1.season == Season.Summer,
+                    canBeTapped: tree?.GetData()?.CanBeTapped() ?? false,
+                    itemName: name,
+                    t: t);
+            }
             if (item is SObject soilObj && IsSoilPlantingItem(soilObj))
             {
                 if (!loc.terrainFeatures.TryGetValue(v, out var tf) || tf is not HoeDirt dirt)
@@ -7269,6 +7497,12 @@ namespace BlindWhaleFarmer
                         + (here.Count > 0 ? $"这里的店：{string.Join("；", here.Select(s => s.Describe()))}" : "这里没有店，先 travel_to 到店所在的地点"));
                     yield break;
                 }
+                if (exact.Equals("AdventureShop", StringComparison.OrdinalIgnoreCase) && Loc is not AdventureGuild
+                    && Exits.AdventureGuildBlockedReason("AdventureGuild", Loc, Player) is string guildShopBlocked)
+                {
+                    yield return ActionResult.Fail(guildShopBlocked);
+                    yield break;
+                }
                 yield return ActionResult.Fail($"{exact} 不在 {Loc.NameOrUniqueName}，要走到那家店的柜台前才能开。"
                     + (here.Count > 0 ? $"这里的店：{string.Join("；", here.Select(s => s.Describe()))}" : "这里没有店"));
                 yield break;
@@ -7983,7 +8217,16 @@ namespace BlindWhaleFarmer
                 ?? Player.craftingRecipes.Keys.FirstOrDefault(k => k.Contains(recipeSpec, StringComparison.OrdinalIgnoreCase) || new CraftingRecipe(k).DisplayName.Contains(recipeSpec, StringComparison.OrdinalIgnoreCase));
             if (key == null)
             {
+                string unlearnedKey = CraftingRecipe.craftingRecipes.Keys.FirstOrDefault(k => k.Equals(recipeSpec, StringComparison.OrdinalIgnoreCase))
+                    ?? CraftingRecipe.craftingRecipes.Keys.FirstOrDefault(k => new CraftingRecipe(k, false).DisplayName.Equals(recipeSpec, StringComparison.OrdinalIgnoreCase))
+                    ?? CraftingRecipe.craftingRecipes.Keys.FirstOrDefault(k => k.Contains(recipeSpec, StringComparison.OrdinalIgnoreCase) || new CraftingRecipe(k, false).DisplayName.Contains(recipeSpec, StringComparison.OrdinalIgnoreCase));
                 string known = string.Join("、", Player.craftingRecipes.Keys.Select(k => $"{new CraftingRecipe(k).DisplayName}({k})"));
+                if (unlearnedKey != null && DescribeCraftingRecipeSource(unlearnedKey) is string recipeSrc)
+                {
+                    string unlearnedName = new CraftingRecipe(unlearnedKey, false).DisplayName;
+                    yield return ActionResult.Fail($"还没学会制作“{unlearnedName}”（来源：{recipeSrc}）。已学会的配方：{known}");
+                    yield break;
+                }
                 yield return ActionResult.Fail($"不会制作“{recipeSpec}”。已学会的配方：{known}");
                 yield break;
             }

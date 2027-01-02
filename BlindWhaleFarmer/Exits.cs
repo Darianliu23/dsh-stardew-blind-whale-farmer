@@ -454,7 +454,7 @@ namespace BlindWhaleFarmer
                 return $"今天是节日，镇上的店铺都关门，{place}进不去。今天先干别的（或者去参加节日），明天再来";
             bool townKey = Game1.player.HasTownKey && from.InValleyContext() && (from is not StardewValley.Locations.BeachNightMarket || e.Target == "FishShop");
             if (e.Target == "SeedShop" && Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth) == "Wed" && !Utility.HasAnyPlayerSeenEvent("191393") && !Game1.player.HasTownKey)
-                return $"{place}每周三休息（社区中心修好以后才每天开），今天进不去。种子可以去 JojaMart 买，或者明天再来";
+                return SeedShopWednesdayClosedReason(place, CurrentJojaBuildingState());
             if (townKey)
                 return null;
             if (from.IsGreenRainingHere() && Game1.year == 1 && from is not StardewValley.Locations.Beach && from is not StardewValley.Locations.Forest && e.Target != "AdventureGuild")
@@ -605,6 +605,94 @@ namespace BlindWhaleFarmer
             if (hasDarkTalisman)
                 return $"去女巫沼泽（{targetName}）的洞口被铁路的女巫雕像封住了：你已经有暗黑护身符，先 travel_to Railroad，再对 ({p.X},{p.Y}) 用 interact x={p.X} y={p.Y} 解除雕像封印，之后就能直接 travel_to WitchSwamp";
             return $"去女巫沼泽（{targetName}）的洞口被铁路 Railroad ({p.X},{p.Y}) 的女巫雕像封住了，需要先拿到暗黑护身符（完成社区中心或 Joja 后去铁路触发法师任务，到下水道找科罗布斯开突变虫穴 BugLand 拿暗黑护身符），再带护身符去 Railroad ({p.X},{p.Y}) 用 interact 解除封印";
+        }
+
+        /// <summary>皮埃尔杂货店周三闭店说明：仅在 Joja 超市仍在营业时建议去 JojaMart 买种子。</summary>
+        internal static string SeedShopWednesdayClosedReason(string place, JojaBuildingState jojaState) =>
+            jojaState == JojaBuildingState.Open
+                ? $"{place}每周三休息（社区中心修好以后才每天开），今天进不去。种子可以去 JojaMart 买，或者明天再来"
+                : $"{place}每周三休息（社区中心修好以后才每天开），今天进不去，明天再来";
+
+        /// <summary>按原版 Mountain.cs:73-78 判定单个玩家是否有资格进入冒险家公会（仅看本人 guildMember 信件或任务 16，联机不共享）。</summary>
+        internal static bool HasAdventureGuildAccess(bool hasGuildMemberMail, bool hasQuest16) =>
+            hasGuildMemberMail || hasQuest16;
+
+        internal static bool HasAdventureGuildAccess(Farmer who) =>
+            who != null && HasAdventureGuildAccess(who.mailReceived.Contains("guildMember"), who.hasQuest("16"));
+
+        /// <summary>检测当前地图集是否使用原版 Mountain 图块 1136 作为冒险家公会门（装了 SVE 等把公会挪到自定义地图的模组时返回 false，避免误拦）。</summary>
+        internal static bool HasVanillaMountainGuildDoor(GameLocation mountain) =>
+            mountain is StardewValley.Locations.Mountain
+            && Get(mountain).Any(e => e.Kind == ExitKind.Door
+                && string.Equals(e.Target, "AdventureGuild", StringComparison.OrdinalIgnoreCase)
+                && mountain.getTileIndexAt(e.Tile.X, e.Tile.Y, "Buildings", "outdoors") == 1136);
+
+        /// <summary>目标为冒险家公会（AdventureGuild）且当前玩家本人尚未取得入会资格时，出发前给出具体卡点与下一步；有资格或已在公会内返回 null。</summary>
+        internal static string AdventureGuildBlockedReason(
+            string targetName,
+            bool alreadyInGuild,
+            bool hasGuildMemberMail,
+            bool hasQuest16,
+            bool hasVanillaGuildDoor,
+            int deepestMineLevel,
+            bool hasGuildQuestMailReceived,
+            bool hasGuildQuestInMailbox,
+            bool hasGuildQuestForTomorrow,
+            bool hasQuest15,
+            int quest15Killed,
+            int quest15Target,
+            bool isMultiplayer)
+        {
+            if (!string.Equals(targetName, "AdventureGuild", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (alreadyInGuild || HasAdventureGuildAccess(hasGuildMemberMail, hasQuest16) || !hasVanillaGuildDoor)
+                return null;
+            string mpNote = isMultiplayer ? "（联机时入会资格按个人计算，主机进过不会共享给农工）" : "";
+            if (hasQuest15)
+            {
+                int need = quest15Target > 0 ? quest15Target : 10;
+                int left = Math.Max(0, need - quest15Killed);
+                return left > 0
+                    ? $"你还不能进冒险家公会（AdventureGuild）{mpNote}：当前“入门”任务史莱姆击杀进度 {quest15Killed}/{need}（还差 {left} 只）。先去矿洞用 explore_mine 或 fight 打够史莱姆，任务自动更新为“进入探险家公会”后即可在 14:00-02:00 进入"
+                    : $"你还不能进冒险家公会（AdventureGuild）{mpNote}：“入门”任务已打够 {quest15Killed}/{need} 只史莱姆，等任务更新为“进入探险家公会”后即可在 14:00-02:00 进入";
+            }
+            if (hasGuildQuestInMailbox)
+                return $"你还不能进冒险家公会（AdventureGuild）{mpNote}：马龙的入会邀请信已经在邮箱里了，先用 read_mail 读信接取“入门”任务（击杀 10 只史莱姆），打够后即可在 14:00-02:00 进入";
+            if (hasGuildQuestForTomorrow)
+                return $"你还不能进冒险家公会（AdventureGuild）{mpNote}：你已经下到矿井第 5 层，明天睡醒后去邮箱用 read_mail 读马龙的信接取“入门”任务（击杀 10 只史莱姆），打够后就能进";
+            if (deepestMineLevel < 5 && !hasGuildQuestMailReceived)
+                return $"你还不能进冒险家公会（AdventureGuild）{mpNote}：本人还没下到矿井第 5 层（当前最深 {deepestMineLevel} 层）。先用 explore_mine 下到第 5 层，次日用 read_mail 读马龙来信接“入门”任务并击杀 10 只史莱姆后才能进";
+            return $"你还不能进冒险家公会（AdventureGuild）{mpNote}：本人尚未取得会员资格（需要读马龙来信完成“入门”击杀 10 只史莱姆并持有“进入探险家公会”任务或已入过会），请检查邮箱/任务栏完成入门任务后再于 14:00-02:00 进入";
+        }
+
+        internal static string AdventureGuildBlockedReason(string targetName, GameLocation currentLoc, Farmer who)
+        {
+            if (who == null || !string.Equals(targetName, "AdventureGuild", StringComparison.OrdinalIgnoreCase))
+                return null;
+            bool alreadyIn = currentLoc is StardewValley.Locations.AdventureGuild;
+            if (alreadyIn || HasAdventureGuildAccess(who))
+                return null;
+            var mountain = Game1.getLocationFromName("Mountain");
+            bool hasVanillaDoor = HasVanillaMountainGuildDoor(mountain);
+            bool inMailbox = Game1.mailbox != null && Game1.mailbox.Contains("guildQuest");
+            bool forTomorrow = who.mailForTomorrow != null
+                && (who.mailForTomorrow.Contains("guildQuest") || who.mailForTomorrow.Contains("guildQuest%&NL&%"));
+            var q15 = who.questLog?.OfType<StardewValley.Quests.SlayMonsterQuest>()
+                .FirstOrDefault(q => q != null && q.id.Value == "15" && !q.completed.Value);
+            return AdventureGuildBlockedReason(
+                targetName,
+                alreadyInGuild: false,
+                hasGuildMemberMail: who.mailReceived.Contains("guildMember"),
+                hasQuest16: who.hasQuest("16"),
+                hasVanillaGuildDoor: hasVanillaDoor,
+                deepestMineLevel: who.deepestMineLevel,
+                hasGuildQuestMailReceived: who.mailReceived.Contains("guildQuest"),
+                hasGuildQuestInMailbox: inMailbox,
+                hasGuildQuestForTomorrow: forTomorrow,
+                hasQuest15: q15 != null,
+                quest15Killed: q15?.numberKilled.Value ?? 0,
+                quest15Target: q15?.numberToKill.Value ?? 10,
+                isMultiplayer: Game1.IsMultiplayer);
         }
 
         /// <summary>目标为矿洞口（Mine）且山区滑坡尚未清理（第一年春 5 日前）时，给出明确原因；否则返回 null。</summary>

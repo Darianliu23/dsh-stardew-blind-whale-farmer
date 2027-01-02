@@ -1619,6 +1619,246 @@ partial class Program
                 && !AdvMb("Carpenter", false, true, false, true, true, "周二罗宾去健身房了", "罗宾自助投币箱说明")
                 && !AdvMb("Blacksmith", false, true, false, true, true, "投币箱", "投币箱"),
                 "ShouldAdvanceIslandMoneyBoxDialogue 仅精确放行 4 家店的自助投币箱说明，绝不误翻剧情/NPC说话/闭店提示/其他店");
+
+            // 第 23 轮：冒险家公会进门资格预检、自动摆放避路打分、Joja 周三文案与制作配方来源
+            var mGuildAccess = tExits.GetMethods(Any).Single(m => m.Name == "HasAdventureGuildAccess" && m.GetParameters().Length == 2);
+            Check(!(bool)mGuildAccess.Invoke(null, new object[] { false, false })
+                && (bool)mGuildAccess.Invoke(null, new object[] { true, false })
+                && (bool)mGuildAccess.Invoke(null, new object[] { false, true })
+                && (bool)mGuildAccess.Invoke(null, new object[] { true, true }),
+                "HasAdventureGuildAccess 严格按 guildMember 或任务 16 放行");
+
+            var mGuildBlock = tExits.GetMethods(Any).Single(m => m.Name == "AdventureGuildBlockedReason" && m.GetParameters().Length == 13);
+            string GuildBlock(string target = "AdventureGuild", bool inGuild = false, bool member = false, bool q16 = false, bool vanillaDoor = true,
+                int depth = 0, bool mailRec = false, bool inBox = false, bool forTmr = false, bool q15 = false, int killed = 0, int goal = 10, bool mp = false)
+                => (string)mGuildBlock.Invoke(null, new object[] { target, inGuild, member, q16, vanillaDoor, depth, mailRec, inBox, forTmr, q15, killed, goal, mp });
+
+            Check(GuildBlock(target: "Town") == null
+                && GuildBlock(inGuild: true) == null
+                && GuildBlock(member: true) == null
+                && GuildBlock(q16: true) == null
+                && GuildBlock(vanillaDoor: false) == null,
+                "非公会目标、已在公会内、已有信件/任务16、或非原版门（如 SVE 搬门）均不拦截");
+            string gMine = GuildBlock(depth: 3);
+            Check(gMine != null && gMine.Contains("第 5 层") && gMine.Contains("3 层"),
+                "未下矿第 5 层时说明当前最深层数与下一步：" + gMine);
+            string gTmr = GuildBlock(depth: 5, forTmr: true);
+            Check(gTmr != null && gTmr.Contains("明天") && gTmr.Contains("read_mail"),
+                "刚到第 5 层、次日收马龙信时说明次日读信：" + gTmr);
+            string gBox = GuildBlock(depth: 5, inBox: true);
+            Check(gBox != null && gBox.Contains("邮箱") && gBox.Contains("read_mail"),
+                "马龙信已在邮箱时提示先 read_mail：" + gBox);
+            string gQ15 = GuildBlock(depth: 5, mailRec: true, q15: true, killed: 4, goal: 10);
+            Check(gQ15 != null && gQ15.Contains("4/10") && gQ15.Contains("还差 6 只"),
+                "持有任务 15 时写清史莱姆具体进度：" + gQ15);
+            string gMp = GuildBlock(depth: 0, mp: true);
+            Check(gMp != null && gMp.Contains("联机") && gMp.Contains("按个人计算"),
+                "联机农工无资格时补充说明按个人计算不共享：" + gMp);
+
+            var tJojaState = tExits.GetNestedType("JojaBuildingState", Any);
+            var mWed = tExits.GetMethod("SeedShopWednesdayClosedReason", Any);
+            string wedOpen = (string)mWed.Invoke(null, new object[] { "皮埃尔杂货店", Enum.Parse(tJojaState, "Open") });
+            string wedClosed = (string)mWed.Invoke(null, new object[] { "皮埃尔杂货店", Enum.Parse(tJojaState, "BoardedUp") });
+            Check(wedOpen.Contains("JojaMart") && !wedClosed.Contains("JojaMart"),
+                "皮埃尔周三闭店文案仅在 Joja 营业时提去 JojaMart 买种子");
+
+            var mAvoidItem = tActions.GetMethods(Any).Single(m => m.Name == "IsAutoPlaceAvoidRoadItem" && m.GetParameters().Length == 13);
+            bool AvoidItem(string id = "(BC)130", bool big = true, bool chest = false, bool machine = false,
+                bool spr = false, bool scare = false, bool tapper = false, bool torch = false, bool sign = false,
+                bool floor = false, bool fence = false, bool bomb = false, bool quest = false)
+                => (bool)mAvoidItem.Invoke(null, new object[] { id, big, chest, machine, spr, scare, tapper, torch, sign, floor, fence, bomb, quest });
+            Check(AvoidItem("(BC)130", chest: true)
+                && AvoidItem("(BC)232", chest: true)
+                && AvoidItem("(BC)BigChest", chest: true)
+                && AvoidItem("(BC)216") // 迷你冰箱
+                && AvoidItem("(BC)248") // 迷你出货箱
+                && AvoidItem("(BC)256") // 祝尼魔箱
+                && AvoidItem("(BC)12", machine: true) // 小桶
+                && AvoidItem("(BC)16", machine: true) // 压酪机
+                && AvoidItem("(BC)160", machine: true) // 完美雕像（产出机器）
+                && AvoidItem("(BC)165") // 自动采集器
+                && AvoidItem("(BC)239") // 农场电脑
+                && AvoidItem("(BC)MiniForge") // 迷你锻造台
+                && AvoidItem("(BC)StatueOfBlessings") // 祝福雕像
+                && AvoidItem("(BC)StatueOfTheDwarfKing"), // 矮人之王雕像
+                "IsAutoPlaceAvoidRoadItem 命中箱子、加工机器与常用功能站");
+            Check(!AvoidItem("(BC)71", machine: false) // 楼梯
+                && !AvoidItem("(BC)105", machine: true, tapper: true) // 树液采集器
+                && !AvoidItem("(BC)264", machine: true, tapper: true) // 重型树液采集器
+                && !AvoidItem("(BC)105", machine: true) // 仅凭 ID 亦排除采集器
+                && !AvoidItem("(BC)62") // 花盆
+                && !AvoidItem("(BC)143", torch: true) // 火炬/火盆
+                && !AvoidItem("(BC)152", torch: true) // 灯柱
+                && !AvoidItem("(BC)72") && !AvoidItem("(BC)74") // 高火把/篝火
+                && !AvoidItem("(BC)37", sign: true) && !AvoidItem("(BC)TextSign") // 标牌
+                && !AvoidItem("(BC)275") // 加料器
+                && !AvoidItem("(BC)208") // 工作台
+                && !AvoidItem("(BC)238") // 迷你图腾尖塔
+                && !AvoidItem("(BC)104") // 加热器
+                && !AvoidItem("(BC)164") // 刘易斯黄金像
+                && !AvoidItem("(BC)83") // 邪恶雕像
+                && !AvoidItem("(BC)155") // 隐藏雕像
+                && !AvoidItem("(BC)108") // 一簇鲜花
+                && !AvoidItem("(BC)130", chest: true, quest: true) // 任务物品
+                && !AvoidItem("(BC)8", scare: true) // 稻草人
+                && !AvoidItem("(O)621", big: false, spr: true) // 洒水器
+                && !AvoidItem("(O)328", big: false, floor: true) // 地板
+                && !AvoidItem("(O)322", big: false, fence: true) // 栅栏
+                && !AvoidItem("(O)286", big: false, bomb: true), // 炸弹
+                "IsAutoPlaceAvoidRoadItem 准确排除楼梯/树液采集器/花盆/火把灯柱/标牌/加料器/工作台/迷你图腾尖塔/装饰雕像/稻草人/洒水器/地板/栅栏/炸弹/任务物");
+
+            var tFeat = tActions.GetNestedType("AutoPlaceFeatures", Any);
+            var mScore = tActions.GetMethod("ScoreAutoPlaceCandidate", Any);
+            object MakeFeat(int dist = 1, bool floor = false, bool hoe = false, bool spr = false, int avoid = int.MaxValue, bool corr = false, bool adj = false, int walls = 0)
+                => Activator.CreateInstance(tFeat, dist, floor, hoe, spr, avoid, corr, adj, walls);
+            int PlaceScore(int dist = 1, bool floor = false, bool hoe = false, bool spr = false, int avoid = int.MaxValue, bool corr = false, bool adj = false, int walls = 0)
+                => (int)mScore.Invoke(null, new[] { MakeFeat(dist, floor, hoe, spr, avoid, corr, adj, walls) });
+            Check(PlaceScore(dist: 2, floor: false, walls: 1) > PlaceScore(dist: 1, floor: true),
+                "自动摆放打分：宁可多走 1 格靠墙放到草地，也不压在铺好的地板路上");
+            Check(PlaceScore(dist: 2, floor: true, walls: 1, avoid: 5) > PlaceScore(dist: 1, floor: true, avoid: 1),
+                "铺满地板的棚屋内：地板扣分彼此抵消，仍优先避开门口并靠墙放");
+            Check(PlaceScore(dist: 3, floor: false) > PlaceScore(dist: 1, corr: true)
+                && PlaceScore(dist: 3, floor: false) > PlaceScore(dist: 1, hoe: true)
+                && PlaceScore(dist: 3, floor: false) > PlaceScore(dist: 1, spr: true),
+                "自动摆放强避开走廊瓶颈、已耕地与洒水器覆盖格");
+            Check(PlaceScore(dist: 2, adj: true) > PlaceScore(dist: 1, adj: false),
+                "箱子/机器优先挨着已有同类储藏或机器区");
+
+            var mFmtPrefix = tActions.GetMethod("FormatAutoPlacePrefix", Any);
+            string FmtPrefix(Point me, Point target, bool avoid, object feat)
+                => (string)mFmtPrefix.Invoke(null, new object[] { me, target, avoid, feat });
+            string pCleanFar = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2));
+            string pCleanAdj = FmtPrefix(new Point(10, 10), new Point(11, 10), true, MakeFeat(dist: 1));
+            string pFloorOnly = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2, floor: true));
+            string pCorrOnly = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2, corr: true));
+            string pFloorCorr = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2, floor: true, corr: true));
+            string pFieldOnly = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2, hoe: true));
+            string pLandmark = FmtPrefix(new Point(10, 10), new Point(12, 10), true, MakeFeat(dist: 2, avoid: 2));
+            string pNonAvoid = FmtPrefix(new Point(10, 10), new Point(11, 10), false, null);
+            Check(pCleanFar.Contains("不堵路")
+                && pCleanAdj.Contains("在你身边") && !pCleanAdj.Contains("不堵路")
+                && pFloorOnly.Contains("铺好的路/地板") && !pFloorOnly.Contains("不堵路")
+                && pCorrOnly.Contains("较窄的过道") && !pCorrOnly.Contains("不堵路")
+                && pFloorCorr.Contains("铺好的窄过道") && !pFloorCorr.Contains("不堵路")
+                && pFieldOnly.Contains("农田范围") && !pFieldOnly.Contains("不堵路")
+                && pLandmark.Contains("门口/设施较近") && !pLandmark.Contains("不堵路")
+                && pNonAvoid.Contains("在你身边"),
+                "FormatAutoPlacePrefix 仅在真正避开路/过道/田/门口时说不堵路，兜底到铺路或窄过道时照实说明");
+
+            // 局部非割点引理：穷举 3x3 环全部 256 种阻挡组合，核对与环内 BFS 连通完全等价
+            var mNonArt = tActions.GetMethod("IsLocallyNonArticulation", Any);
+            var ringPts = new[] { new Point(0, -1), new Point(1, -1), new Point(1, 0), new Point(1, 1), new Point(0, 1), new Point(-1, 1), new Point(-1, 0), new Point(-1, -1) };
+            bool all256Match = true;
+            for (int mask = 0; mask < 256; mask++)
+            {
+                var passSet = new HashSet<Point>();
+                for (int b = 0; b < 8; b++)
+                    if ((mask & (1 << b)) != 0)
+                        passSet.Add(new Point(5 + ringPts[b].X, 5 + ringPts[b].Y));
+                bool fast = (bool)mNonArt.Invoke(null, new object[] { new Point(5, 5), new Func<Point, bool>(passSet.Contains) });
+                var cardinals = new[] { new Point(5, 4), new Point(6, 5), new Point(5, 6), new Point(4, 5) }.Where(passSet.Contains).ToList();
+                bool brute;
+                if (cardinals.Count <= 1)
+                    brute = true;
+                else
+                {
+                    var vis = new HashSet<Point> { cardinals[0] };
+                    var q = new Queue<Point>();
+                    q.Enqueue(cardinals[0]);
+                    while (q.Count > 0)
+                    {
+                        var cur = q.Dequeue();
+                        foreach (var d in new[] { new Point(0, -1), new Point(1, 0), new Point(0, 1), new Point(-1, 0) })
+                        {
+                            var nx = new Point(cur.X + d.X, cur.Y + d.Y);
+                            if (passSet.Contains(nx) && vis.Add(nx))
+                                q.Enqueue(nx);
+                        }
+                    }
+                    brute = cardinals.All(vis.Contains);
+                }
+                if (fast != brute)
+                {
+                    all256Match = false;
+                    break;
+                }
+            }
+            Check(all256Match, "IsLocallyNonArticulation 穷举 256 种 3x3 邻域配置与环内连通性 100% 一致");
+
+            var mTapProb = tActions.GetMethod("TapperTileProblem", Any);
+            string TapProb(bool hasTree, int stage = 5, bool stump = false, bool greenRainSummer = false, bool canTap = true)
+                => (string)mTapProb.Invoke(null, new object[] { hasTree, stage, stump, greenRainSummer, canTap, "树液采集器", new Point(52, 22) });
+            Check(TapProb(true) == null
+                && TapProb(false).Contains("没有树")
+                && TapProb(true, stage: 3).Contains("没长成")
+                && TapProb(true, stump: true).Contains("树桩")
+                && TapProb(true, greenRainSummer: true).Contains("不能装")
+                && TapProb(true, canTap: false).Contains("不能装"),
+                "TapperTileProblem 仅允许成熟、非树桩、非夏季临时绿雨树且可采集的野生树");
+
+            var mCorr = tActions.GetMethod("IsCorridorBottleneckTile", Any);
+            Check((bool)mCorr.Invoke(null, new object[] { false, false, true, true })
+                && (bool)mCorr.Invoke(null, new object[] { true, true, false, false })
+                && !(bool)mCorr.Invoke(null, new object[] { true, true, true, true })
+                && !(bool)mCorr.Invoke(null, new object[] { false, true, true, true }),
+                "IsCorridorBottleneckTile 准确识别一格宽横纵瓶颈走廊");
+
+            var mNearOrder = tActions.GetMethod("OrderNearStorageCandidates", Any);
+            var nearSorted = (List<Point>)mNearOrder.Invoke(null, new object[]
+            {
+                new[] { new Point(10, 11), new Point(10, 12), new Point(11, 10) },
+                new Point(10, 10),
+                new Func<Point, bool>(p => p == new Point(10, 11)),
+                new Func<Point, bool>(_ => false)
+            });
+            Check(nearSorted[0] == new Point(11, 10) && nearSorted[^1] == new Point(10, 11),
+                "OrderNearStorageCandidates 在 near 扩建时优先避开铺地地板，铺地格仍保留作兜底");
+
+            var mParseCond = tActions.GetMethod("ParseRecipeConditionSource", Any);
+            Check((string)mParseCond.Invoke(null, new object[] { "s Farming 4", null }) == "耕种 4 级解锁"
+                && (string)mParseCond.Invoke(null, new object[] { "Mining 6", null }) == "采矿 6 级解锁"
+                && ((string)mParseCond.Invoke(null, new object[] { "f Robin 3", new Func<string, string>(n => n == "Robin" ? "罗宾" : n) })).Contains("罗宾 3 心")
+                && (string)mParseCond.Invoke(null, new object[] { "l 0", null }) == null,
+                "ParseRecipeConditionSource 准确解析技能等级与好感来信条件");
+
+            var mDescRecipe = tActions.GetMethod("DescribeCraftingRecipeSource", Any);
+            string DescRec(string k) => (string)mDescRecipe.Invoke(null, new object[] { k });
+            Check(DescRec("Deluxe Scarecrow").Contains("8 个珍奇乌鸦")
+                && DescRec("Fairy Dust").Contains("贝啼") && !DescRec("Fairy Dust").Contains("贝蒂")
+                && DescRec("Ostrich Incubator").Contains("考察站")
+                && DescRec("Bone Mill").Contains("历史的碎片") && !DescRec("Bone Mill").Contains("过去的碎片")
+                && DescRec("Mini-Obelisk").Contains("奇特物质") && !DescRec("Mini-Obelisk").Contains("奇异物质")
+                && DescRec("Monster Musk").Contains("五彩胶冻") && !DescRec("Monster Musk").Contains("棱镜果冻")
+                && DescRec("Geode Crusher").Contains("洞穴巡查")
+                && DescRec("Solar Panel").Contains("岛屿食材")
+                && DescRec("Farm Computer").Contains("水生物泛滥") && DescRec("Farm Computer").Contains("生态平衡")
+                && DescRec("Fiber Seeds").Contains("社区清理")
+                && DescRec("Stone Chest").Contains("罗宾的资源活动") && !DescRec("Stone Chest").Contains("罗宾的项目")
+                && DescRec("Quality Bobber").Contains("需要多汁的虫子！")
+                && DescRec("Anvil").Contains("战斗精通")
+                && DescRec("Mini-Forge").Contains("战斗精通")
+                && DescRec("Heavy Furnace").Contains("采矿精通")
+                && DescRec("Statue Of The Dwarf King").Contains("采矿精通")
+                && DescRec("Statue Of Blessings").Contains("耕种精通")
+                && DescRec("Mystic Tree Seed").Contains("采集精通")
+                && DescRec("Treasure Totem").Contains("采集精通")
+                && DescRec("Challenge Bait").Contains("钓鱼精通"),
+                "SpecialCraftingRecipeSources 20 项特殊配方（特别订单/精通山洞/核心完美度）全部匹配游戏原文");
+
+            var mFmtCraftSrc = tActions.GetMethod("FormatUnlearnedCraftingSources", Any);
+            var sampleMissing = new List<(string key, string displayName, string source)>
+            {
+                ("Torch", "火把", "开局默认自带"),
+                ("Bone Mill", "碎骨机", "完成冈瑟“历史的碎片”特别订单"),
+                ("Deluxe Scarecrow", "豪华稻草人", "集齐 8 个珍奇乌鸦"),
+                ("Fairy Dust", "仙尘", "贝啼任务"),
+                ("Ostrich Incubator", "鸵鸟孵化器", "考察站全完成"),
+                ("Solar Panel", "太阳能板", "卡洛琳“岛屿食材”特别订单"),
+            };
+            string shortFmt = (string)mFmtCraftSrc.Invoke(null, new object[] { sampleMissing, 4, true });
+            Check(shortFmt != null && shortFmt.Contains("豪华稻草人") && shortFmt.Contains("仙尘") && shortFmt.Contains("鸵鸟孵化器") && shortFmt.Contains("碎骨机")
+                && !shortFmt.Contains("太阳能板") && shortFmt.Contains("craft 配方名"),
+                "FormatUnlearnedCraftingSources 优先列出 4 项核心未学配方并控长、提示查其余配方方式：" + shortFmt);
         }
     }
 

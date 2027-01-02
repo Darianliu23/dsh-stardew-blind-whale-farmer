@@ -6,7 +6,9 @@ using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using StardewModdingAPI;
 using StardewValley;
+using StardewValley.Buildings;
 using StardewValley.GameData.Buildings;
+using StardewValley.Locations;
 using StardewValley.Objects;
 using StardewValley.Quests;
 using StardewValley.SpecialOrders.Objectives;
@@ -1252,16 +1254,23 @@ namespace BlindWhaleFarmer
                 || o.QualifiedItemId is "(O)322" or "(O)323" or "(O)324" or "(O)298");
 
         /// <summary>农场上摆机器、箱子的规划问题：别压在田里、别堵建筑门口。洒水器、稻草人本来就该放田里。</summary>
-        private static string PlacementProblem(GameLocation loc, Item item, Point tile, Point? standFrom = null)
+        private static string PlacementProblem(
+            GameLocation loc, Item item, Point tile, Point? standFrom = null,
+            Dictionary<Point, bool> passableCache = null, HashSet<Point> before = null,
+            HashSet<Point> anchors = null, IReadOnlyList<Field> farmFields = null, bool includeSuggestion = true)
         {
             if (item is not SObject o || !o.bigCraftable.Value)
                 return null;
-            string farmProblem = loc is Farm farm && !o.IsSprinkler() && !o.IsScarecrow() ? FarmPlacementProblem(farm, o, tile) : null;
+            string farmProblem = loc is Farm farm && !o.IsSprinkler() && !o.IsScarecrow()
+                ? FarmPlacementProblem(farm, o, tile, farmFields)
+                : null;
             if (farmProblem != null)
                 return farmProblem;
             // 箱子、机器会挡路：放下后不能把路堵死，也不能把旁边的箱子/机器围得够不着
-            if (BlockageProblem(loc, tile, from: standFrom) is string block)
+            if (BlockageProblem(loc, tile, passableCache, before, standFrom, anchors) is string block)
             {
+                if (!includeSuggestion)
+                    return block;
                 var better = NearbyUnblockingSpot(loc, o, tile);
                 return block + (better is Point b ? $"。换到 ({b.X},{b.Y}) 不会挡路" : "");
             }
@@ -1269,9 +1278,10 @@ namespace BlindWhaleFarmer
         }
 
         /// <summary>农场上额外的规矩：别压田里、别堵建筑门口。</summary>
-        private static string FarmPlacementProblem(Farm farm, SObject o, Point tile)
+        private static string FarmPlacementProblem(Farm farm, SObject o, Point tile, IReadOnlyList<Field> precomputedFields = null)
         {
-            foreach (var f in Fields(farm).Where(f => f.Tiles.Count >= 4))
+            var fields = precomputedFields ?? Fields(farm).Where(f => f.Tiles.Count >= 4).ToList();
+            foreach (var f in fields)
                 if (f.Box.Contains(tile))
                     return $"({tile.X},{tile.Y}) 在田 ({f.Box.Left},{f.Box.Top})-({f.Box.Right - 1},{f.Box.Bottom - 1}) 里面，机器箱子放田里会占地、挡路";
             foreach (var b in farm.buildings)
@@ -1284,6 +1294,265 @@ namespace BlindWhaleFarmer
         }
 
         private static bool IsChestItem(Item item) => item is Chest || (item is SObject o && ChestIds.Contains(o.QualifiedItemId));
+
+        // 有自己专用放法或强位置依赖的大件，不走“自动避路/靠墙走开几格”的选址，保持 v1.1.60 身边 8 格行为不变：
+        // - (BC)71 楼梯：矿洞内需紧贴脚下放梯子（或镇长卧室进地下室）
+        // - (BC)105 / (BC)264 树液采集器 / 重型树液采集器：必须装在身边成熟树上
+        // - (BC)62 花盆：室内/温室/排栽种植容器，不是箱子或加工机器，不应为贴墙走开去凑熔炉/小桶
+        // - (BC)275 加料器：必须紧贴目标机器正后方
+        // - (BC)208 工作台：必须紧贴周围箱子
+        // - (BC)238 迷你图腾尖塔：按玩家当前落点定位传送点
+        // - (BC)104 加热器：动物房内有专用 PlaceAnimalHeater，其余场所也走邻格
+        // - (BC)72 高高的火把 / (BC)74 篝火 / (BC)TextSign 文字标牌：照明与标牌需紧贴当前目标格
+        private static readonly HashSet<string> AutoPlaceExcludedBigCraftableIds = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "(BC)71", "(BC)105", "(BC)264", "(BC)62", "(BC)275", "(BC)208", "(BC)238", "(BC)104", "(BC)72", "(BC)74", "(BC)TextSign"
+        };
+
+        // 不带 is_machine 标签、但属于储藏/常用功能站的大件（走避路/防堵门选址）；纯装饰雕像（刘易斯黄金像、邪恶雕像、隐藏雕像、石雕、花盆植物等）不在此列
+        private static readonly HashSet<string> AutoPlaceUtilityStationIds = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "(BC)165", "(BC)272", "(BC)239", "(BC)247", "(BC)209", "(BC)214", "(BC)MiniForge", "(BC)StatueOfBlessings", "(BC)StatueOfTheDwarfKing"
+        };
+
+        private static readonly HashSet<string> AutoPlaceExtraStorageIds = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "(BC)216", "(BC)248", "(BC)256"
+        };
+
+        /// <summary>
+        /// 是否属于“不给坐标时自动避路、靠墙选址”的储藏/加工/功能大件（箱子、加工机、常用功能站）。
+        /// 明确排除楼梯、树液采集器、花盆、火把/火盆/灯柱、标牌、加料器、工作台、迷你图腾尖塔、稻草人、纯装饰/隐藏/任务雕像、洒水器、地板、栅栏、炸弹等，保持 v1.1.60 行为不变。
+        /// </summary>
+        internal static bool IsAutoPlaceAvoidRoadItem(
+            string qualifiedItemId,
+            bool isBigCraftable,
+            bool isChest,
+            bool isMachine,
+            bool isSprinkler,
+            bool isScarecrow,
+            bool isTapper,
+            bool isTorchOrLamp,
+            bool isSign,
+            bool isFlooring,
+            bool isFence,
+            bool isBomb,
+            bool isQuestItem)
+        {
+            if (!isBigCraftable || isSprinkler || isScarecrow || isTapper || isTorchOrLamp || isSign
+                || isFlooring || isFence || isBomb || isQuestItem)
+                return false;
+            if (!string.IsNullOrEmpty(qualifiedItemId) && AutoPlaceExcludedBigCraftableIds.Contains(qualifiedItemId))
+                return false;
+            if (isChest || isMachine)
+                return true;
+            return !string.IsNullOrEmpty(qualifiedItemId)
+                && (AutoPlaceExtraStorageIds.Contains(qualifiedItemId) || AutoPlaceUtilityStationIds.Contains(qualifiedItemId));
+        }
+
+        internal static bool IsAutoPlaceAvoidRoadItem(Item item) =>
+            item is SObject o
+            && IsAutoPlaceAvoidRoadItem(
+                qualifiedItemId: o.QualifiedItemId,
+                isBigCraftable: o.bigCraftable.Value,
+                isChest: IsChestItem(o),
+                isMachine: o.HasContextTag("is_machine"),
+                isSprinkler: o.IsSprinkler(),
+                isScarecrow: o.IsScarecrow(),
+                isTapper: o.IsTapper(),
+                isTorchOrLamp: o.HasContextTag("torch_item") || o.isLamp.Value,
+                isSign: o.HasContextTag("sign_item") || string.Equals(o.QualifiedItemId, "(BC)TextSign", StringComparison.OrdinalIgnoreCase),
+                isFlooring: o.IsFloorPathItem(),
+                isFence: o is Fence,
+                isBomb: o.QualifiedItemId is "(O)286" or "(O)287" or "(O)288",
+                isQuestItem: o.questItem.Value);
+
+        /// <summary>自动摆放候选格特征（纯数据，供离线单测与运行期共用）。</summary>
+        internal readonly record struct AutoPlaceFeatures(
+            int DistFromPlayer,
+            bool OnFlooring,
+            bool OnHoeDirt,
+            bool InSprinklerRange,
+            int MinAvoidLandmarkDist,
+            bool IsCorridorBottleneck,
+            bool AdjacentToSameGroup,
+            int BlockedCardinalNeighbors);
+
+        /// <summary>自动摆放候选格（坐标 + 选址特征，供返回文案照实说明）。</summary>
+        internal readonly record struct AutoPlaceCandidate(Point Tile, AutoPlaceFeatures? Features);
+
+        /// <summary>
+        /// 纯逻辑：生成无坐标自动摆放的返回前缀。
+        /// 仅在候选格确实既不在铺好的路上、也不在窄过道/农田/门口紧邻处时才说“自动挑了不堵路的位置”；
+        /// 若周围只有铺路或窄过道被迫兜底，照实说明原因。
+        /// </summary>
+        internal static string FormatAutoPlacePrefix(Point me, Point target, bool avoidRoad, AutoPlaceFeatures? features)
+        {
+            bool adjacent = Math.Max(Math.Abs(target.X - me.X), Math.Abs(target.Y - me.Y)) <= 1;
+            if (!avoidRoad || features is not AutoPlaceFeatures f)
+                return $"没给坐标，在你身边 ({me.X},{me.Y}) 自动挑了 ({target.X},{target.Y})（你的{DirLabel(me, target)}边）";
+            if (f.OnFlooring && f.IsCorridorBottleneck)
+                return $"没给坐标，附近只有铺好的窄过道能放，挑了 ({target.X},{target.Y})";
+            if (f.OnFlooring)
+                return $"没给坐标，附近只有铺好的路/地板能放，挑了 ({target.X},{target.Y})";
+            if (f.IsCorridorBottleneck)
+                return $"没给坐标，附近只有较窄的过道能放，挑了 ({target.X},{target.Y})";
+            if (f.OnHoeDirt || f.InSprinklerRange)
+                return $"没给坐标，附近只剩农田范围里的 ({target.X},{target.Y}) 能放";
+            if (f.MinAvoidLandmarkDist <= 2)
+                return $"没给坐标，附近离门口/设施较近，挑了 ({target.X},{target.Y})";
+            return adjacent
+                ? $"没给坐标，在你身边 ({me.X},{me.Y}) 自动挑了 ({target.X},{target.Y})（你的{DirLabel(me, target)}边）"
+                : $"没给坐标，从 ({me.X},{me.Y}) 附近自动挑了不堵路的位置 ({target.X},{target.Y})";
+        }
+
+        // 围绕目标格的 8 邻格顺时针环（环上相邻两格恰好四方向连通）：N, NE, E, SE, S, SW, W, NW
+        private static readonly Point[] Ring8Offsets =
+        {
+            new(0, -1), new(1, -1), new(1, 0), new(1, 1),
+            new(0, 1), new(-1, 1), new(-1, 0), new(-1, -1)
+        };
+
+        /// <summary>
+        /// 纯逻辑（局部非割点引理）：若 tile 的所有可通行四方向邻格在周围 3x3 环内彼此连通（或可通行四邻格 <= 1），
+        /// 则在四连通格网上堵住 tile 绝不可能断开任何其余格子的连通性，即 after == before \ {tile}。
+        /// </summary>
+        internal static bool IsLocallyNonArticulation(Point tile, Func<Point, bool> isPassable)
+        {
+            Span<bool> ring = stackalloc bool[8];
+            int firstCardinal = -1;
+            int cardinalCount = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                ring[i] = isPassable(new Point(tile.X + Ring8Offsets[i].X, tile.Y + Ring8Offsets[i].Y));
+                if ((i & 1) == 0 && ring[i])
+                {
+                    if (firstCardinal < 0)
+                        firstCardinal = i;
+                    cardinalCount++;
+                }
+            }
+            if (cardinalCount <= 1)
+                return true;
+            Span<bool> reached = stackalloc bool[8];
+            reached[firstCardinal] = true;
+            for (int step = 1; step < 8; step++)
+            {
+                int idx = (firstCardinal + step) & 7;
+                if (!ring[idx])
+                    break;
+                reached[idx] = true;
+            }
+            for (int step = 1; step < 8; step++)
+            {
+                int idx = (firstCardinal - step) & 7;
+                if (!ring[idx])
+                    break;
+                reached[idx] = true;
+            }
+            for (int i = 0; i < 8; i += 2)
+                if (ring[i] && !reached[i])
+                    return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 纯函数打分器：为无坐标摆放的箱子/机器候选格打分（越高越好）。
+        /// 铺地地板（Flooring）只扣分不硬拦，确保铺满地板的棚屋内仍可摆放；
+        /// 强避开已耕地/洒水器范围/走廊瓶颈/门口出货箱床边，优先挨着同类储藏或机器区并靠墙边。
+        /// </summary>
+        internal static int ScoreAutoPlaceCandidate(AutoPlaceFeatures f)
+        {
+            int score = 0;
+            if (f.OnHoeDirt)
+                score -= 1000;
+            if (f.InSprinklerRange)
+                score -= 800;
+            if (f.IsCorridorBottleneck)
+                score -= 500;
+            if (f.MinAvoidLandmarkDist <= 1)
+                score -= 350;
+            else if (f.MinAvoidLandmarkDist == 2)
+                score -= 180;
+            if (f.OnFlooring)
+                score -= 220;
+            if (f.AdjacentToSameGroup)
+                score += 90;
+            if (f.BlockedCardinalNeighbors is 1 or 2)
+                score += 45;
+            score -= f.DistFromPlayer * 12;
+            return score;
+        }
+
+        /// <summary>纯逻辑：判断一格是否为走廊瓶颈（上下皆阻且左右皆通，或左右皆阻且上下皆通）。</summary>
+        internal static bool IsCorridorBottleneckTile(bool northPassable, bool southPassable, bool westPassable, bool eastPassable) =>
+            (!northPassable && !southPassable && westPassable && eastPassable)
+            || (!westPassable && !eastPassable && northPassable && southPassable);
+
+        /// <summary>收集自动摆放需避让的关键点：所有出口/门/梯子、农场建筑人门与动物门（含农工小屋/别人家/畜棚）、出货箱、室内床位。</summary>
+        private static List<Point> CollectAutoPlaceAvoidPoints(GameLocation loc)
+        {
+            var points = new List<Point>();
+            if (loc == null)
+                return points;
+            foreach (var e in Exits.Get(loc))
+                points.Add(e.Tile);
+            if (loc is Farm farm)
+            {
+                points.Add(farm.GetMainFarmHouseEntry());
+                var sb = farm.GetStarterShippingBinLocation();
+                points.Add(new Point((int)sb.X, (int)sb.Y));
+            }
+            if (loc.buildings != null)
+            {
+                foreach (var b in loc.buildings)
+                {
+                    if (b == null)
+                        continue;
+                    int bx = b.tileX.Value, by = b.tileY.Value;
+                    if (b.humanDoor.X >= 0 && b.humanDoor.Y >= 0)
+                        points.Add(new Point(bx + b.humanDoor.X, by + b.humanDoor.Y));
+                    if (b.animalDoor.X >= 0 && b.animalDoor.Y >= 0)
+                        points.Add(new Point(bx + b.animalDoor.X, by + b.animalDoor.Y));
+                    if (b is ShippingBin)
+                    {
+                        for (int dx = 0; dx < Math.Max(1, b.tilesWide.Value); dx++)
+                            for (int dy = 0; dy < Math.Max(1, b.tilesHigh.Value); dy++)
+                                points.Add(new Point(bx + dx, by + dy));
+                    }
+                }
+            }
+            if (loc is FarmHouse fh)
+                points.Add(fh.getBedSpot());
+            if (loc.furniture != null)
+            {
+                foreach (var f in loc.furniture)
+                {
+                    if (f is BedFurniture)
+                    {
+                        var bb = f.GetBoundingBox();
+                        int x0 = bb.Left / 64, x1 = (bb.Right - 1) / 64;
+                        int y0 = bb.Top / 64, y1 = (bb.Bottom - 1) / 64;
+                        for (int x = x0; x <= x1; x++)
+                            for (int y = y0; y <= y1; y++)
+                                points.Add(new Point(x, y));
+                    }
+                }
+            }
+            return points;
+        }
+
+        /// <summary>纯逻辑：near 扩建储藏区时，在不缩小可选空位的前提下优先避开铺地地板与走廊瓶颈，再按距玩家近的排序。</summary>
+        internal static List<Point> OrderNearStorageCandidates(
+            IEnumerable<Point> candidates,
+            Point playerTile,
+            Func<Point, bool> isFlooring,
+            Func<Point, bool> isCorridorBottleneck) =>
+            candidates
+                .OrderBy(p => isFlooring(p) ? 1 : 0)
+                .ThenBy(p => isCorridorBottleneck(p) ? 1 : 0)
+                .ThenBy(p => Util.Manhattan(p, playerTile))
+                .ToList();
 
         /// <summary>放箱子成功后，若离农场上最近的已有箱子超过 3 格，给一句软提醒（不拦）。</summary>
         internal static string ChestDistanceHint(Point tile, IEnumerable<Point> otherChests)
@@ -1482,7 +1751,9 @@ namespace BlindWhaleFarmer
         /// 在 tile 放一个挡路的东西以后：原来走得到的地方有没有被隔开（堵死一条窄路、把一块空地围起来）、
         /// 站位会不会被围死走不到农场主区域/出口、附近的箱子/机器是不是还有一格能站过去用。有问题返回原因，没问题返回 null。
         /// </summary>
-        private static string BlockageProblem(GameLocation loc, Point tile, Dictionary<Point, bool> cache = null, HashSet<Point> before = null, Point? from = null)
+        private static string BlockageProblem(
+            GameLocation loc, Point tile, Dictionary<Point, bool> cache = null,
+            HashSet<Point> before = null, Point? from = null, HashSet<Point> anchors = null)
         {
             cache ??= new Dictionary<Point, bool>();
             bool Can(Point p)
@@ -1491,7 +1762,7 @@ namespace BlindWhaleFarmer
                     cache[p] = ok = Pathfinder.IsPassable(loc, p.X, p.Y);
                 return ok;
             }
-            var anchors = PlacementEscapeAnchors(loc);
+            anchors ??= PlacementEscapeAnchors(loc);
             var start = from ?? Game1.player.TilePoint;
             if (start == tile)
             {
@@ -1511,6 +1782,29 @@ namespace BlindWhaleFarmer
             before ??= ReachableTiles(loc, start, null, cache);
             if (!before.Contains(tile))
                 return null; // 放在走不到的地方，本来就不挡谁
+            // 局部非割点快路径：当 before 未触达上限且 tile 四邻在 3x3 环内连通时，after == before \ {tile} 必成立，无需整图重跑 BFS
+            if (before.Count < 12000 && IsLocallyNonArticulation(tile, Can))
+            {
+                foreach (var d in Pathfinder.Dirs)
+                {
+                    var ot = new Point(tile.X + d.X, tile.Y + d.Y);
+                    if (!loc.objects.TryGetValue(new Vector2(ot.X, ot.Y), out var obj) || !obj.bigCraftable.Value)
+                        continue;
+                    bool hasOther = false;
+                    foreach (var d2 in Pathfinder.Dirs)
+                    {
+                        var s = new Point(ot.X + d2.X, ot.Y + d2.Y);
+                        if (s != tile && before.Contains(s))
+                        {
+                            hasOther = true;
+                            break;
+                        }
+                    }
+                    if (!hasOther)
+                        return $"({tile.X},{tile.Y}) 放下以后，({ot.X},{ot.Y}) 的{obj.DisplayName}四周就没有能站的格子了，打不开/用不了";
+                }
+                return null;
+            }
             var after = ReachableTiles(loc, start, tile, cache);
             if (after.Count < before.Count - 1)
             {
@@ -1522,17 +1816,124 @@ namespace BlindWhaleFarmer
                     return $"({tile.X},{tile.Y}) 放下以后会把路堵死：({near.X},{near.Y}) 那边 {lost.Count} 格就走不过去了";
                 }
             }
-            // 附近的箱子、机器：原来能站到它旁边，放下以后还得能
-            foreach (var p in loc.objects.Pairs)
+            // 附近的箱子、机器：原来能站到它旁边，放下以后还得能（直接查 5x5 邻域，无需扫全图对象）
+            for (int dx = -2; dx <= 2; dx++)
             {
-                var ot = new Point((int)p.Key.X, (int)p.Key.Y);
-                if (!p.Value.bigCraftable.Value || Math.Max(Math.Abs(ot.X - tile.X), Math.Abs(ot.Y - tile.Y)) > 2)
-                    continue;
-                var stands = Pathfinder.Dirs.Select(d => new Point(ot.X + d.X, ot.Y + d.Y)).ToList();
-                if (stands.Any(before.Contains) && !stands.Any(s => s != tile && after.Contains(s)))
-                    return $"({tile.X},{tile.Y}) 放下以后，({ot.X},{ot.Y}) 的{p.Value.DisplayName}四周就没有能站的格子了，打不开/用不了";
+                for (int dy = -2; dy <= 2; dy++)
+                {
+                    var ot = new Point(tile.X + dx, tile.Y + dy);
+                    if (!loc.objects.TryGetValue(new Vector2(ot.X, ot.Y), out var obj) || !obj.bigCraftable.Value)
+                        continue;
+                    bool hadBefore = false, hasAfter = false;
+                    foreach (var d in Pathfinder.Dirs)
+                    {
+                        var s = new Point(ot.X + d.X, ot.Y + d.Y);
+                        if (before.Contains(s))
+                            hadBefore = true;
+                        if (s != tile && after.Contains(s))
+                            hasAfter = true;
+                    }
+                    if (hadBefore && !hasAfter)
+                        return $"({tile.X},{tile.Y}) 放下以后，({ot.X},{ot.Y}) 的{obj.DisplayName}四周就没有能站的格子了，打不开/用不了";
+                }
             }
             return null;
+        }
+
+        /// <summary>
+        /// 复用同一次调用里的可达集合与局部非割点快路径，避免在自动摆放扫描中重复做全图 BFS；判定结果与 PickSafeStandTile 完全等价。
+        /// </summary>
+        private static Point? PickSafeStandTileFast(
+            Point current, Point target, IReadOnlyList<Point> candidateStands,
+            Func<Point, bool> isPassable, HashSet<Point> escapeAnchors,
+            HashSet<Point> beforeFromCurrent, bool beforeExact, bool beforeHasAnchor, int anchorsInBeforeCount,
+            bool targetNonArticulation)
+        {
+            if (candidateStands == null || candidateStands.Count == 0)
+                return null;
+            var ordered = candidateStands
+                .OrderBy(s => s == current ? 0 : 1)
+                .ThenBy(s => Util.Manhattan(s, current))
+                .ToList();
+            bool targetReachable = beforeFromCurrent != null && beforeFromCurrent.Contains(target);
+            foreach (var stand in ordered)
+            {
+                if (stand == target)
+                    continue;
+                if (stand != current)
+                {
+                    bool canReachStand = beforeExact
+                        ? beforeFromCurrent.Contains(stand)
+                        : CanReachAny(current, null, isPassable, new[] { stand });
+                    if (!canReachStand)
+                        continue;
+                }
+                bool trapped;
+                if (beforeExact && beforeFromCurrent.Contains(stand))
+                {
+                    if (!targetReachable)
+                        trapped = false;
+                    else if (beforeHasAnchor && targetNonArticulation && (anchorsInBeforeCount > 1 || !escapeAnchors.Contains(target)))
+                        trapped = false;
+                    else if (!beforeHasAnchor && targetNonArticulation && beforeFromCurrent.Count > 4)
+                        trapped = false;
+                    else
+                        trapped = WouldTrapStandingTile(stand, target, isPassable, escapeAnchors);
+                }
+                else
+                {
+                    trapped = WouldTrapStandingTile(stand, target, isPassable, escapeAnchors);
+                }
+                if (!trapped)
+                    return stand;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 复用可走缓存、单次可达集合与逃生锚点的阻挡检查，用于自动选址（不触发 NearbyUnblockingSpot）。
+        /// 判定结果与 BlockageProblem(loc, tile, from: standFrom) 完全等价。
+        /// </summary>
+        private static string BlockageProblemFast(
+            GameLocation loc, Point tile, Dictionary<Point, bool> cache,
+            HashSet<Point> beforeFromMe, bool beforeExact, bool beforeHasAnchor, int anchorsInBeforeCount,
+            bool targetNonArticulation, HashSet<Point> anchors, Point standFrom)
+        {
+            if (beforeExact && beforeFromMe != null && beforeFromMe.Contains(standFrom))
+            {
+                if (!beforeFromMe.Contains(tile))
+                    return null;
+                if (targetNonArticulation)
+                {
+                    bool safeAnchor = !beforeHasAnchor
+                        ? beforeFromMe.Count > 4
+                        : (anchorsInBeforeCount > 1 || !anchors.Contains(tile));
+                    if (safeAnchor)
+                    {
+                        foreach (var d in Pathfinder.Dirs)
+                        {
+                            var ot = new Point(tile.X + d.X, tile.Y + d.Y);
+                            if (!loc.objects.TryGetValue(new Vector2(ot.X, ot.Y), out var obj) || !obj.bigCraftable.Value)
+                                continue;
+                            bool hasOther = false;
+                            foreach (var d2 in Pathfinder.Dirs)
+                            {
+                                var s = new Point(ot.X + d2.X, ot.Y + d2.Y);
+                                if (s != tile && beforeFromMe.Contains(s))
+                                {
+                                    hasOther = true;
+                                    break;
+                                }
+                            }
+                            if (!hasOther)
+                                return $"({tile.X},{tile.Y}) 放下以后，({ot.X},{ot.Y}) 的{obj.DisplayName}四周就没有能站的格子了，打不开/用不了";
+                        }
+                        return null;
+                    }
+                }
+                return BlockageProblem(loc, tile, cache, beforeFromMe, standFrom, anchors);
+            }
+            return BlockageProblem(loc, tile, cache, standFrom == Game1.player.TilePoint ? beforeFromMe : null, standFrom, anchors);
         }
 
         /// <summary>tile 附近（3 格内）放下不挡路、也不违反农场规矩的格子，离 tile 最近的一个。</summary>

@@ -651,8 +651,8 @@ partial class Program
     {
         var m = tActions.GetMethod("ShouldUsePerformActionForDoor", BindingFlags.NonPublic | BindingFlags.Static);
         Check(m != null, "GameActions.ShouldUsePerformActionForDoor 存在");
-        bool Call(string action, bool lockedWizard, bool destroyedJoja)
-            => (bool)m.Invoke(null, new object[] { action, lockedWizard, destroyedJoja });
+        bool Call(string action, bool lockedWizard, bool destroyedJoja, bool lockedGuild = false)
+            => (bool)m.Invoke(null, new object[] { action, lockedWizard, destroyedJoja, lockedGuild });
 
         Check(Call("LockedDoorWarp 5 19 Blacksmith 900 1600", false, false),
             "铁匠铺门直接走 performAction（不被门口停着的马/NPC 抢走 checkAction）");
@@ -664,6 +664,10 @@ partial class Program
             "未解锁的法师塔门保留走 Forest.checkAction");
         Check(!Call("LockedDoorWarp 13 29 JojaMart 900 2300", false, true),
             "废墟 Joja 门保留走 Town.checkAction");
+        Check(!Call("LockedDoorWarp 6 19 AdventureGuild 1400 2600", false, false, true),
+            "未取得入会资格的冒险家公会门保留走 Mountain.checkAction（图块 1136）");
+        Check(Call("LockedDoorWarp 6 19 AdventureGuild 1400 2600", false, false, false),
+            "已取得入会资格的冒险家公会门照旧走 performAction");
     }
 
     static void TestDestroyedJojaTravel(Assembly asm, Type tActions)
