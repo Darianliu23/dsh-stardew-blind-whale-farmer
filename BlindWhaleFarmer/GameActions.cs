@@ -6950,6 +6950,39 @@ namespace BlindWhaleFarmer
             return (true, null);
         }
 
+        /// <summary>姜岛南边度假村酒吧（ResortBar）的吧台交互格（对照 IslandSouth.checkAction (14,22)，店主格斯站在 (14,21)）。</summary>
+        internal static readonly Point ResortBarCounterTile = new(14, 22);
+        internal static readonly Point ResortBarOwnerTile = new(14, 21);
+
+        /// <summary>姜岛南边度假村酒吧（ResortBar，格斯随机上岛日约 12:10-17:20 在 (14,22) 吧台营业）是否可开。纯逻辑，便于单测。</summary>
+        internal static (bool open, string why) ResortBarOpenState(
+            bool resortRestored, bool gusVisitingToday, bool isRainingOnIsland, bool resortOpenToday, bool gusAtBarNow, int timeOfDay, bool isFestivalOrPassiveDay = false)
+        {
+            if (!resortRestored)
+                return (false, "姜岛度假村还没修好：先在姜岛南边（IslandSouth）给鹦鹉 20 颗金核桃（feed_parrot which=Resort）解锁度假村，之后格斯随机来岛上度假时才会在吧台 (14,22) 开店");
+            if (!gusVisitingToday)
+            {
+                if (isFestivalOrPassiveDay)
+                    return (false, "今天是节日/活动日，村民不来姜岛度假村，度假村酒吧（ResortBar）不开；等非节日的姜岛晴天且格斯上岛时再来");
+                if (isRainingOnIsland)
+                    return (false, "今天姜岛下雨，村民不来度假村，格斯的度假村酒吧（ResortBar）不开；等姜岛晴天且格斯上岛那天再来");
+                if (!resortOpenToday)
+                    return (false, "姜岛度假村今天关着（可在度假村入口牌子切换开关），格斯的度假村酒吧（ResortBar）不开");
+                return (false, "格斯今天没来姜岛度假村（度假村酒吧 ResortBar 并非每天刷新，只在格斯随机上岛度假的日子营业，约 12:10-17:20）；换天再看 get_state 提示");
+            }
+            if (gusAtBarNow)
+                return (true, null);
+            if (timeOfDay >= 1720)
+                return (false, "格斯今天来过姜岛度假村，但 17:20 起离开吧台去换衣回镇上，今天度假村酒吧（ResortBar）已关门");
+            if (timeOfDay < 1200)
+                return (false, $"格斯今天会来姜岛度假村开酒吧（IslandSouth 吧台 (14,22)），现在 {Util.TimeString(timeOfDay)} 还没到吧台（12:00 从更衣室出发，约 12:10-17:20 营业），等到 12:10 左右再 open_shop");
+            return (true, null);
+        }
+
+        /// <summary>纯逻辑：在 IslandSouth 首次开 ResortBar 失败时，是否应当原地短等格斯走到吧台 (14,21)（只在他上岛且 12:00–17:00 间尚未离岗时等，17:10 后他准备收摊绝不干等）。</summary>
+        internal static bool ShouldWaitForGusAtResortBar(bool gusVisitingToday, int timeOfDay, bool gusOnIslandSouth, bool gusAtBarNow) =>
+            gusVisitingToday && gusOnIslandSouth && !gusAtBarNow && timeOfDay >= 1200 && timeOfDay < 1700;
+
         private (string shopId, string why)? SpecialShopHere()
         {
             if (Game1.isFestival())
@@ -6960,6 +6993,20 @@ namespace BlindWhaleFarmer
                 {
                     var (open, why) = TravelingMerchantOpenState(forest.travelingMerchantDay, forest.ShouldTravelingMerchantVisitToday(), Game1.timeOfDay);
                     return open ? ("Traveler", null) : (null, why);
+                }
+                case IslandSouth isouth:
+                {
+                    bool gusAtBar = isouth.characters.Any(c => c.Name == "Gus" && c.TilePoint == ResortBarOwnerTile);
+                    bool festOrPassive = Utility.isFestivalDay() || Utility.IsPassiveFestivalDay();
+                    var (open, why) = ResortBarOpenState(
+                        Exits.IslandResortRestored(isouth),
+                        Game1.IsVisitingIslandToday("Gus"),
+                        isouth.IsRainingHere(),
+                        isouth.resortOpenToday.Value,
+                        gusAtBar,
+                        Game1.timeOfDay,
+                        festOrPassive);
+                    return open ? ("ResortBar", null) : (null, why);
                 }
                 case Sewer:
                     return ("ShadowShop", null);
@@ -7002,6 +7049,8 @@ namespace BlindWhaleFarmer
                     return FindCounter(Loc, new[] { "OpenShop DesertTrade", "DesertTrade" }) ?? new Point(41, 24);
                 case "IslandTrade":
                     return FindTileIndex(Loc, "Buildings", 2074);
+                case "ResortBar":
+                    return ResortBarCounterTile;
                 case "Dwarf":
                     return Loc.characters.FirstOrDefault(c => c.Name == "Dwarf")?.TilePoint;
                 case "ShadowShop":
@@ -7031,6 +7080,7 @@ namespace BlindWhaleFarmer
             ["ShadowShop"] = "下水道 Sewer（科罗布斯，要生锈钥匙）",
             ["Casino"] = "沙漠赌场 Club（要会员卡）",
             ["IslandTrade"] = "姜岛北边 IslandNorth",
+            ["ResortBar"] = "姜岛南边度假村 IslandSouth 吧台 (14,22)（需先喂 20 核桃解锁度假村；仅在姜岛晴天且格斯随机上岛度假时营业，约 12:10-17:20，卖热带咖喱食谱等）",
             ["VolcanoShop"] = "火山第 5 层 VolcanoDungeon5",
             ["Dwarf"] = "矿洞口 Mine",
             ["DesertTrade"] = "沙漠 Desert",
@@ -7048,6 +7098,7 @@ namespace BlindWhaleFarmer
             return s.ToLowerInvariant() switch
             {
                 "帽子店" or "帽子鼠" or "帽子老鼠" or "hat mouse" or "hatshop" or "hat shop" => "HatMouse",
+                "度假村商店" or "度假村酒吧" or "姜岛度假村商店" or "姜岛度假村酒吧" or "姜岛酒吧" or "度假村吧台" or "热带咖喱商店" or "resort bar" or "resortbar" or "island bar" or "island resort" => "ResortBar",
                 _ => s
             };
         }
@@ -7145,6 +7196,24 @@ namespace BlindWhaleFarmer
                 var so = new Outcome();
                 foreach (var s in OpenAtCounter(sc, openSpecial, so))
                     yield return s;
+                // 格斯 11:50 在更衣室换完泳装、12:00 从 (24,19) 走向吧台 (14,21)（约 12:10-12:20 到达）：
+                // 仅在 12:00-17:00 且他已在岛上尚未站定吧台时短等（最多 30 游戏分钟），17:00 后绝不干等避免他收摊离岗卡住
+                if (!so.Ok && openSpecial == "ResortBar" && Loc is IslandSouth)
+                {
+                    var gus = Loc.characters.FirstOrDefault(c => c.Name == "Gus");
+                    if (ShouldWaitForGusAtResortBar(Game1.IsVisitingIslandToday("Gus"), Game1.timeOfDay, gus != null, gus?.TilePoint == ResortBarOwnerTile))
+                    {
+                        var wo = new Outcome();
+                        foreach (var s in WaitForNpc(() => gus.currentLocation == Loc && gus.TilePoint == ResortBarOwnerTile, AddGameMinutes(Game1.timeOfDay, 30), "格斯走到度假村吧台", wo))
+                            yield return s;
+                        if (wo.Ok)
+                        {
+                            so = new Outcome();
+                            foreach (var s in OpenAtCounter(sc, openSpecial, so))
+                                yield return s;
+                        }
+                    }
+                }
                 yield return so.Ok ? ActionResult.Success("已打开商店：\n" + observer.DescribeMenu()) : ActionResult.Fail(so.Message);
                 yield break;
             }
@@ -7336,6 +7405,67 @@ namespace BlindWhaleFarmer
         /// </summary>
         private string claimedUpgradeNote;
 
+        /// <summary>原版 4 家支持“店主去姜岛度假时自助投币箱开店”的商店（GameLocation.cs:10760/10841/10931/11047）。</summary>
+        internal static bool TryGetIslandMoneyBoxInfo(string shopId, out string ownerName, out string stringKey)
+        {
+            switch (shopId?.Trim().ToLowerInvariant())
+            {
+                case "saloon":
+                    ownerName = "Gus";
+                    stringKey = "Strings\\Locations:Saloon_MoneyBox";
+                    return true;
+                case "seedshop":
+                    ownerName = "Pierre";
+                    stringKey = "Strings\\Locations:SeedShop_MoneyBox";
+                    return true;
+                case "carpenter":
+                    ownerName = "Robin";
+                    stringKey = "Strings\\Locations:ScienceHouse_MoneyBox";
+                    return true;
+                case "animalshop":
+                    ownerName = "Marnie";
+                    stringKey = "Strings\\Locations:AnimalShop_MoneyBox";
+                    return true;
+                default:
+                    ownerName = null;
+                    stringKey = null;
+                    return false;
+            }
+        }
+
+        private static string NormalizeDialogueTextForMatch(string s) =>
+            string.IsNullOrEmpty(s) ? "" : s.Replace("\r", "").Replace("\n", "").Replace("^", "").Trim();
+
+        /// <summary>
+        /// 纯逻辑：判断柜台交互后弹出的无选项 DialogueBox 是否确为原版“店主去姜岛度假时的自助投币箱说明”，
+        /// 仅在完全匹配（非剧情、目标 4 家店之一、店主当日上岛且不在店内、纯物品对话无 NPC 头像、已挂 afterDialogues、文本吻合对应 *_MoneyBox）时允许自动翻页，
+        /// 避免误翻店主说话、闭店提示或剧情对话。
+        /// </summary>
+        internal static bool ShouldAdvanceIslandMoneyBoxDialogue(
+            string shopId,
+            bool inEvent,
+            bool ownerVisitingIsland,
+            bool ownerInLocation,
+            bool isPlainObjectDialogue,
+            bool hasAfterDialogues,
+            string currentDialogueText,
+            string expectedMoneyBoxRaw)
+        {
+            if (inEvent || !ownerVisitingIsland || ownerInLocation || !isPlainObjectDialogue || !hasAfterDialogues)
+                return false;
+            if (!TryGetIslandMoneyBoxInfo(shopId, out _, out _))
+                return false;
+            string actual = NormalizeDialogueTextForMatch(currentDialogueText);
+            if (actual.Length == 0 || string.IsNullOrWhiteSpace(expectedMoneyBoxRaw))
+                return false;
+            foreach (string part in expectedMoneyBoxRaw.Split('#'))
+            {
+                if (NormalizeDialogueTextForMatch(part) == actual)
+                    return true;
+            }
+            return false;
+        }
+
         private IEnumerable<object> OpenAtCounter(Point counter, string what, Outcome o)
         {
             claimedUpgradeNote = null;
@@ -7382,6 +7512,25 @@ namespace BlindWhaleFarmer
                     || (inFest && r.responseKey is "Yes" or "yes"));
                 foreach (var s in ChooseResponse(ask, shop, () => Game1.activeClickableMenu is ShopMenu))
                     yield return s;
+            }
+            // 仅当原版 4 家店的店主去姜岛度假且不在店内、弹出确切的自助投币箱说明（纯物品对话 + afterDialogues + 文本吻合 *_MoneyBox）时翻页，
+            // 让 Game1.afterDialogues 触发打开商店；绝不误翻店主说话、闭店提示或剧情对话
+            if (Game1.CurrentEvent == null
+                && TryGetIslandMoneyBoxInfo(what, out string mbOwner, out string mbKey)
+                && Game1.IsVisitingIslandToday(mbOwner)
+                && Loc.getCharacterFromName(mbOwner) == null)
+            {
+                string expectedMoneyBox = Game1.content.LoadString(mbKey);
+                for (int page = 0; page < 3 && Game1.activeClickableMenu is DialogueBox { isQuestion: false, characterDialogue: null } mbDlg
+                    && Game1.afterDialogues != null
+                    && ShouldAdvanceIslandMoneyBoxDialogue(what, Game1.CurrentEvent != null, true, false, true, true, mbDlg.getCurrentString(), expectedMoneyBox); page++)
+                {
+                    foreach (var s in Dialogue(null))
+                        if (s is not ActionResult)
+                            yield return s;
+                    if (Game1.activeClickableMenu is ShopMenu)
+                        break;
+                }
             }
             foreach (var s in WaitTicks(10))
                 yield return s;

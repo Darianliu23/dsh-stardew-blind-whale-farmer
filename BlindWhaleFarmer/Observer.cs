@@ -826,6 +826,24 @@ namespace BlindWhaleFarmer
                 }
             });
 
+            // 4.5 姜岛度假村酒吧（格斯随机上岛日约 12:10-17:20 在 IslandSouth (14,22) 营业；仅尚未学会热带咖喱食谱时主动提醒）
+            SafeCollect(() =>
+            {
+                bool gusVisiting = Game1.IsVisitingIslandToday("Gus");
+                bool knowsCurry = player.cookingRecipes.ContainsKey("Tropical Curry");
+                if (gusVisiting && !knowsCurry && Game1.timeOfDay < 1720)
+                {
+                    string barHint = loc is IslandSouth
+                        ? null
+                        : FormatResortBarHint(true, Game1.timeOfDay, inIslandSouth: false, knowsTropicalCurry: false, GameActions.ResortBarCounterTile);
+                    items.Add(new TodayActionItem(
+                        "resort_bar",
+                        "IslandSouth:curry",
+                        "度假村酒吧（IslandSouth，可买热带咖喱食谱）",
+                        barHint));
+                }
+            });
+
             // 5. 书商
             SafeCollect(() =>
             {
@@ -1160,6 +1178,12 @@ namespace BlindWhaleFarmer
                         if (FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: false, new Point(cartTile.X + 4, cartTile.Y + 1)) is string cartHint)
                             sb.AppendLine(cartHint);
                     }
+                    if (loc is not IslandSouth && Game1.IsVisitingIslandToday("Gus")
+                        && !(sectionFilter != null && sectionFilter("今日可做")))
+                    {
+                        if (FormatResortBarHint(true, Game1.timeOfDay, inIslandSouth: false, player.cookingRecipes.ContainsKey("Tropical Curry"), GameActions.ResortBarCounterTile) is string barHint)
+                            sb.AppendLine(barHint);
+                    }
                     if (HomeGiftboxHint(player, loc) is string giftHint)
                         sb.AppendLine(giftHint);
                     if (GameActions.UnreadItemsHint() is string unread)
@@ -1276,6 +1300,11 @@ namespace BlindWhaleFarmer
                 var cartTile = curForest.GetTravelingMerchantCartTile();
                 if (FormatTravelingCartHint(cartDay, Game1.timeOfDay, inForest: true, new Point(cartTile.X + 4, cartTile.Y + 1)) is string forestCart)
                     sb.AppendLine(forestCart);
+            }
+            if (loc is IslandSouth)
+            {
+                if (FormatResortBarHint(Game1.IsVisitingIslandToday("Gus"), Game1.timeOfDay, inIslandSouth: true, player.cookingRecipes.ContainsKey("Tropical Curry"), GameActions.ResortBarCounterTile) is string resortBar)
+                    sb.AppendLine(resortBar);
             }
             if (loc is Woods curWoods)
             {
@@ -2080,6 +2109,24 @@ namespace BlindWhaleFarmer
                     ? $"旅行货车（猪车）正在营业：柜台在 ({counterTile.X},{counterTile.Y})（20:00 收摊），用 open_shop 打开商店（或 interact x={counterTile.X} y={counterTile.Y}）"
                     : "旅行货车（猪车）今天在森林 Forest 营业（20:00 收摊），去 Forest 后用 open_shop 逛货车";
             return inForest ? "旅行货车（猪车）今天来过，20:00 已经收摊了" : null;
+        }
+
+        /// <summary>姜岛度假村酒吧（ResortBar，格斯随机上岛日约 12:10-17:20 在 IslandSouth (14,22) 营业）的提示。学会热带咖喱后图外不再主动催，仅在岛南位置段被动标明。纯逻辑，便于单测。</summary>
+        internal static string FormatResortBarHint(bool gusVisitingToday, int timeOfDay, bool inIslandSouth, bool knowsTropicalCurry, Point counterTile)
+        {
+            if (!gusVisitingToday)
+                return null;
+            if (!inIslandSouth && knowsTropicalCurry)
+                return null;
+            string curryNote = knowsTropicalCurry ? "" : "，出售完美度所需的热带咖喱食谱（2000g）";
+            if (timeOfDay < 1720)
+            {
+                string status = timeOfDay < 1200 ? "约 12:10-17:20 营业" : "正在营业，17:20 左右收摊";
+                return inIslandSouth
+                    ? $"度假村酒吧（ResortBar）今天格斯值班（{status}{curryNote}）：吧台在 ({counterTile.X},{counterTile.Y})，用 open_shop shop_id=ResortBar 打开（或 interact x={counterTile.X} y={counterTile.Y}）"
+                    : $"今天格斯去姜岛度假村开酒吧（IslandSouth 吧台 ({counterTile.X},{counterTile.Y})，{status}{curryNote}），去 IslandSouth 后用 open_shop shop_id=ResortBar";
+            }
+            return inIslandSouth ? "度假村酒吧（ResortBar）今天格斯来过，17:20 后已收摊" : null;
         }
 
         /// <summary>自己家（主机 FarmHouse、农场工人自己的 Cabin）里未拆开的礼物盒提示。纯逻辑，便于单测。</summary>

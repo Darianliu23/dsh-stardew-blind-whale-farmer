@@ -236,7 +236,7 @@ namespace BlindWhaleFarmer
                 P("target", "string", "可选：给动物喂金色动物饼干时指定动物名字（不传则自动选一只没吃过的动物）", false));
 
             Add("open_shop", "在商店所在地点打开商店界面（店主要在场、在营业时间）。不传 shop_id 就自动判断：SeedShop→杂货店，Blacksmith→铁匠，ScienceHouse→木匠，FishShop→鱼店，Saloon→酒吧，"
-                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。店主按日程正在来柜台的路上（比如格斯开门后半小时才到吧台）会原地等他到了再开，最多等约一小时游戏时间。", 120,
+                + "Forest→旅行货车（周五、周日）或帽子店 HatMouse（西南角废弃小屋，达成 1 成就后全天），Sewer→科罗布斯（卖星之果实等），QiNutRoom→齐钻商店，Mine→矮人，SandyHouse→桑迪，Desert→沙漠商人，Club→赌场，IslandNorth→岛上商人，IslandSouth→度假村酒吧 ResortBar（解锁度假村后、格斯随机上岛日约 12:10-17:20 在 (14,22) 营业，卖热带咖喱食谱 2000g），VolcanoDungeon5→火山矮人。沙漠节时在 DesertFestival 直接用 open_shop 查当前能开的店，村民摊位用 DesertFestival_ 加摊主的英文内部名。店主按日程正在来柜台的路上（比如格斯开门后半小时才到吧台）会原地等他到了再开，最多等约一小时游戏时间。", 120,
                 j => () => a.OpenShop(OptStr(j, "shop_id")),
                 P("shop_id", "string", "商店ID，可省略", false));
 

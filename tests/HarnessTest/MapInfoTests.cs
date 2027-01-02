@@ -1530,6 +1530,95 @@ partial class Program
                 "未开启退回（如 NpcWhere / TrashBear）时保持原失败行为，不退回");
             Check(DecideFallback(false, true, false, true, false) == "Fail",
                 "本身没传目标格时不存在退回分支，直接失败");
+
+            // #1397364640 & 第 21 轮实测打磨：姜岛度假村酒吧（ResortBar，IslandSouth (14,22)，格斯随机上岛日约 12:10-17:20）
+            var mResortBar = tActions.GetMethod("ResortBarOpenState", Any);
+            (bool open, string why) ResortBar(bool restored, bool gusToday, bool rain, bool openToday, bool gusAtBar, int time, bool fest = false) =>
+                ((bool, string))mResortBar.Invoke(null, new object[] { restored, gusToday, rain, openToday, gusAtBar, time, fest });
+            Check(!ResortBar(false, false, false, true, false, 1300).open && ResortBar(false, false, false, true, false, 1300).why.Contains("20 颗金核桃"),
+                "度假村未修好时提示先喂 20 核桃解锁度假村");
+            Check(!ResortBar(true, false, false, true, false, 1300, fest: true).open && ResortBar(true, false, false, true, false, 1300, fest: true).why.Contains("节日"),
+                "节日/被动节日当天说明村民不来度假村，不再只说格斯今天没来");
+            Check(!ResortBar(true, false, true, true, false, 1300).open && ResortBar(true, false, true, true, false, 1300).why.Contains("下雨"),
+                "姜岛下雨时说明度假村酒吧不开");
+            Check(!ResortBar(true, false, false, false, false, 1300).open && ResortBar(true, false, false, false, false, 1300).why.Contains("关着"),
+                "度假村关闭时说明度假村关着");
+            Check(!ResortBar(true, false, false, true, false, 1300).open && ResortBar(true, false, false, true, false, 1300).why.Contains("格斯今天没来"),
+                "非节日晴天但格斯未随机上岛时说明并非每天刷新");
+            Check(!ResortBar(true, true, false, true, false, 1000).open && ResortBar(true, true, false, true, false, 1000).why.Contains("12:10-17:20"),
+                "格斯上岛日 12:00 前提示等 12:10 再开");
+            Check(ResortBar(true, true, false, true, true, 1300).open && ResortBar(true, true, false, true, false, 1210).open,
+                "格斯上岛日 12:00-17:20 或格斯已在吧台时允许开店");
+            Check(!ResortBar(true, true, false, true, false, 1720).open && ResortBar(true, true, false, true, false, 1720).why.Contains("17:20"),
+                "格斯上岛日 17:20 起离岗收摊，不再允许开店");
+
+            var mWaitGus = tActions.GetMethod("ShouldWaitForGusAtResortBar", Any);
+            Check((bool)mWaitGus.Invoke(null, new object[] { true, 1200, true, false })
+                && !(bool)mWaitGus.Invoke(null, new object[] { true, 1710, true, false })
+                && !(bool)mWaitGus.Invoke(null, new object[] { true, 1720, true, false })
+                && !(bool)mWaitGus.Invoke(null, new object[] { true, 1210, false, false })
+                && !(bool)mWaitGus.Invoke(null, new object[] { true, 1210, true, true }),
+                "ShouldWaitForGusAtResortBar 仅在 12:00-17:00 且格斯在岛上未到吧台时短等，17:00 后绝不干等");
+
+            var mNormShop = tActions.GetMethod("NormalizeShopAlias", Any);
+            Check((string)mNormShop.Invoke(null, new object[] { "度假村商店" }) == "ResortBar"
+                && (string)mNormShop.Invoke(null, new object[] { "姜岛酒吧" }) == "ResortBar"
+                && (string)mNormShop.Invoke(null, new object[] { "Resort Bar" }) == "ResortBar",
+                "NormalizeShopAlias 识别度假村商店/酒吧中英文别名并归一为 ResortBar");
+
+            var mResortHint = tObs.GetMethod("FormatResortBarHint", Any);
+            string barOutCurry = (string)mResortHint.Invoke(null, new object[] { true, 1230, false, false, new Point(14, 22) });
+            string barInKnown = (string)mResortHint.Invoke(null, new object[] { true, 1300, true, true, new Point(14, 22) });
+            Check(barOutCurry != null && barOutCurry.Contains("IslandSouth") && barOutCurry.Contains("(14,22)") && barOutCurry.Contains("热带咖喱") && barOutCurry.Contains("ResortBar"),
+                "未学热带咖喱时格斯上岛日图外提示包含 IslandSouth、(14,22)、ResortBar 与热带咖喱食谱");
+            Check(mResortHint.Invoke(null, new object[] { true, 1230, false, true, new Point(14, 22) }) == null,
+                "学会热带咖喱后图外不再主动催促逛度假村酒吧");
+            Check(barInKnown != null && barInKnown.Contains("(14,22)") && !barInKnown.Contains("热带咖喱"),
+                "已学会热带咖喱时在岛南位置段仍被动标明吧台坐标与工具用法");
+            Check(mResortHint.Invoke(null, new object[] { false, 1300, true, false, new Point(14, 22) }) == null
+                && mResortHint.Invoke(null, new object[] { true, 1730, false, false, new Point(14, 22) }) == null
+                && ((string)mResortHint.Invoke(null, new object[] { true, 1730, true, false, new Point(14, 22) })).Contains("收摊"),
+                "格斯未上岛或 17:20 后图外不提示，图内提示已收摊");
+
+            var mCurryHint = tActions.GetMethod("FormatTropicalCurryHint", Any);
+            string preBoat = (string)mCurryHint.Invoke(null, new object[] { false, false, false, false });
+            string preResort = (string)mCurryHint.Invoke(null, new object[] { false, true, false, false });
+            string gusToday = (string)mCurryHint.Invoke(null, new object[] { false, true, true, true });
+            Check(preBoat.Contains("修船") && preBoat.Contains("20 核桃")
+                && preResort.Contains("20 核桃") && !preResort.Contains("修船")
+                && gusToday.Contains("ResortBar") && gusToday.Contains("今天就在岛上")
+                && mCurryHint.Invoke(null, new object[] { true, true, true, true }) == null,
+                "Perfection 未学热带咖喱时按修船/度假村进度区分提示，学会后不再提示");
+
+            var mMbInfo = tActions.GetMethod("TryGetIslandMoneyBoxInfo", Any);
+            bool HasMb(string sid, out string owner, out string key)
+            {
+                var args = new object[] { sid, null, null };
+                bool ok = (bool)mMbInfo.Invoke(null, args);
+                owner = (string)args[1];
+                key = (string)args[2];
+                return ok;
+            }
+            Check(HasMb("Saloon", out var o1, out var k1) && o1 == "Gus" && k1 == "Strings\\Locations:Saloon_MoneyBox"
+                && HasMb("SeedShop", out var o2, out var k2) && o2 == "Pierre" && k2 == "Strings\\Locations:SeedShop_MoneyBox"
+                && HasMb("Carpenter", out var o3, out var k3) && o3 == "Robin" && k3 == "Strings\\Locations:ScienceHouse_MoneyBox"
+                && HasMb("AnimalShop", out var o4, out var k4) && o4 == "Marnie" && k4 == "Strings\\Locations:AnimalShop_MoneyBox"
+                && !HasMb("Blacksmith", out _, out _) && !HasMb("ResortBar", out _, out _),
+                "TryGetIslandMoneyBoxInfo 精确覆盖原版 4 家姜岛自助投币箱商店且不含其他店");
+
+            var mAdvMb = tActions.GetMethod("ShouldAdvanceIslandMoneyBoxDialogue", Any);
+            bool AdvMb(string sid, bool inEv, bool visit, bool inLoc, bool plainObj, bool after, string cur, string exp)
+                => (bool)mAdvMb.Invoke(null, new object[] { sid, inEv, visit, inLoc, plainObj, after, cur, exp });
+            Check(AdvMb("Saloon", false, true, false, true, true, "格斯今天去姜岛度假了，自助投币箱开着。", "格斯今天去姜岛度假了，自助投币箱开着。")
+                && AdvMb("SeedShop", false, true, false, true, true, "第二页说明", "第一页#第二页说明")
+                && !AdvMb("Saloon", true, true, false, true, true, "投币箱", "投币箱")
+                && !AdvMb("Saloon", false, false, false, true, true, "投币箱", "投币箱")
+                && !AdvMb("Saloon", false, true, true, true, true, "投币箱", "投币箱")
+                && !AdvMb("Saloon", false, true, false, false, true, "格斯说话", "格斯说话")
+                && !AdvMb("Saloon", false, true, false, true, false, "投币箱", "投币箱")
+                && !AdvMb("Carpenter", false, true, false, true, true, "周二罗宾去健身房了", "罗宾自助投币箱说明")
+                && !AdvMb("Blacksmith", false, true, false, true, true, "投币箱", "投币箱"),
+                "ShouldAdvanceIslandMoneyBoxDialogue 仅精确放行 4 家店的自助投币箱说明，绝不误翻剧情/NPC说话/闭店提示/其他店");
         }
     }
 

@@ -15,6 +15,19 @@ namespace BlindWhaleFarmer
         // ───────────────────────── 完美度、怪物讨伐目标 ─────────────────────────
         // 算法照抄 Utility.percentGameComplete 和它调的那些函数，另外把每一项还缺什么列出来（游戏里的追踪器只给百分比）。
 
+        /// <summary>纯逻辑：尚未学会热带咖喱食谱时，按当前姜岛/度假村解锁进度在完美度报告中给出合理指引。</summary>
+        internal static string FormatTropicalCurryHint(bool knowsTropicalCurry, bool boatRepaired, bool resortRestored, bool gusVisitingToday)
+        {
+            if (knowsTropicalCurry)
+                return null;
+            if (!boatRepaired)
+                return "；热带咖喱食谱需后期修船登姜岛并喂 20 核桃解锁度假村后，在格斯随机上岛日去 IslandSouth (14,22) 买（2000g，open_shop shop_id=ResortBar）";
+            if (!resortRestored)
+                return "；热带咖喱食谱需先在 IslandSouth 喂 20 核桃解锁度假村，再等格斯随机上岛日去 (14,22) 买（2000g，open_shop shop_id=ResortBar）";
+            string today = gusVisitingToday ? "（格斯今天就在岛上，约 12:10-17:20 可买！）" : "（需等格斯随机上岛度假日，约 12:10-17:20，留意 get_state 提示）";
+            return $"；热带咖喱食谱在姜岛南边度假村酒吧 IslandSouth (14,22) 买（2000g，open_shop shop_id=ResortBar）{today}";
+        }
+
         private static string Names(List<string> list, int max = 25) =>
             list.Count == 0 ? "无" : string.Join("、", list.Take(max)) + (list.Count > max ? $" 等 {list.Count} 项" : "");
 
@@ -99,9 +112,16 @@ namespace BlindWhaleFarmer
                     notCooked.Add(name);
             }
             int cookTotal = CraftingRecipe.cookingRecipes.Count, cookMax = d == "cooking" ? 200 : 12;
+            bool resortUnlocked = Exits.BoatRepaired && Game1.getLocationFromName("IslandSouth") is IslandSouth prefIsouth && Exits.IslandResortRestored(prefIsouth);
+            string curryHint = FormatTropicalCurryHint(
+                who.cookingRecipes.ContainsKey("Tropical Curry"),
+                Exits.BoatRepaired,
+                resortUnlocked,
+                Game1.IsVisitingIslandToday("Gus"));
             sb.AppendLine($"- 烹饪（10%）：{cookTotal - notLearned.Count - notCooked.Count}/{cookTotal}"
                 + (notCooked.Count > 0 ? "；会做没做过：" + Names(notCooked, cookMax) : "")
-                + (notLearned.Count > 0 ? "；还没学会：" + Names(notLearned, cookMax) : ""));
+                + (notLearned.Count > 0 ? "；还没学会：" + Names(notLearned, cookMax) : "")
+                + (curryHint ?? ""));
 
             // 制作
             var craftNotLearned = new List<string>();
