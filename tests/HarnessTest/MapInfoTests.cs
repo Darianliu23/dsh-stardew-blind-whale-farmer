@@ -1451,6 +1451,85 @@ partial class Program
             Check(weedAdvice.Contains("清掉") && !weedAdvice.Contains("只能绕"), "杂草的建议是清掉，不是绕");
             string mapSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(repo2().FullName, "BlindWhaleFarmer", "MapInfo.cs"));
             Check(mapSrc.Contains("obj.IsWeeds()") && mapSrc.Contains("is 44 or 46 ? \"杂草\""), "BlockerKind 把杂草和绿雨大草丛归到杂草");
+
+            // 第 18 轮：剧情选项单行清理 + dialogue 缺参/错参附带选项
+            var tObs = asm.GetType("BlindWhaleFarmer.Observer");
+            var mFmtOpt = tObs.GetMethod("FormatDialogueOptionText", Any);
+            Check((string)mFmtOpt.Invoke(null, new object[] { "\r\n当\r\n然，\r\n这\r\n样\r\n太\r\n恶\r\n心\r\n了。" }) == "当然，这样太恶心了。",
+                "FormatDialogueOptionText 把 $y 中文逐字软换行合并成单行");
+            Check((string)mFmtOpt.Invoke(null, new object[] { "Yes, of\r\ncourse!\nNo problem." }) == "Yes, of course! No problem.",
+                "FormatDialogueOptionText 英文断行补空格不粘连");
+            Check((string)mFmtOpt.Invoke(null, new object[] { "  \r\n  " }) == "",
+                "FormatDialogueOptionText 空白返回空串");
+
+            var mChoiceErr = tActions.GetMethod("FormatDialogueChoiceError", Any);
+            string noChoiceMsg = (string)mChoiceErr.Invoke(null, new object[] { false, true, "选项：\n  0: 好" });
+            Check(noChoiceMsg.Contains("请用 choice") && noChoiceMsg.Contains("0: 好"),
+                "dialogue 不带 choice 遇到选择题时附带当前选项");
+            string badChoiceMsg = (string)mChoiceErr.Invoke(null, new object[] { true, true, "选项：\n  0: 好" });
+            Check(badChoiceMsg.Contains("没有这个选项") && badChoiceMsg.Contains("0: 好"),
+                "dialogue 传越界 choice 时附带当前选项");
+            string notQMsg = (string)mChoiceErr.Invoke(null, new object[] { true, false, "对话框：你好" });
+            Check(notQMsg.Contains("不是选择题") && notQMsg.Contains("不带 choice"),
+                "非选择题传 choice 时明确提示不带 choice 继续");
+
+            // 第 18 轮：山区冒险家公会门口告示提示（按人算、不绕过原版限制）
+            var mGuildHint = tObs.GetMethod("FormatGuildDoorNoticeHint", Any);
+            string guildRes = "      * 冒险者公会 *\n \n    仅限货真价实的冒险者。";
+            string guildLetter = "      * 冒险者公会 *^ ^    仅限货真价实的冒险者。";
+            string gHint = (string)mGuildHint.Invoke(null, new object[] { true, false, false, guildLetter, guildRes });
+            Check(gHint != null && gHint.Contains("按个人") && gHint.Contains("10 只史莱姆") && gHint.Contains("14:00-02:00"),
+                "未解锁农工在山区看到公会门口告示时补充个人资格与解锁条件说明");
+            Check(mGuildHint.Invoke(null, new object[] { true, true, false, guildLetter, guildRes }) == null
+                && mGuildHint.Invoke(null, new object[] { true, false, true, guildLetter, guildRes }) == null
+                && mGuildHint.Invoke(null, new object[] { false, false, false, guildLetter, guildRes }) == null
+                && mGuildHint.Invoke(null, new object[] { true, false, false, "亲爱的农夫，来信", guildRes }) == null,
+                "已解锁/有任务16/非山区/其他信件时不误加公会门口告示提示");
+
+            // 第 18 轮：海滩东桥未修提示 + 夜市地图替身判断（避免 Beach==Beach 误报夜市）
+            var mBeachUnfixed = tExits.GetMethod("BeachEastBridgeUnfixedReason", Any);
+            Check(((string)mBeachUnfixed.Invoke(null, new object[] { "Beach", true, true, false, true }) ?? "").Contains("300 木材"),
+                "可信确认东桥未修时返回海滩东桥未修提示");
+            Check(mBeachUnfixed.Invoke(null, new object[] { "Beach", true, true, true, true }) == null
+                && mBeachUnfixed.Invoke(null, new object[] { "Beach", true, false, false, true }) == null,
+                "桥已修或状态不可信时不误报东桥未修");
+            var mNightSub = tActions.GetMethod("IsNightMarketBeachSubstitution", Any);
+            Check(!(bool)mNightSub.Invoke(null, new object[] { "Beach", "Beach" })
+                && (bool)mNightSub.Invoke(null, new object[] { "BeachNightMarket", "Beach" })
+                && (bool)mNightSub.Invoke(null, new object[] { "Beach", "BeachNightMarket" }),
+                "IsNightMarketBeachSubstitution 仅在 Beach 与 BeachNightMarket 互为替身时返回 true");
+
+            // 第 18 轮：联机农工淘盘提示区分主机与农工可见范围
+            var mNoPan = tActions.GetMethod("FormatNoPanSpotsMessage", Any);
+            var mRemPan = tActions.GetMethod("FormatRemainingPanSpotsNote", Any);
+            string hostNoPan = (string)mNoPan.Invoke(null, new object[] { true, true });
+            string fhNoPan = (string)mNoPan.Invoke(null, new object[] { true, false });
+            Check(hostNoPan.Contains("现在哪儿都没有淘盘点")
+                && !fhNoPan.Contains("哪儿都没有") && fhNoPan.Contains("看不到其他未进入地图"),
+                "联机农工无可见淘盘点时不误报“哪儿都没有”");
+            Check(((string)mNoPan.Invoke(null, new object[] { false, false })).Contains("鱼缸还没修好"),
+                "鱼缸未修好时优先提示鱼缸未修好");
+            string fhRemEmpty = (string)mRemPan.Invoke(null, new object[] { Array.Empty<string>(), false });
+            string fhRemSome = (string)mRemPan.Invoke(null, new object[] { new[] { "农场" }, false });
+            Check(fhRemEmpty.Contains("可见地点") && fhRemEmpty.Contains("看不到其他未进入地图") && fhRemSome.Contains("农场 还有淘盘点"),
+                "淘完后附注在农工无剩余可见点时限定为可见地点，有剩余点时照常列出");
+
+            // 第 19 轮：带坐标 travel_to 目标格在隔开区域时退回不带目标格（海滩桥提示优先，NpcWhere/TrashBear 不退回）
+            var mFallback = tActions.GetMethod("DecideTargetTileRouteFallback", Any);
+            string DecideFallback(bool hasTile, bool allowFb, bool withTile, bool withoutTile, bool specific) =>
+                mFallback.Invoke(null, new object[] { hasTile, allowFb, withTile, withoutTile, specific })?.ToString();
+            Check(DecideFallback(true, true, true, true, false) == "UseTargetRoute",
+                "带目标格能直接规划路线时直接走带目标格路线（如矿井双入口）");
+            Check(DecideFallback(true, true, false, true, false) == "FallbackWithoutTargetTile",
+                "带目标格不通、但不带目标格能到目的地且无特定拦截时退回不带目标格");
+            Check(DecideFallback(true, true, false, false, false) == "Fail",
+                "带目标格和不带目标格都到不了目的地时直接失败");
+            Check(DecideFallback(true, true, false, true, true) == "Fail",
+                "命中海滩东桥等特定拦截提示时海滩桥提示优先，不退回不带目标格");
+            Check(DecideFallback(true, false, false, true, false) == "Fail",
+                "未开启退回（如 NpcWhere / TrashBear）时保持原失败行为，不退回");
+            Check(DecideFallback(false, true, false, true, false) == "Fail",
+                "本身没传目标格时不存在退回分支，直接失败");
         }
     }
 

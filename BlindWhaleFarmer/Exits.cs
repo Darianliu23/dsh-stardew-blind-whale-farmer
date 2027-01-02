@@ -579,6 +579,17 @@ namespace BlindWhaleFarmer
             return "当前不在海滩（Beach）内，联机模式下在图外看不到东边木桥有没有修好，暂时无法直接规划到海滩东侧（潮池）坐标。请先 travel_to Beach 进海滩确认后再过去";
         }
 
+        /// <summary>
+        /// 已可信地确认海滩（Beach）东边木桥未修好（主机/单人，或联机农工已在海滩内），且目的地是海滩东侧跨桥坐标时给出明确原因。
+        /// </summary>
+        internal static string BeachEastBridgeUnfixedReason(string targetName, bool hasTargetTile, bool canTrustBeachState, bool bridgeFixed, bool beachReachableWithoutTile)
+        {
+            if (!canTrustBeachState || bridgeFixed || !hasTargetTile || !beachReachableWithoutTile
+                || !string.Equals(targetName, "Beach", StringComparison.OrdinalIgnoreCase))
+                return null;
+            return "海滩（Beach）东边的木桥还没修好（需要 300 木材在桥头交互修复），目前过不去海滩东侧（潮池）坐标";
+        }
+
         /// <summary>目标为女巫沼泽相关地图（WitchSwamp/WitchWarpCave/WitchHut）且铁路山体滑坡或女巫雕像未解除时，给出原因和下一步；否则返回 null。</summary>
         internal static string WitchSwampBlockedReason(string targetName, bool witchStatueGone, bool hasDarkTalisman, bool railroadBlocked, Point? statueTile = null)
         {

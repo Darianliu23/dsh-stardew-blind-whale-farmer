@@ -3422,7 +3422,7 @@ namespace BlindWhaleFarmer
                     {
                         sb.AppendLine("选项（用 dialogue 并传 choice 序号回答）：");
                         for (int i = 0; i < db.responses.Length; i++)
-                            sb.AppendLine($"  {i}: {db.responses[i].responseText}");
+                            sb.AppendLine($"  {i}: {FormatDialogueOptionText(db.responses[i].responseText)}");
                     }
                     else
                         sb.AppendLine("（用 dialogue 不带参数继续/关闭对话）");
@@ -3512,6 +3512,15 @@ namespace BlindWhaleFarmer
                         sb.AppendLine("信件：（图片线索纸条，无文字；若为藏宝图可在 get_state 的纸条藏宝点查看准确坐标）");
                     else
                         sb.AppendLine("信件：" + (msg != null ? string.Join(" ", msg) : "(无法读取)"));
+                    string guildNoteRaw = null;
+                    try { guildNoteRaw = Game1.content?.LoadString("Strings\\Locations:Mountain_AdventurersGuildNote"); } catch { }
+                    if (FormatGuildDoorNoticeHint(
+                        Game1.currentLocation is StardewValley.Locations.Mountain,
+                        Game1.player?.mailReceived?.Contains("guildMember") == true,
+                        Game1.player?.hasQuest("16") == true,
+                        msgText,
+                        guildNoteRaw) is string guildDoorHint)
+                        sb.AppendLine(guildDoorHint);
                     var attached = letter.itemsToGrab.Where(c => c.item != null).Select(c => Util.ItemLabel(c.item)).ToList();
                     if (attached.Count > 0)
                         sb.AppendLine("附带物品：" + string.Join("、", attached));
@@ -3528,6 +3537,67 @@ namespace BlindWhaleFarmer
                     break;
             }
             return sb.ToString().TrimEnd();
+        }
+
+        /// <summary>
+        /// 清理对话选项里的软换行（原版 $y 选项在中文下会被逐字插入 \r\n），合并成单行易读文本；
+        /// 英文词间换行补一个空格，中文/全角字符间换行直接拼回。纯函数，便于单测。
+        /// </summary>
+        internal static string FormatDialogueOptionText(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+            var sb = new StringBuilder(raw.Length);
+            bool pendingNewline = false;
+            bool pendingSpace = false;
+            char lastNonWs = '\0';
+            foreach (char ch in raw)
+            {
+                if (ch is '\r' or '\n')
+                {
+                    pendingNewline = true;
+                    continue;
+                }
+                if (char.IsWhiteSpace(ch))
+                {
+                    pendingSpace = true;
+                    continue;
+                }
+                if (sb.Length > 0)
+                {
+                    if (pendingNewline)
+                    {
+                        // 两侧都是 ASCII 可见字符时（英文单词断行）补空格；任一侧是中文/非 ASCII 则直接拼接
+                        if (lastNonWs <= 0x7F && ch <= 0x7F)
+                            sb.Append(' ');
+                    }
+                    else if (pendingSpace)
+                    {
+                        sb.Append(' ');
+                    }
+                }
+                sb.Append(ch);
+                lastNonWs = ch;
+                pendingNewline = false;
+                pendingSpace = false;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 山区冒险家公会门口弹出的原版告示（Mountain.checkAction 图块 1136）只写“仅限货真价实的冒险者”，
+        /// 联机时容易让未解锁农工误以为公会没开或与主机共享；补充说明该告示按个人算以及解锁条件（不绕过原版限制）。
+        /// </summary>
+        internal static string FormatGuildDoorNoticeHint(bool isMountain, bool isGuildMember, bool hasQuest16, string letterText, string guildNoteResource)
+        {
+            if (!isMountain || isGuildMember || hasQuest16 || string.IsNullOrWhiteSpace(letterText) || string.IsNullOrWhiteSpace(guildNoteResource))
+                return null;
+            static string Normalize(string s) => string.Concat(s.Where(c => !char.IsWhiteSpace(c) && c != '^'));
+            string normLetter = Normalize(letterText);
+            string normResource = Normalize(guildNoteResource);
+            if (normResource.Length == 0 || !normLetter.Contains(normResource, StringComparison.Ordinal))
+                return null;
+            return "提示：这是冒险家公会门口告示，进入资格按个人计算（联机时主机进过不会共享给农工）。本人下矿到达第 5 层后次日读马龙来信，完成“入门”击杀 10 只史莱姆即可获得进入资格（营业时间 14:00-02:00）。";
         }
 
         /// <summary>一个可点击元素给 AI 看的名字：name / label / 悬停提示。</summary>

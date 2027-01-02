@@ -1630,6 +1630,10 @@ namespace BlindWhaleFarmer
         private static bool IsBeach(string name) =>
             name != null && (name.Equals("Beach", StringComparison.OrdinalIgnoreCase) || name.Equals("BeachNightMarket", StringComparison.OrdinalIgnoreCase));
 
+        /// <summary>纯逻辑：判断当前地图是否是夜市期间对沙滩的替身地图（仅当当前名与目标名不同、且二者同属 Beach/BeachNightMarket 时才算替身）。</summary>
+        internal static bool IsNightMarketBeachSubstitution(string currentName, string targetName) =>
+            IsBeach(currentName) && IsBeach(targetName) && !currentName.Equals(targetName, StringComparison.OrdinalIgnoreCase);
+
         /// <summary>
         /// travel_to 带坐标：先 TravelTo 到地点，再用 MoveTo 走到 (x,y)（不另写寻路）。location 不给就是当前地点，只走 MoveTo。
         /// 坐标是到达地点的格子坐标，和 get_state 里“你站在 (x,y)”同一套。
@@ -1651,7 +1655,7 @@ namespace BlindWhaleFarmer
             if (!here)
             {
                 ActionResult travel = null;
-                foreach (var s in TravelTo(name, detour, walkToDefaultSpot: false))
+                foreach (var s in TravelTo(name, detour, walkToDefaultSpot: false, targetTile: new Point(x.Value, y.Value), fallbackWithoutTargetTile: true))
                 {
                     if (s is ActionResult r)
                     {
@@ -1692,7 +1696,7 @@ namespace BlindWhaleFarmer
 
         public IEnumerable<object> TravelTo(string name, bool detour = false) => TravelTo(name, detour, walkToDefaultSpot: true);
 
-        private IEnumerable<object> TravelTo(string name, bool detour, bool walkToDefaultSpot)
+        private IEnumerable<object> TravelTo(string name, bool detour, bool walkToDefaultSpot, Point? targetTile = null, bool fallbackWithoutTargetTile = false)
         {
             string tidyNote = null;
             LongTravelBagPlan bagPlan = LongTravelBagPlan.None;
@@ -1730,7 +1734,7 @@ namespace BlindWhaleFarmer
                 }
             }
             var o = new Outcome();
-            foreach (var s in TravelInner(name, o, askBeforeDetour: !detour))
+            foreach (var s in TravelInner(name, o, askBeforeDetour: !detour, targetTile: targetTile, fallbackWithoutTargetTile: fallbackWithoutTargetTile))
                 yield return s;
             // 从岛南进入姜岛农场（IslandWest）默认落在东边入口 (106,40)，离农舍和农田很远：自动走到姜岛农舍前/农田边 (77,42)
             if (o.Ok && walkToDefaultSpot && Loc is IslandWest && !Game1.eventUp && Util.Manhattan(Player.TilePoint, IslandWestDefaultSpot) > 10)
@@ -1766,7 +1770,8 @@ namespace BlindWhaleFarmer
         }
 
         /// <param name="askBeforeDetour">近路被挡时停下来让 AI 选开路还是绕路（travel_to 用）。默认直接绕：回家睡觉、去节日这些顺路的走法没工夫停下来选。</param>
-        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false, Point? targetTile = null)
+        /// <param name="fallbackWithoutTargetTile">带 targetTile 跨图寻路失败且未命中海滩东桥等特定拦截时，是否退回不带 targetTile 先到达目标地图（travel_to 带坐标用；NpcWhere/TrashBear 默认 false 保持原行为）。</param>
+        private IEnumerable<object> TravelInner(string name, Outcome o, bool exactName = false, bool askBeforeDetour = false, Point? targetTile = null, bool fallbackWithoutTargetTile = false)
         {
             horseNote = null;
             string homeNote = null;
@@ -1774,17 +1779,17 @@ namespace BlindWhaleFarmer
             {
                 var destination = name.Trim() == "回家" ? ResolveSleepHome() : ResolveAiHome();
                 homeNote = destination.note;
-                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile))
+                foreach (var s in TravelCore(destination.house.NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile, fallbackWithoutTargetTile))
                     yield return s;
                 if (!o.Ok && destination.configured && Game1.activeClickableMenu == null && !Game1.eventUp)
                 {
                     homeNote = $"走不到设置的家 {destination.house.NameOrUniqueName}（{o.Message}），改回游戏登记的家";
-                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile))
+                    foreach (var s in TravelCore(Utility.getHomeOfFarmer(Player).NameOrUniqueName, o, exactName: true, askBeforeDetour, targetTile, fallbackWithoutTargetTile))
                         yield return s;
                 }
             }
             else
-                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour, targetTile))
+                foreach (var s in TravelCore(name, o, exactName, askBeforeDetour, targetTile, fallbackWithoutTargetTile))
                     yield return s;
             // 骑着马到了（或者半路停下）：先下马，不然接下来用工具、开箱子、捡东西都不行
             if (Player.isRidingHorse())
@@ -1837,7 +1842,37 @@ namespace BlindWhaleFarmer
             return sb.ToString();
         }
 
-        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour, Point? targetTile = null)
+        internal enum TargetTileRouteAction
+        {
+            /// <summary>带 targetTile 的路线可直接走，不需要退回。</summary>
+            UseTargetRoute,
+            /// <summary>退回不带 targetTile（先到达目标地图，再由 MoveTo 走过去或说明具体走不到的原因）。</summary>
+            FallbackWithoutTargetTile,
+            /// <summary>明确失败（含海滩东桥等特定拦截提示，或连不带 targetTile 也到不了目标地图）。</summary>
+            Fail
+        }
+
+        /// <summary>
+        /// 纯逻辑：带目标格跨图寻路时，决定直接使用带目标格的路线、退回不带目标格先到达目的地图，还是直接失败。
+        /// 优先级：带格能到 → 命中特定拦截提示（如海滩东桥提示，不退回）→ 允许退回且不带格能到 → 失败。
+        /// </summary>
+        internal static TargetTileRouteAction DecideTargetTileRouteFallback(
+            bool hasTargetTile,
+            bool allowFallback,
+            bool hasRouteWithTile,
+            bool hasRouteWithoutTile,
+            bool hasSpecificBlockedReason)
+        {
+            if (hasRouteWithTile)
+                return TargetTileRouteAction.UseTargetRoute;
+            if (!hasTargetTile || !allowFallback || hasSpecificBlockedReason)
+                return TargetTileRouteAction.Fail;
+            return hasRouteWithoutTile
+                ? TargetTileRouteAction.FallbackWithoutTargetTile
+                : TargetTileRouteAction.Fail;
+        }
+
+        private IEnumerable<object> TravelCore(string name, Outcome o, bool exactName, bool askBeforeDetour, Point? targetTile = null, bool fallbackWithoutTargetTile = false)
         {
             // exactName：name 已经是游戏里的地点名（比如跟着主机进他的 FarmHouse），不要再换成自己的小屋
             string resolveErr = null;
@@ -1931,7 +1966,7 @@ namespace BlindWhaleFarmer
                     yield break;
                 }
                 // 夜市（冬 15-17）那几天，游戏把去沙滩的人送到 BeachNightMarket 这张地图，名字不是 Beach 但就是沙滩
-                if (IsBeach(Loc.Name) && IsBeach(targetName))
+                if (IsNightMarketBeachSubstitution(Loc.Name, targetName))
                 {
                     var t = Player.TilePoint;
                     o.Succeed($"已到达 {targetName}，位置 ({t.X},{t.Y})（夜市这几天沙滩换成了夜市地图 {Loc.Name}，就是同一个沙滩；商店 17:00 开）");
@@ -1976,39 +2011,69 @@ namespace BlindWhaleFarmer
                 }
                 if (route == null || route.Count == 0)
                 {
+                    string specificReason = null;
                     if (Exits.BugLandBlockedReason(targetName, Player.mailReceived.Contains("krobusUnseal"), Player.hasQuest("28"), Player.hasRustyKey) is string sealReason)
-                        o.Fail(sealReason);
+                        specificReason = sealReason;
                     else if (Game1.getLocationFromName("IslandNorth") is StardewValley.Locations.IslandNorth inorth
                         && Exits.IslandNorthCaveBlockedReason(targetName,
                             Exits.IslandNorthCaveOpened(inorth),
                             Exits.BoatRepaired,
                             Game1.MasterPlayer?.hasOrWillReceiveMail("Island_FirstParrot") ?? false,
                             Exits.IslandNorthBridgeFixed(inorth)) is string caveReason)
-                        o.Fail(caveReason);
+                        specificReason = caveReason;
                     else if (Exits.WitchSwampBlockedReason(targetName,
                             (Game1.getLocationFromName("Railroad") is StardewValley.Locations.Railroad rr && rr.witchStatueGone.Value)
                                 || (Game1.MasterPlayer?.mailReceived.Contains("witchStatueGone") ?? false)
                                 || Player.mailReceived.Contains("witchStatueGone"),
                             Player.hasDarkTalisman,
                             Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mt && Pathfinder.IsMountainRailroadBlocked(mt)) is string witchReason)
-                        o.Fail(witchReason);
+                        specificReason = witchReason;
                     else if (Game1.getLocationFromName("Mountain") is StardewValley.Locations.Mountain mtMine
                         && Exits.MineBlockedReason(targetName, Pathfinder.IsMountainLandslide(mtMine)) is string mineReason)
-                        o.Fail(mineReason);
+                        specificReason = mineReason;
                     else if (targetTile != null
                         && string.Equals(targetName, "Beach", StringComparison.OrdinalIgnoreCase)
-                        && Game1.getLocationFromName("Beach") is StardewValley.Locations.Beach beachLoc
-                        && Exits.BeachEastBridgeUnknownReason(
-                            targetName,
-                            hasTargetTile: true,
-                            canTrustBeachState: CanTrustLocationDynamicState(Game1.IsMasterGame, beachLoc.IsActiveLocation()),
-                            beachReachableWithoutTile: Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: null) is { Count: > 0 }) is string beachReason)
-                        o.Fail(beachReason);
+                        && Game1.getLocationFromName("Beach") is StardewValley.Locations.Beach beachLoc)
+                    {
+                        bool trustBeach = CanTrustLocationDynamicState(Game1.IsMasterGame, beachLoc.IsActiveLocation());
+                        bool beachReachable = Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: null) != null;
+                        specificReason = Exits.BeachEastBridgeUnknownReason(targetName, hasTargetTile: true, canTrustBeachState: trustBeach, beachReachableWithoutTile: beachReachable)
+                            ?? Exits.BeachEastBridgeUnfixedReason(targetName, hasTargetTile: true, canTrustBeachState: trustBeach, bridgeFixed: beachLoc.bridgeFixed.Value, beachReachableWithoutTile: beachReachable);
+                    }
+
+                    List<Exit> fallbackRoute = targetTile != null && fallbackWithoutTargetTile && specificReason == null
+                        ? Exits.PlanRoute(Loc, routeTarget, blockedExits, avoidFest, allowObelisks: useObelisks, targetTile: null)
+                        : null;
+                    var routeAction = DecideTargetTileRouteFallback(
+                        hasTargetTile: targetTile != null,
+                        allowFallback: fallbackWithoutTargetTile,
+                        hasRouteWithTile: false,
+                        hasRouteWithoutTile: fallbackRoute != null,
+                        hasSpecificBlockedReason: specificReason != null);
+                    if (routeAction == TargetTileRouteAction.FallbackWithoutTargetTile)
+                    {
+                        // 目标格落在目的地隔开的小区域（如锁门房间、断桥后采石场等）时，退回不带目标格先到达目的地，再由 MoveTo 说明具体走不到的原因；
+                        // 置空 targetTile 避免已在目的地图或到达后继续循环打转
+                        targetTile = null;
+                        if (fallbackRoute.Count == 0)
+                            continue;
+                        route = fallbackRoute;
+                    }
                     else
-                        o.Fail(blockedWhy != null
-                            ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
-                            : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线，先 get_state 看当前位置和出口，或确认目的地是否已解锁");
-                    yield break;
+                    {
+                        if (specificReason != null)
+                            o.Fail(specificReason);
+                        else if (targetTile != null && fallbackWithoutTargetTile && avoidFest != null
+                            && Exits.PlanRoute(Loc, routeTarget, blockedExits, allowObelisks: useObelisks, targetTile: null) is { Count: > 0 })
+                            o.Fail(festSetup
+                                ? $"今天是{fest}，{fest.Location} 正在布置节日，{Util.TimeString(fest.Start)} 以前进不去，去 {targetName} 又只能经过那里。先做不经过 {fest.Location} 的事，{Util.TimeString(fest.Start)} 以后再去"
+                                : $"今天是{fest}，现在进 {fest.Location} 会直接进入节日，去 {targetName} 又只能经过那里。想参加就用 festival enter；不参加就等到 {Util.TimeString(fest.End)} 以后再去，或者先做不经过 {fest.Location} 的事");
+                        else
+                            o.Fail(blockedWhy != null
+                                ? $"{blockedWhy}；试过的其他路线也走不通，先用 clear_area 清障或 travel_to 传 detour=true 绕路"
+                                : $"找不到从 {Loc.NameOrUniqueName} 到 {targetName} 的路线，先 get_state 看当前位置和出口，或确认目的地是否已解锁");
+                        yield break;
+                    }
                 }
                 // 如果规划的路线要从 Forest 进 Woods，且该出口附近有大原木（602）挡着：
                 // 先看有没有绕开该出口的替代路线（例如 SVE 的魔法树林/西森林），没有再提前提示需要钢斧
@@ -7857,6 +7922,17 @@ namespace BlindWhaleFarmer
             yield return ActionResult.Success("起好名字了：" + name + "。当前界面：" + observer.DescribeMenu());
         }
 
+        /// <summary>纯逻辑：格式化 dialogue 选择题参数错误提示，附带当前选项便于模型直接作答。</summary>
+        internal static string FormatDialogueChoiceError(bool hasChoice, bool isQuestion, string menuDescription)
+        {
+            string head = !isQuestion
+                ? "当前不是选择题，直接用 dialogue 不带 choice 继续"
+                : !hasChoice
+                    ? "这是个选择题，请用 choice 选择一个选项"
+                    : "没有这个选项，请按下面的序号传 choice";
+            return string.IsNullOrWhiteSpace(menuDescription) ? head : $"{head}\n{menuDescription}";
+        }
+
         public IEnumerable<object> Dialogue(int? choice)
         {
             // 剧情放到一半常有几秒没有对话框（比如婚礼，又不能跳过），等一下下一句，别让 AI 空转；
@@ -7881,7 +7957,7 @@ namespace BlindWhaleFarmer
             }
             if (choice.HasValue && (!db.isQuestion || choice.Value < 0 || choice.Value >= db.responses.Length))
             {
-                yield return ActionResult.Fail("没有这个选项");
+                yield return ActionResult.Fail(FormatDialogueChoiceError(hasChoice: true, isQuestion: db.isQuestion, observer.DescribeMenu()));
                 yield break;
             }
             string text = db.getCurrentString();
@@ -7900,7 +7976,7 @@ namespace BlindWhaleFarmer
                     {
                         if (!choice.HasValue)
                         {
-                            yield return ActionResult.Fail("这是个选择题，请用 choice 选择一个选项");
+                            yield return ActionResult.Fail(FormatDialogueChoiceError(hasChoice: false, isQuestion: true, observer.DescribeMenu()));
                             yield break;
                         }
                         db.selectedResponse = choice.Value;

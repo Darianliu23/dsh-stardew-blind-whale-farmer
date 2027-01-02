@@ -26,6 +26,26 @@ namespace BlindWhaleFarmer
             return $"淘盘点：这里 ({p.X},{p.Y}) 的水面在闪，用 pan 淘一下（出矿石、晶球，有时有宝石）";
         }
 
+        /// <summary>纯逻辑：无可用淘盘点时的提示（联机农工看不到非当前/非常驻地图，不可误报“哪儿都没有”）。</summary>
+        internal static string FormatNoPanSpotsMessage(bool ccFishTank, bool isMasterGame)
+        {
+            if (!ccFishTank)
+                return "社区中心的鱼缸还没修好，淘盘点不会出现";
+            return isMasterGame
+                ? "现在哪儿都没有淘盘点（河、湖边的水面闪光，每 10 分钟有机会冒一个，沙滩没有），过一会儿再看"
+                : "当前地图和农场等可见地点没有淘盘点（联机模式下看不到其他未进入地图的水面闪光；进到河、湖边地图后再看或调用 pan）";
+        }
+
+        /// <summary>纯逻辑：淘完一盘后关于其余淘盘点的附注（联机农工限定为可见地点）。</summary>
+        internal static string FormatRemainingPanSpotsNote(IReadOnlyList<string> leftDisplayNames, bool isMasterGame)
+        {
+            if (leftDisplayNames is { Count: > 0 })
+                return $"。{string.Join("、", leftDisplayNames)} 还有淘盘点";
+            return isMasterGame
+                ? "。现在别处没有淘盘点了，过一会儿再看"
+                : "。当前可见地点没有别的淘盘点了（联机模式下看不到其他未进入地图的水面闪光）";
+        }
+
         public IEnumerable<object> PanOre()
         {
             int pan = Util.FindTool<Pan>();
@@ -42,9 +62,9 @@ namespace BlindWhaleFarmer
             var spots = PanSpots();
             if (spots.Count == 0)
             {
-                yield return ActionResult.Fail(Game1.MasterPlayer.mailReceived.Contains("ccFishTank")
-                    ? "现在哪儿都没有淘盘点（河、湖边的水面闪光，每 10 分钟有机会冒一个，沙滩没有），过一会儿再看"
-                    : "社区中心的鱼缸还没修好，淘盘点不会出现");
+                yield return ActionResult.Fail(FormatNoPanSpotsMessage(
+                    Game1.MasterPlayer.mailReceived.Contains("ccFishTank"),
+                    Game1.IsMasterGame));
                 yield break;
             }
 
@@ -106,7 +126,7 @@ namespace BlindWhaleFarmer
             }
             var left = PanSpots();
             yield return ActionResult.Success($"在 {Loc.DisplayName} 淘了一盘：{(gained.Count > 0 ? string.Join("、", gained) : "背包满了，东西掉在地上")}"
-                + (left.Count > 0 ? $"。{string.Join("、", left.Select(l => l.DisplayName))} 还有淘盘点" : "。现在别处没有淘盘点了，过一会儿再看"));
+                + FormatRemainingPanSpotsNote(left.Select(l => l.DisplayName).ToList(), Game1.IsMasterGame));
         }
     }
 }
